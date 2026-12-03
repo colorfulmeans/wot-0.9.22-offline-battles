@@ -94,7 +94,7 @@ class ContactedLayoutTests(unittest.TestCase):
         centre=fixture._Vector(*(x/1000. for x in self.record['signature'][:3]))
         with mock.patch.dict(sys.modules,{'DestructiblesCache':cache}),mock.patch.object(d,'_get_destr_authority',return_value=authority):
             detail=d._catalog_motion_blocked(1,centre,0.,3.3,descriptor,10.,dt=.05,
-                return_detail=True,commit_enabled=True)
+                commit_enabled=True)
         self.assertEqual('crushed',detail['status'])
         self.assertEqual(((33149,189,None),),detail['token'])
         authority.destroy_fragile.assert_called_once()

@@ -49,17 +49,10 @@ class EndpointTest(unittest.TestCase):
 
 class ServerRequirementTest(unittest.TestCase):
     def test_single_player_needs_a_server(self):
-        for port_version in core.SUPPORTED_PORTS:
-            self.assertTrue(core.server_required(port_version, core.MODE_SINGLE))
+        self.assertTrue(core.server_required(core.MODE_SINGLE))
 
     def test_join_never_starts_a_local_server(self):
-        for port_version in core.SUPPORTED_PORTS:
-            self.assertFalse(core.server_required(port_version, core.MODE_JOIN))
-
-    def test_single_player_needs_a_server(self):
-        for port_version in core.SUPPORTED_PORTS:
-            self.assertTrue(
-                core.server_required(port_version, core.MODE_SINGLE))
+        self.assertFalse(core.server_required(core.MODE_JOIN))
 
 
 class GameRootTest(unittest.TestCase):
@@ -76,35 +69,36 @@ class GameRootTest(unittest.TestCase):
             stream.write(text)
         return path
 
-    def test_version_file_identifies_the_port(self):
+    def test_version_file_identifies_the_supported_client(self):
         self._write("version.xml", "<version> v.0.9.22.0.1 #1513 </version>")
-        self.assertEqual(core.read_client_version(self.root), "0.9.22.0.1")
         self.assertEqual(core.read_client_identity(self.root),
                          ("0.9.22.0.1", "1513"))
-        self.assertEqual(core.detect_port(self.root), core.PORT_0_9_22)
+        status = core.inspect_game_root(self.root)
+        self.assertEqual("0.9.22.0.1", status["version"])
+        self.assertTrue(status["supported"])
 
-    def test_another_0_9_22_build_uses_the_compatible_port(self):
+    def test_another_0_9_22_build_is_supported(self):
         self._write("version.xml", "<version> v.0.9.22.0.1 #0789 </version>")
         self._write(
             "mods/0.9.22.0.1/legacy.offline_lan_0922_0.6.1.wotmod")
-        self.assertEqual(core.PORT_0_9_22, core.detect_port(self.root))
+        self.assertTrue(core.inspect_game_root(self.root)["supported"])
 
-    def test_another_0_9_22_patch_uses_the_compatible_port(self):
+    def test_another_0_9_22_patch_is_supported(self):
         self._write("version.xml", "<version> v.0.9.22.1 #1513 </version>")
-        self.assertEqual(core.PORT_0_9_22, core.detect_port(self.root))
+        self.assertTrue(core.inspect_game_root(self.root)["supported"])
 
-    def test_unsupported_client_reports_no_port(self):
+    def test_unsupported_client_is_not_supported(self):
         self._write("version.xml", "<version> v.1.0.0 #1 </version>")
         self._write(
             "mods/0.9.22.0.1/legacy.offline_lan_0922_0.6.1.wotmod")
-        self.assertIsNone(core.detect_port(self.root))
+        self.assertFalse(core.inspect_game_root(self.root)["supported"])
 
     def test_an_installed_0_9_22_package_is_a_trusted_version_fallback(self):
         self._write(
             "mods/0.9.22.0.1/legacy.offline_lan_0922_0.6.1.wotmod")
-        self.assertIsNone(core.detect_port(self.root))
+        self.assertIsNone(core.read_client_identity(self.root))
         status = core.inspect_game_root(self.root)
-        self.assertEqual(core.PORT_0_9_22, status["client"])
+        self.assertTrue(status["supported"])
         self.assertTrue(status["mod_installed"])
 
     def test_an_installed_package_recovers_an_unparseable_version_file(self):
@@ -113,14 +107,14 @@ class GameRootTest(unittest.TestCase):
             "<broken><version>v.0.9.22.0.1 #1513</version>")
         self._write(
             "mods/0.9.22.0.1/legacy.offline_lan_0922_0.6.1.wotmod")
-        self.assertIsNone(core.detect_port(self.root))
+        self.assertIsNone(core.read_client_identity(self.root))
         status = core.inspect_game_root(self.root)
-        self.assertEqual(core.PORT_0_9_22, status["client"])
+        self.assertTrue(status["supported"])
         self.assertTrue(status["mod_installed"])
 
     def test_an_empty_stock_mod_directory_is_not_an_install_marker(self):
         os.makedirs(os.path.join(self.root, "mods", "0.9.22.0.1"))
-        self.assertIsNone(core.installed_port(self.root))
+        self.assertFalse(core.client_mod_installed(self.root))
 
     def test_0_8_2_and_its_old_install_marker_are_not_supported(self):
         self._write("version.xml", "<version> v.0.8.2 #100 </version>")
@@ -130,7 +124,7 @@ class GameRootTest(unittest.TestCase):
             "offhangar", "__init__.py"))
         status = core.inspect_game_root(self.root)
         self.assertTrue(status["has_executable"])
-        self.assertIsNone(status["client"])
+        self.assertFalse(status["supported"])
         self.assertFalse(status["mod_installed"])
 
 
@@ -141,7 +135,7 @@ class SessionPlanTest(unittest.TestCase):
             "path": "C:\\Games\\WoT",
             "has_executable": True,
             "version": "0.9.22.0.1",
-            "client": core.PORT_0_9_22,
+            "supported": True,
             "mod_installed": True,
         }
         status.update(overrides)
@@ -156,21 +150,10 @@ class SessionPlanTest(unittest.TestCase):
 
     def test_0_9_22_single_player_plan_starts_a_local_server(self):
         session = core.plan_session(
-            self._status(), core.MODE_SINGLE, team_size="7",
-            vehicle_profile="Fast MS-1")
+            self._status(), core.MODE_SINGLE, vehicle_profile="Fast MS-1")
         self.assertEqual(session["host"], core.LOCAL_HOST)
         self.assertTrue(session["needs_server"])
-        self.assertEqual(7, session["team_size"])
         self.assertEqual("Fast MS-1", session["vehicle_profile"])
-
-    def test_0_9_22_plan_carries_independent_team_sizes_and_preference(self):
-        session = core.plan_session(
-            self._status(), core.MODE_SINGLE,
-            team1_size="3", team2_size="11", preferred_team="2")
-        self.assertEqual(11, session["team_size"])
-        self.assertEqual(3, session["team1_size"])
-        self.assertEqual(11, session["team2_size"])
-        self.assertEqual(2, session["preferred_team"])
 
     def test_vehicle_profile_is_planned_for_online_mode(self):
         # The room host may pin a vehicle profile for an Online battle; the
@@ -181,39 +164,13 @@ class SessionPlanTest(unittest.TestCase):
         self.assertEqual("Fast MS-1", session["vehicle_profile"])
         self.assertEqual(core.MODE_JOIN, session["mode"])
 
-    def test_0_9_22_team_size_must_be_between_one_and_fifteen(self):
-        for value in ("", "four", 0, 16, 1.5, True):
-            with self.assertRaises(core.LauncherError, msg=value):
-                core.plan_session(
-                    self._status(), core.MODE_SINGLE, team_size=value)
-
-    def test_join_does_not_apply_the_local_team_size(self):
-        session = core.plan_session(
-            self._status(), core.MODE_JOIN, "10.0.0.5", team_size="invalid")
-        self.assertEqual(core.DEFAULT_TEAM_SIZE, session["team_size"])
-
-    def test_join_keeps_team_preference_without_applying_local_capacities(self):
-        session = core.plan_session(
-            self._status(), core.MODE_JOIN, "10.0.0.5",
-            team1_size="invalid", team2_size="invalid", preferred_team="1")
-        self.assertEqual(core.DEFAULT_TEAM_SIZE, session["team1_size"])
-        self.assertEqual(core.DEFAULT_TEAM_SIZE, session["team2_size"])
-        self.assertEqual(1, session["preferred_team"])
-
-    def test_preferred_team_must_be_auto_one_or_two(self):
-        for value in ("three", 3, -1, 1.5, True):
-            with self.assertRaises(core.LauncherError, msg=value):
-                core.plan_session(
-                    self._status(), core.MODE_JOIN, "10.0.0.5",
-                    preferred_team=value)
-
     def test_a_missing_executable_stops_the_session(self):
         self.assertRaises(core.LauncherError, core.plan_session,
                           self._status(has_executable=False), core.MODE_SINGLE)
 
     def test_an_unsupported_client_stops_the_session(self):
         self.assertRaises(core.LauncherError, core.plan_session,
-                          self._status(client=None), core.MODE_SINGLE)
+                          self._status(supported=False), core.MODE_SINGLE)
 
     def test_an_unknown_mode_stops_the_session(self):
         self.assertRaises(core.LauncherError, core.plan_session,
@@ -239,8 +196,7 @@ class SettingsFileTest(unittest.TestCase):
             return json.load(stream)
 
     def test_0_9_22_writes_the_user_owned_endpoint(self):
-        written = core.write_settings(self.root, core.PORT_0_9_22,
-                                      core.MODE_JOIN, "10.0.0.5", 1234)
+        written = core.write_settings(self.root, "10.0.0.5", 1234)
         endpoint = self._read(os.path.join(
             "mods", "configs", "offline_lan_0922", "server_endpoint.json"))
         self.assertEqual(endpoint, {"schema": 1, "host": "10.0.0.5",
@@ -252,21 +208,22 @@ class SettingsFileTest(unittest.TestCase):
                                    "offline_lan_0922", "config.json")
         os.makedirs(os.path.dirname(config_path))
         with open(config_path, "w") as stream:
-            json.dump({"schema": 1, "name": "Player", "max_health": 90}, stream)
-        core.write_settings(self.root, core.PORT_0_9_22, core.MODE_SINGLE,
-                            core.LOCAL_HOST, core.DEFAULT_SERVER_PORT, "PlayerOne")
+            json.dump({"schema": 1, "name": "Player",
+                       "vehicle": "ussr:R11_MS-1"}, stream)
+        core.write_settings(self.root, core.LOCAL_HOST,
+                            core.DEFAULT_SERVER_PORT, "PlayerOne")
         config = self._read(os.path.join(
             "mods", "configs", "offline_lan_0922", "config.json"))
         self.assertEqual(config["name"], "PlayerOne")
-        self.assertEqual(config["max_health"], 90)
+        self.assertEqual(config["vehicle"], "ussr:R11_MS-1")
 
     def test_0_9_22_name_updates_a_windows_read_only_config(self):
         config_path = os.path.join(self.root, "mods", "configs",
                                    "offline_lan_0922", "config.json")
         os.makedirs(os.path.dirname(config_path))
         with open(config_path, "w") as stream:
-            json.dump({"schema": 1, "name": "Player", "max_health": 90},
-                      stream)
+            json.dump({"schema": 1, "name": "Player",
+                       "vehicle": "ussr:R11_MS-1"}, stream)
         os.chmod(config_path, stat.S_IREAD)
         original_replace = os.replace
         config_replace_attempts = []
@@ -282,19 +239,15 @@ class SettingsFileTest(unittest.TestCase):
 
         with mock.patch("core.os.replace", side_effect=windows_replace):
             core.write_settings(
-                self.root, core.PORT_0_9_22, core.MODE_SINGLE,
-                core.LOCAL_HOST, core.DEFAULT_SERVER_PORT, "PlayerOne")
+                self.root, core.LOCAL_HOST, core.DEFAULT_SERVER_PORT,
+                "PlayerOne")
 
         config = self._read(os.path.join(
             "mods", "configs", "offline_lan_0922", "config.json"))
         self.assertEqual(config["name"], "PlayerOne")
-        self.assertEqual(config["max_health"], 90)
+        self.assertEqual(config["vehicle"], "ussr:R11_MS-1")
         self.assertEqual(len(config_replace_attempts), 2)
         self.assertFalse(os.path.exists(config_path + ".tmp"))
-
-    def test_unsupported_port_is_rejected(self):
-        self.assertRaises(core.LauncherError, core.write_settings, self.root,
-                          "0.1.0", core.MODE_SINGLE, core.LOCAL_HOST, 1)
 
 
 class ProcDumpDownloadTest(unittest.TestCase):
@@ -541,35 +494,40 @@ class ServerPayloadTest(unittest.TestCase):
             core.server_log_path(frozen=False))
 
     def test_repository_layout_resolves_the_server(self):
-        script = core.server_script(core.PORT_0_9_22)
+        script = core.server_script()
         self.assertTrue(os.path.isfile(script))
         self.assertEqual(
             os.path.join(core.repository_root(), "server", "windows_server.py"),
             script)
 
     def test_0_9_22_server_binds_without_arguments(self):
-        argv = core.server_argv(core.PORT_0_9_22, "/payload")
+        argv = core.server_argv("/payload")
         self.assertEqual(argv[1:], [])
 
     def test_frozen_command_reruns_the_launcher_executable(self):
         command = core.server_child_command(
-            core.PORT_0_9_22, executable="C:\\launcher.exe", frozen=True)
+            executable="C:\\launcher.exe", frozen=True)
         self.assertEqual(command, ["C:\\launcher.exe", core.SERVE_FLAG,
-                                   core.PORT_0_9_22])
+                                   "0.9.22"])
 
     def test_source_command_passes_the_launcher_script(self):
         command = core.server_child_command(
-            core.PORT_0_9_22, launcher_script="/repo/launcher/wot_launcher.py",
+            launcher_script="/repo/launcher/wot_launcher.py",
             executable="/usr/bin/python3", frozen=False)
         self.assertEqual(command, ["/usr/bin/python3",
                                    "/repo/launcher/wot_launcher.py",
-                                   core.SERVE_FLAG, core.PORT_0_9_22])
+                                   core.SERVE_FLAG, "0.9.22"])
 
     def test_server_environment_keeps_only_live_server_inputs(self):
-        environment = core.server_environment(core.PORT_0_9_22, "/game", {})
-        self.assertEqual(
-            str(core.DEFAULT_TEAM_SIZE),
-            environment[core.SERVER_TEAM_SIZE_ENV_0922])
+        inherited = {
+            core.SERVER_TEAM1_SIZE_ENV_0922: "4",
+            core.SERVER_TEAM2_SIZE_ENV_0922: "9",
+        }
+        environment = core.server_environment(
+            "/game", inherited)
+        for name in (core.SERVER_TEAM1_SIZE_ENV_0922,
+                     core.SERVER_TEAM2_SIZE_ENV_0922):
+            self.assertEqual(str(core.DEFAULT_TEAM_SIZE), environment[name])
         self.assertEqual("[]", environment[core.SERVER_BOT_LINEUP_ENV_0922])
 
     def test_server_and_clients_receive_the_bundled_diagnostic_identity(self):
@@ -582,10 +540,10 @@ class ServerPayloadTest(unittest.TestCase):
                 core, "bundled_payload_identity", return_value=identity):
             environments = (
                 core.server_environment(
-                    core.PORT_0_9_22, "/game", {}),
+                    "/game", {}),
                 core.worker_environment("/game", environment={}),
                 core.visible_client_environment(
-                    core.PORT_0_9_22, environment={}),
+                    environment={}),
             )
 
         for environment in environments:
@@ -594,22 +552,9 @@ class ServerPayloadTest(unittest.TestCase):
             self.assertEqual(
                 "test-build-a", environment[core.BUILD_IDENTITY_ENV])
 
-    def test_0_9_22_server_receives_the_selected_team_size(self):
-        environment = core.server_environment(
-            core.PORT_0_9_22, "/game", {}, team_size=4)
-        self.assertEqual("4", environment[core.SERVER_TEAM_SIZE_ENV_0922])
-
-    def test_0_9_22_server_receives_independent_team_sizes(self):
-        environment = core.server_environment(
-            core.PORT_0_9_22, "/game", {},
-            team1_size=4, team2_size=9)
-        self.assertEqual("9", environment[core.SERVER_TEAM_SIZE_ENV_0922])
-        self.assertEqual("4", environment[core.SERVER_TEAM1_SIZE_ENV_0922])
-        self.assertEqual("9", environment[core.SERVER_TEAM2_SIZE_ENV_0922])
-
     def test_0_9_22_server_receives_the_selected_bot_lineup(self):
         environment = core.server_environment(
-            core.PORT_0_9_22, "/game", {}, bot_lineup=[{
+            "/game", {}, bot_lineup=[{
                 "team": 1, "slot": 2,
                 "vehicle": "ussr:R11_MS-1",
             }])
@@ -621,29 +566,31 @@ class ServerPayloadTest(unittest.TestCase):
         name = "ussr:R11_MS-1"
         key = core.SERVER_BOT_EXCLUDED_VEHICLES_ENV_0922
         environment = core.server_environment(
-            core.PORT_0_9_22, "/game", {}, bot_excluded_vehicles=[name])
+            "/game", {}, bot_excluded_vehicles=[name])
         self.assertEqual('["ussr:R11_MS-1"]', environment[key])
         self.assertEqual("[]", core.server_environment(
-            core.PORT_0_9_22, "/game", environment)[key])
+            "/game", environment)[key])
 
     def test_single_player_server_is_explicitly_loopback_only(self):
         environment = core.server_environment(
-            core.PORT_0_9_22, "/game", {}, loopback_only=True)
+            "/game", {}, loopback_only=True)
         self.assertEqual(
             "1", environment[core.SERVER_LOOPBACK_ONLY_ENV_0922])
         lan_environment = core.server_environment(
-            core.PORT_0_9_22, "/game",
+            "/game",
             {core.SERVER_LOOPBACK_ONLY_ENV_0922: "1"})
         self.assertNotIn(core.SERVER_LOOPBACK_ONLY_ENV_0922, lan_environment)
 
     def test_hidden_worker_inherits_the_selected_server_endpoint(self):
         environment = core.worker_environment(
-            "/game", "10.0.0.5", 1234, team_size=7, environment={})
+            "/game", "10.0.0.5", 1234, environment={})
         self.assertEqual(
             "10.0.0.5", environment[core.CLIENT_SERVER_HOST_ENV_0922])
         self.assertEqual(
             "1234", environment[core.CLIENT_SERVER_PORT_ENV_0922])
-        self.assertEqual("7", environment[core.SERVER_TEAM_SIZE_ENV_0922])
+        self.assertEqual(
+            str(core.DEFAULT_TEAM_SIZE),
+            environment[core.SERVER_TEAM1_SIZE_ENV_0922])
         self.assertEqual(
             [os.path.join("/game", core.WORKER_STARTER_FILENAME_0922),
              core.WORKER_ONLY_ARGUMENT_0922],
@@ -656,14 +603,8 @@ class ServerPayloadTest(unittest.TestCase):
                 core.LauncherError, "process identifier is invalid"):
             core.starter_stop_command("/game", 0)
 
-    def test_hidden_worker_inherits_independent_team_sizes(self):
-        environment = core.worker_environment(
-            "/game", team1_size=2, team2_size=8, environment={})
-        self.assertEqual("2", environment[core.SERVER_TEAM1_SIZE_ENV_0922])
-        self.assertEqual("8", environment[core.SERVER_TEAM2_SIZE_ENV_0922])
-
     def test_visible_0_9_22_client_uses_isolated_config_and_endpoint(self):
-        command = core.visible_client_command("/game", core.PORT_0_9_22)
+        command = core.visible_client_command("/game")
         self.assertEqual(
             [os.path.join("/game", core.WORKER_STARTER_FILENAME_0922),
              core.PLAYER_ARGUMENT_0922],
@@ -671,10 +612,9 @@ class ServerPayloadTest(unittest.TestCase):
         self.assertEqual(
             [os.path.join("/game", core.WORKER_STARTER_FILENAME_0922),
              core.PAIRED_PLAYER_ARGUMENT_0922],
-            core.visible_client_command(
-                "/game", core.PORT_0_9_22, paired_worker=True))
+            core.visible_client_command("/game", paired_worker=True))
         environment = core.visible_client_environment(
-            core.PORT_0_9_22, "10.0.0.5", 1234, paired_worker=True,
+            "10.0.0.5", 1234, paired_worker=True,
             environment={
                 core.CLIENT_MODE_ENV_0922: "simulation_worker",
                 core.HIDDEN_DESKTOP_ENV_0922: "1",
@@ -698,7 +638,7 @@ class ServerPayloadTest(unittest.TestCase):
                                    ("invalid", "en")):
             inherited = {"WOT_OFFLINE_UI_LANGUAGE": "zh"}
             environment = core.visible_client_environment(
-                core.PORT_0_9_22, environment=inherited, language=language)
+                environment=inherited, language=language)
             self.assertEqual(expected, environment["WOT_OFFLINE_UI_LANGUAGE"])
             self.assertEqual({"WOT_OFFLINE_UI_LANGUAGE": "zh"}, inherited)
 
@@ -706,11 +646,11 @@ class ServerPayloadTest(unittest.TestCase):
         inherited = {core.DIAGNOSTICS_ENV: "1"}
         builders = (
             lambda **options: core.server_environment(
-                core.PORT_0_9_22, "/game", inherited, **options),
+                "/game", inherited, **options),
             lambda **options: core.worker_environment(
                 "/game", environment=inherited, **options),
             lambda **options: core.visible_client_environment(
-                core.PORT_0_9_22, environment=inherited, **options),
+                environment=inherited, **options),
         )
         for build in builders:
             # A stale inherited value never leaks into a normal launch.
@@ -718,15 +658,17 @@ class ServerPayloadTest(unittest.TestCase):
             self.assertEqual("1", build(diagnostics=True)[core.DIAGNOSTICS_ENV])
         self.assertEqual({core.DIAGNOSTICS_ENV: "1"}, inherited)
 
-    def test_visible_client_carries_the_preferred_team(self):
+    def test_visible_client_always_requests_automatic_team_assignment(self):
+        inherited = {core.CLIENT_PREFERRED_TEAM_ENV_0922: "2"}
         environment = core.visible_client_environment(
-            core.PORT_0_9_22, environment={}, preferred_team=2)
+            environment=inherited)
         self.assertEqual(
-            "2", environment[core.CLIENT_PREFERRED_TEAM_ENV_0922])
+            "0", environment[core.CLIENT_PREFERRED_TEAM_ENV_0922])
+        self.assertEqual({core.CLIENT_PREFERRED_TEAM_ENV_0922: "2"}, inherited)
 
     def test_missing_payload_reports_a_launcher_error(self):
         self.assertRaises(core.LauncherError, core.run_server_payload,
-                          core.PORT_0_9_22, tempfile.mkdtemp())
+                          tempfile.mkdtemp())
 
 
 class ClientInstallTest(unittest.TestCase):
@@ -757,11 +699,11 @@ class ClientInstallTest(unittest.TestCase):
         with open(os.path.join(self.game, *relative_path.split("/"))) as stream:
             return stream.read()
 
-    def _archive(self, port_version, members):
+    def _archive(self, members):
         directory = os.path.join(self.payload, core.CLIENT_PAYLOAD_DIR)
         if not os.path.isdir(directory):
             os.makedirs(directory)
-        path = os.path.join(directory, "%s.zip" % port_version)
+        path = os.path.join(directory, "0.9.22.zip")
         with zipfile.ZipFile(path, "w") as archive:
             for member, content in members.items():
                 archive.writestr(member, content)
@@ -794,7 +736,7 @@ class ClientInstallTest(unittest.TestCase):
             members[
                 "mods/configs/offline_lan_0922/%s/manifest.json" % name
             ] = json.dumps({"maps": records})
-        return self._archive("0.9.22", members)
+        return self._archive(members)
 
     def _make_0_9_22_target(self):
         self._write(self.game, core.GAME_EXECUTABLE, "")
@@ -817,7 +759,7 @@ class ClientInstallTest(unittest.TestCase):
         self._write(self.game,
                     "mods/0.9.22.0.1/legacy.offline_lan_0922_0.1.0.wotmod",
                     "stale")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         self.assertFalse(os.path.exists(os.path.join(
             self.game, "mods", "0.9.22.0.1",
             "legacy.offline_lan_0922_0.1.0.wotmod")))
@@ -829,7 +771,7 @@ class ClientInstallTest(unittest.TestCase):
         self._write(self.game,
                     "mods/configs/offline_lan_0922/navgraphs/stale.json",
                     "stale")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         self.assertFalse(os.path.exists(os.path.join(
             self.game, "mods", "configs", "offline_lan_0922", "navgraphs",
             "stale.json")))
@@ -837,7 +779,7 @@ class ClientInstallTest(unittest.TestCase):
     def test_0_9_22_install_keeps_another_authors_mod(self):
         self._stage_0_9_22()
         self._write(self.game, "mods/0.9.22.0.1/com.other.mod.wotmod", "theirs")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         self.assertEqual("theirs",
                          self._read("mods/0.9.22.0.1/com.other.mod.wotmod"))
 
@@ -847,7 +789,7 @@ class ClientInstallTest(unittest.TestCase):
                     "mods/configs/offline_lan_0922/server_endpoint.json", "mine")
         self._write(self.game, "mods/configs/offline_lan_0922/config.json",
                     "mine")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         self.assertEqual("mine", self._read(
             "mods/configs/offline_lan_0922/server_endpoint.json"))
         self.assertEqual("mine", self._read(
@@ -860,8 +802,7 @@ class ClientInstallTest(unittest.TestCase):
                                 "save_slot": "default"}))
 
         core.write_settings(
-            self.game, core.PORT_0_9_22, core.MODE_SINGLE, "127.0.0.1",
-            28782, "PlayerOne", "career-2")
+            self.game, "127.0.0.1", 28782, "PlayerOne", "career-2")
 
         config = json.loads(
             self._read("mods/configs/offline_lan_0922/config.json"))
@@ -873,8 +814,7 @@ class ClientInstallTest(unittest.TestCase):
         self._write(self.game, "mods/configs/offline_lan_0922/config.json",
                     json.dumps({"schema": 3, "save_slot": "career-2"}))
 
-        core.write_settings(
-            self.game, core.PORT_0_9_22, core.MODE_SINGLE, "127.0.0.1", 28782)
+        core.write_settings(self.game, "127.0.0.1", 28782)
 
         config = json.loads(
             self._read("mods/configs/offline_lan_0922/config.json"))
@@ -887,8 +827,7 @@ class ClientInstallTest(unittest.TestCase):
 
         with self.assertRaises(core.LauncherError):
             core.write_settings(
-                self.game, core.PORT_0_9_22, core.MODE_SINGLE, "127.0.0.1",
-                28782, "PlayerOne", "../escape")
+                self.game, "127.0.0.1", 28782, "PlayerOne", "../escape")
 
         config = json.loads(
             self._read("mods/configs/offline_lan_0922/config.json"))
@@ -896,7 +835,7 @@ class ClientInstallTest(unittest.TestCase):
 
     def test_0_9_22_install_writes_a_missing_configuration(self):
         self._stage_0_9_22()
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         self.assertEqual("new", self._read(
             "mods/configs/offline_lan_0922/config.json"))
 
@@ -904,9 +843,6 @@ class ClientInstallTest(unittest.TestCase):
         default_config = json.dumps({
             "enabled": True,
             "startupTimeoutSeconds": 30.0,
-            "physics_tuning": {},
-            "he_tuning": {},
-            "perfect_accuracy": False,
         })
         self._stage_0_9_22(default_config)
         self._make_0_9_22_target()
@@ -1001,9 +937,9 @@ class ClientInstallTest(unittest.TestCase):
             app_data, relative_root + "/garage_state.json", "legacy-progress")
         saved_files[legacy] = "legacy-progress"
         with mock.patch.dict(os.environ, {"APPDATA": app_data}):
-            core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+            core.install_client_mod(self.game, self.payload)
             core.install_client_mod(
-                self.game, core.PORT_0_9_22, self.payload, force=True)
+                self.game, self.payload, force=True)
             core.repair_0_9_22_startup(
                 self.game, self.payload, is_running=lambda: False)
         for path, expected in saved_files.items():
@@ -1049,7 +985,7 @@ class ClientInstallTest(unittest.TestCase):
             self.game, "mods/configs/offline_lan_0922/config.json",
             "{broken")
 
-        def fail_install(game_root, port_version, base_dir, force):
+        def fail_install(game_root, base_dir, force):
             self._write(
                 self.game, "mods/configs/offline_lan_0922/config.json",
                 "partial-default")
@@ -1067,248 +1003,15 @@ class ClientInstallTest(unittest.TestCase):
             self.game, "mods", "configs", "offline_lan_0922",
             "config.json.invalid")))
 
-    def test_normal_client_preferences_are_moved_to_a_recoverable_backup(self):
-        self._make_0_9_22_target()
-        app_data = os.path.join(self.work, "app-data")
-        preferences = os.path.join(
-            app_data,
-            *preferences_overlay.NORMAL_PROFILE_RELATIVE_PATH.split("/"))
-        os.makedirs(os.path.dirname(preferences))
-        preferences = preferences_overlay.normal_profile_path(
-            {"APPDATA": app_data})
-        self.assertIsNotNone(preferences)
-        with open(preferences, "w") as stream:
-            stream.write("normal client settings")
-        first_backup = preferences + ".wot-offline-backup-20260822-120000"
-        with open(first_backup, "w") as stream:
-            stream.write("older backup")
-
-        actions = core.backup_normal_client_preferences(
-            self.game, is_running=lambda: False,
-            environment={"APPDATA": app_data},
-            timestamp="20260822-120000")
-
-        backup = first_backup + "-1"
-        self.assertFalse(os.path.lexists(preferences))
-        with open(first_backup) as stream:
-            self.assertEqual("older backup", stream.read())
-        with open(backup) as stream:
-            self.assertEqual("normal client settings", stream.read())
-        self.assertIn(backup, actions[0])
-
-    def test_normal_client_preferences_cleanup_is_idempotent(self):
-        self._make_0_9_22_target()
-        app_data = os.path.join(self.work, "empty-app-data")
-
-        actions = core.backup_normal_client_preferences(
-            self.game, is_running=lambda: False,
-            environment={"APPDATA": app_data},
-            timestamp="20260822-120000")
-
-        self.assertIn("already absent", actions[0])
-
-    def test_normal_client_preferences_cleanup_refuses_a_file_link(self):
-        self._make_0_9_22_target()
-        app_data = os.path.join(self.work, "linked-app-data")
-        preferences = os.path.join(
-            app_data,
-            *preferences_overlay.NORMAL_PROFILE_RELATIVE_PATH.split("/"))
-        os.makedirs(os.path.dirname(preferences))
-        target = os.path.join(self.work, "outside-preferences.xml")
-        with open(target, "w") as stream:
-            stream.write("outside")
-        try:
-            os.symlink(target, preferences)
-        except (AttributeError, NotImplementedError, OSError):
-            self.skipTest("symlinks are unavailable")
-
-        with self.assertRaisesRegex(core.LauncherError, "regular file"):
-            core.backup_normal_client_preferences(
-                self.game, is_running=lambda: False,
-                environment={"APPDATA": app_data},
-                timestamp="20260822-120000")
-
-        self.assertTrue(os.path.islink(preferences))
-        with open(target) as stream:
-            self.assertEqual("outside", stream.read())
-
-    def test_reset_deletes_only_known_offline_state_after_confirmation(self):
-        default_config = json.dumps({"enabled": True})
-        self._stage_0_9_22(default_config)
-        self._make_0_9_22_target()
-        state_root = "mods/configs/offline_lan_0922/"
-        for name in ("config.json", "config.json.invalid",
-                     "server_endpoint.json", "server_endpoint.json.tmp",
-                     "account_state.json", "garage_state.json.bak",
-                     "postbattle_state.json"):
-            self._write(self.game, state_root + name, "saved-" + name)
-        self._write(self.game, state_root + "notes.json", "keep")
-        self._write(
-            self.game, state_root + "vehicle_profiles.json", "profiles")
-        self._write(
-            self.game, "mods/0.9.22.0.1/com.other.mod.wotmod", "theirs")
-
-        actions = core.reset_0_9_22_state(
-            self.game, self.payload, is_running=lambda: False)
-
-        self.assertEqual(default_config, self._read(state_root + "config.json"))
-        for name in ("config.json.invalid", "server_endpoint.json",
-                     "server_endpoint.json.tmp", "account_state.json",
-                     "garage_state.json.bak", "postbattle_state.json"):
-            self.assertFalse(os.path.exists(os.path.join(
-                self.game, *(state_root + name).split("/"))))
-        self.assertEqual("keep", self._read(state_root + "notes.json"))
-        self.assertEqual(
-            "profiles", self._read(state_root + "vehicle_profiles.json"))
-        self.assertEqual("theirs", self._read(
-            "mods/0.9.22.0.1/com.other.mod.wotmod"))
-        self.assertIn("Deleted 7 offline saved-data file(s).", actions)
-
-    def test_reset_deletes_the_save_slots_of_an_installation_without_appdata(
-            self):
-        """Without APPDATA the client keeps its saves inside the game folder.
-
-        Leaving them behind would contradict the reset confirmation and would
-        also leave the next start reading a garage the player asked to drop.
-        """
-        default_config = json.dumps({"enabled": True})
-        self._stage_0_9_22(default_config)
-        self._make_0_9_22_target()
-        state_root = "mods/configs/offline_lan_0922/"
-        saves_root = state_root + core.SAVES_DIR_NAME_0_9_22 + "/"
-        self._write(self.game, saves_root + "default/garage_state.json", "a")
-        self._write(self.game, saves_root + "career/postbattle_state.json", "b")
-        self._write(self.game, state_root + "notes.json", "keep")
-
-        core.reset_0_9_22_state(
-            self.game, self.payload, is_running=lambda: False)
-
-        directory = os.path.join(self.game, *saves_root.rstrip('/').split('/'))
-        self.assertEqual(['default'], os.listdir(directory))
-        self.assertEqual(['save.json'], os.listdir(os.path.join(directory, 'default')))
-        self.assertEqual("keep", self._read(state_root + "notes.json"))
-
-    def test_reset_deletes_save_slots_from_appdata(self):
-        default_config = json.dumps({"enabled": True})
-        self._stage_0_9_22(default_config)
-        self._make_0_9_22_target()
-        appdata = os.path.join(self.work, "appdata")
-        saves_root = os.path.join(
-            appdata, "Wargaming.net", "WorldOfTanks", "offline_lan_0922",
-            core.SAVES_DIR_NAME_0_9_22)
-        state_root = os.path.dirname(saves_root)
-        self._write(
-            saves_root, "default/garage_state.json", "default garage")
-        self._write(
-            saves_root, "career/postbattle_state.json", "career results")
-        self._write(state_root, "garage_state.json", "legacy garage")
-        self._write(state_root, "notes.json", "keep")
-
-        with mock.patch.dict(os.environ, {"APPDATA": appdata}):
-            core.reset_0_9_22_state(
-                self.game, self.payload, is_running=lambda: False)
-
-        self.assertEqual(['default'], os.listdir(saves_root))
-        self.assertEqual(['save.json'], os.listdir(os.path.join(saves_root, 'default')))
-        self.assertFalse(os.path.exists(os.path.join(
-            state_root, "garage_state.json")))
-        with open(os.path.join(state_root, "notes.json")) as stream:
-            self.assertEqual("keep", stream.read())
-
-    def test_failed_reset_restores_appdata_saves_and_legacy_state(self):
-        self._make_0_9_22_target()
-        appdata = os.path.join(self.work, "appdata")
-        saves_root = os.path.join(
-            appdata, "Wargaming.net", "WorldOfTanks", "offline_lan_0922",
-            core.SAVES_DIR_NAME_0_9_22)
-        state_root = os.path.dirname(saves_root)
-        self._write(
-            saves_root, "default/garage_state.json", "default garage")
-        self._write(state_root, "garage_state.json", "legacy garage")
-
-        with mock.patch.dict(os.environ, {"APPDATA": appdata}), \
-                mock.patch.object(
-                    core, "install_client_mod",
-                    side_effect=core.LauncherError("install failed")):
-            with self.assertRaisesRegex(core.LauncherError, "install failed"):
-                core.reset_0_9_22_state(
-                    self.game, self.payload, is_running=lambda: False)
-
-        with open(os.path.join(
-                saves_root, "default", "garage_state.json")) as stream:
-            self.assertEqual("default garage", stream.read())
-        with open(os.path.join(state_root, "garage_state.json")) as stream:
-            self.assertEqual("legacy garage", stream.read())
-
-    def test_reset_also_deletes_only_the_isolated_client_preferences(self):
-        default_config = json.dumps({"enabled": True})
-        self._stage_0_9_22(default_config)
-        self._make_0_9_22_target()
-        preferences = os.path.join(
-            self.work, "local-app-data",
-            *preferences_overlay.PROFILE_RELATIVE_PATH.split("/"))
-        os.makedirs(os.path.dirname(preferences))
-        with open(preferences, "w") as stream:
-            stream.write("offline graphics and input settings")
-
-        with mock.patch.object(
-                core, "_isolated_0_9_22_preferences_path",
-                return_value=preferences):
-            actions = core.reset_0_9_22_state(
-                self.game, self.payload, is_running=lambda: False)
-
-        self.assertFalse(os.path.exists(preferences))
-        self.assertIn("Deleted 1 offline saved-data file(s).", actions)
-
-    def test_failed_reset_restores_the_isolated_client_preferences(self):
-        self._make_0_9_22_target()
-        preferences = os.path.join(
-            self.work, "local-app-data",
-            *preferences_overlay.PROFILE_RELATIVE_PATH.split("/"))
-        os.makedirs(os.path.dirname(preferences))
-        with open(preferences, "w") as stream:
-            stream.write("keep me")
-
-        with mock.patch.object(
-                core, "_isolated_0_9_22_preferences_path",
-                return_value=preferences), mock.patch.object(
-                    core, "install_client_mod",
-                    side_effect=core.LauncherError("install failed")):
-            with self.assertRaisesRegex(core.LauncherError, "install failed"):
-                core.reset_0_9_22_state(
-                    self.game, self.payload, is_running=lambda: False)
-
-        with open(preferences) as stream:
-            self.assertEqual("keep me", stream.read())
-
-    def test_failed_reset_restores_every_saved_file(self):
-        self._make_0_9_22_target()
-        state_root = "mods/configs/offline_lan_0922/"
-        for name in ("config.json", "server_endpoint.json",
-                     "garage_state.json", "postbattle_state.json"):
-            self._write(self.game, state_root + name, "saved-" + name)
-
-        with mock.patch.object(
-                core, "install_client_mod",
-                side_effect=core.LauncherError("install failed")):
-            with self.assertRaisesRegex(core.LauncherError, "install failed"):
-                core.reset_0_9_22_state(
-                    self.game, self.payload, is_running=lambda: False)
-
-        for name in ("config.json", "server_endpoint.json",
-                     "garage_state.json", "postbattle_state.json"):
-            self.assertEqual("saved-" + name,
-                             self._read(state_root + name))
-
     def test_same_semantic_version_with_a_new_build_identity_reinstalls(self):
         package = (
             "mods/0.9.22.0.1/legacy.offline_lan_0922_9.9.9.wotmod")
         self._stage_0_9_22(content="first", build_identity="test-build-a")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         self._stage_0_9_22(content="second", build_identity="test-build-b")
 
         actions = core.install_client_mod(
-            self.game, core.PORT_0_9_22, self.payload)
+            self.game, self.payload)
 
         self.assertEqual("second", self._read(package))
         self.assertIn("build=test-build-a", " ".join(actions))
@@ -1317,10 +1020,10 @@ class ClientInstallTest(unittest.TestCase):
 
     def test_same_build_identity_keeps_the_complete_0_9_22_install(self):
         self._stage_0_9_22(build_identity="test-build-a")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
 
         actions = core.install_client_mod(
-            self.game, core.PORT_0_9_22, self.payload)
+            self.game, self.payload)
 
         self.assertIn("Install decision: keep", " ".join(actions))
         self.assertEqual({
@@ -1328,32 +1031,32 @@ class ClientInstallTest(unittest.TestCase):
             "semanticVersion": "0.6.1",
             "buildIdentity": "test-build-a",
         }, core.installed_payload_identity(
-            self.game, core.PORT_0_9_22))
+            self.game))
 
     def test_a_missing_required_file_forces_a_reinstall(self):
         self._stage_0_9_22()
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         manifest = os.path.join(
             self.game, "mods", "configs", "offline_lan_0922", "destructibles",
             "manifest.json")
         os.unlink(manifest)
 
         actions = core.install_client_mod(
-            self.game, core.PORT_0_9_22, self.payload)
+            self.game, self.payload)
 
         self.assertTrue(os.path.isfile(manifest))
         self.assertNotIn("already up to date", " ".join(actions))
 
     def test_a_missing_manifest_referenced_map_forces_a_reinstall(self):
         self._stage_0_9_22()
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         map_path = os.path.join(
             self.game, "mods", "configs", "offline_lan_0922", "destructibles",
             "map-17.json")
         os.unlink(map_path)
 
         actions = core.install_client_mod(
-            self.game, core.PORT_0_9_22, self.payload)
+            self.game, self.payload)
 
         self.assertTrue(os.path.isfile(map_path))
         self.assertNotIn("already up to date", " ".join(actions))
@@ -1366,14 +1069,14 @@ class ClientInstallTest(unittest.TestCase):
                 if name != ("mods/configs/offline_lan_0922/destructibles/"
                             "map-17.json")
             }
-        self._archive(core.PORT_0_9_22, members)
+        self._archive(members)
         self._write(
             self.game,
             "mods/0.9.22.0.1/legacy.offline_lan_0922_old.wotmod",
             "previous")
 
         self.assertRaises(core.LauncherError, core.install_client_mod,
-                          self.game, core.PORT_0_9_22, self.payload)
+                          self.game, self.payload)
 
         self.assertEqual("previous", self._read(
             "mods/0.9.22.0.1/legacy.offline_lan_0922_old.wotmod"))
@@ -1386,16 +1089,16 @@ class ClientInstallTest(unittest.TestCase):
             members = {name: archive.read(name)
                        for name in archive.namelist()}
         members[manifest_name] = "not json"
-        self._archive(core.PORT_0_9_22, members)
+        self._archive(members)
 
         self.assertRaises(core.LauncherError, core.install_client_mod,
-                          self.game, core.PORT_0_9_22, self.payload)
+                          self.game, self.payload)
 
     def test_a_malformed_build_identity_is_soft_and_forces_reinstall(self):
         package = (
             "mods/0.9.22.0.1/legacy.offline_lan_0922_9.9.9.wotmod")
         self._stage_0_9_22(content="first", build_identity="test-build-a")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         archive_path = self._stage_0_9_22()
         with zipfile.ZipFile(archive_path, "r") as archive:
             members = {name: archive.read(name)
@@ -1406,45 +1109,45 @@ class ClientInstallTest(unittest.TestCase):
             "semanticVersion": "0.6.1",
             "buildIdentity": "not a valid identity",
         })
-        self._archive(core.PORT_0_9_22, members)
+        self._archive(members)
 
         actions = core.install_client_mod(
-            self.game, core.PORT_0_9_22, self.payload)
+            self.game, self.payload)
 
         self.assertEqual("second", self._read(package))
         self.assertIsNone(core.installed_payload_identity(
-            self.game, core.PORT_0_9_22))
+            self.game))
         self.assertIn("build identity is unavailable", " ".join(actions))
         self.assertIn("Install decision: reinstall", " ".join(actions))
 
     def test_a_missing_build_identity_is_soft_and_removes_the_stale_one(self):
         self._stage_0_9_22(content="first", build_identity="test-build-a")
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         archive_path = self._stage_0_9_22(content="second")
         with zipfile.ZipFile(archive_path, "r") as archive:
             members = {
                 name: archive.read(name) for name in archive.namelist()
                 if name != core.BUILD_IDENTITY_RELATIVE_PATH_0922
             }
-        self._archive(core.PORT_0_9_22, members)
+        self._archive(members)
 
         actions = core.install_client_mod(
-            self.game, core.PORT_0_9_22, self.payload)
+            self.game, self.payload)
 
         self.assertFalse(os.path.exists(os.path.join(
             self.game, *core.BUILD_IDENTITY_RELATIVE_PATH_0922.split("/"))))
         self.assertIsNone(core.installed_payload_identity(
-            self.game, core.PORT_0_9_22))
+            self.game))
         self.assertIn("build identity is unavailable", " ".join(actions))
         self.assertIn("Install decision: reinstall", " ".join(actions))
 
     def test_a_forced_install_ignores_the_marker(self):
         self._stage_0_9_22()
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload)
+        core.install_client_mod(self.game, self.payload)
         stale = "mods/configs/offline_lan_0922/navgraphs/stale.json"
         self._write(self.game, stale, "stale")
 
-        core.install_client_mod(self.game, core.PORT_0_9_22, self.payload,
+        core.install_client_mod(self.game, self.payload,
                                 force=True)
 
         self.assertFalse(os.path.exists(os.path.join(
@@ -1452,12 +1155,12 @@ class ClientInstallTest(unittest.TestCase):
 
     def test_a_launcher_without_mod_files_reports_it(self):
         self.assertRaises(core.LauncherError, core.install_client_mod,
-                          self.game, core.PORT_0_9_22, self.payload)
+                          self.game, self.payload)
 
     def test_a_member_outside_the_game_folder_is_refused(self):
-        self._archive(core.PORT_0_9_22, {"../escape.txt": "no"})
+        self._archive({"../escape.txt": "no"})
         self.assertRaises(core.LauncherError, core.install_client_mod,
-                          self.game, core.PORT_0_9_22, self.payload)
+                          self.game, self.payload)
 
     def test_an_unexpected_payload_file_type_is_refused(self):
         archive_path = self._stage_0_9_22()
@@ -1465,9 +1168,9 @@ class ClientInstallTest(unittest.TestCase):
             members = {name: archive.read(name)
                        for name in archive.namelist()}
         members["mods/configs/offline_lan_0922/development.py"] = "no"
-        self._archive(core.PORT_0_9_22, members)
+        self._archive(members)
         self.assertRaises(core.LauncherError, core.install_client_mod,
-                          self.game, core.PORT_0_9_22, self.payload)
+                          self.game, self.payload)
 
     def test_an_unrelated_0_9_22_mod_is_not_installed_from_the_payload(self):
         archive_path = self._stage_0_9_22()
@@ -1475,18 +1178,18 @@ class ClientInstallTest(unittest.TestCase):
             members = {name: archive.read(name)
                        for name in archive.namelist()}
         members["mods/0.9.22.0.1/com.other.mod.wotmod"] = "no"
-        self._archive(core.PORT_0_9_22, members)
+        self._archive(members)
         self.assertRaises(core.LauncherError, core.install_client_mod,
-                          self.game, core.PORT_0_9_22, self.payload)
+                          self.game, self.payload)
 
     def test_an_invalid_archive_does_not_remove_the_previous_mod(self):
-        self._archive(core.PORT_0_9_22, {"../escape.txt": "no"})
+        self._archive({"../escape.txt": "no"})
         previous = (
             "mods/0.9.22.0.1/legacy.offline_lan_0922_old.wotmod")
         self._write(self.game, previous, "previous")
 
         self.assertRaises(core.LauncherError, core.install_client_mod,
-                          self.game, core.PORT_0_9_22, self.payload)
+                          self.game, self.payload)
 
         self.assertEqual("previous", self._read(previous))
 
@@ -1507,7 +1210,7 @@ class ClientInstallTest(unittest.TestCase):
 
         with mock.patch("core.os.replace", side_effect=replace):
             self.assertRaises(core.LauncherError, core.install_client_mod,
-                              self.game, core.PORT_0_9_22, self.payload)
+                              self.game, self.payload)
 
         self.assertEqual("previous", self._read(previous))
 
@@ -1517,7 +1220,7 @@ class ClientInstallTest(unittest.TestCase):
                         side_effect=PermissionError("access denied")):
             with self.assertRaises(core.LauncherError) as caught:
                 core.install_client_mod(
-                    self.game, core.PORT_0_9_22, self.payload)
+                    self.game, self.payload)
         self.assertIn("not writable", str(caught.exception))
         self.assertIn("permission", str(caught.exception))
 
@@ -1558,26 +1261,17 @@ class PayloadStagingTest(unittest.TestCase):
                 json.dump({"maps": records}, stream)
 
     def test_supported_server_entry_points_are_staged(self):
-        expected_ports = {core.PORT_0_9_22}
-        self.assertEqual(expected_ports, set(stage_payload.PAYLOAD_FILES))
-        self.assertEqual(expected_ports, set(stage_payload.PAYLOAD_TREES))
-        self.assertEqual(expected_ports, set(stage_payload.CLIENT_TREES))
-        self.assertEqual(expected_ports, set(stage_payload.CLIENT_FILES))
-        for port_version in core.SUPPORTED_PORTS:
-            self.assertTrue(
-                os.path.isfile(core.server_script(port_version, self.target)),
-                port_version)
-            self.assertTrue(os.path.isfile(os.path.join(
-                os.path.dirname(core.server_script(port_version,self.target)),
-                'server_route_recovery.py')))
-            self.assertTrue(os.path.isfile(os.path.join(
-                os.path.dirname(core.server_script(port_version,self.target)),
-                'server_empty_ammo.py')))
+        script = core.server_script(self.target)
+        self.assertTrue(os.path.isfile(script))
+        self.assertTrue(os.path.isfile(os.path.join(
+            os.path.dirname(script), 'server_route_recovery.py')))
+        self.assertTrue(os.path.isfile(os.path.join(
+            os.path.dirname(script), 'server_empty_ammo.py')))
 
     def test_staged_server_imports_without_the_repository_on_its_path(self):
         import subprocess
         import sys
-        source=os.path.dirname(core.server_script(core.PORT_0_9_22,self.target))
+        source=os.path.dirname(core.server_script(self.target))
         result=subprocess.run([sys.executable,'-I','-S','-c',
             "import sys;sys.path.insert(0,sys.argv[1]);from server_bot_ai import BotPlanner;"
             "from server_empty_ammo import EmptyAmmoMixin;"
@@ -1593,18 +1287,6 @@ class PayloadStagingTest(unittest.TestCase):
 
         self.assertIn('"mapstudio"', script)
         self.assertIn("Map Studio", script)
-
-    def test_windows_distribution_omits_historical_test_guides(self):
-        launcher_root = os.path.dirname(os.path.dirname(__file__))
-        repo_root = os.path.dirname(launcher_root)
-        guide_name = "TESTING_20260916_GROUP1_ZH.md"
-        self.assertTrue(os.path.isfile(os.path.join(repo_root, guide_name)))
-
-        script_path = os.path.join(launcher_root, "build_launcher.ps1")
-        with open(script_path, "r", encoding="utf-8") as stream:
-            script = stream.read()
-        self.assertNotIn(guide_name, script)
-        self.assertNotIn("TESTING_20260915_ZH.md", script)
 
     def test_windows_distribution_does_not_bundle_procdump(self):
         launcher_root = os.path.dirname(os.path.dirname(__file__))
@@ -1671,31 +1353,24 @@ class PayloadStagingTest(unittest.TestCase):
         self._write_0_9_22_data(overlay)
         target = os.path.join(source, "staged")
         stage_payload.stage_clients(target, source)
-        expected = {
-            "0.9.22": ("mods/0.9.22.0.1/"
-                       "legacy.offline_lan_0922_0.6.1.wotmod",
-                       "mods/configs/offline_lan_0922/config.json",
-                       core.BUILD_IDENTITY_RELATIVE_PATH_0922,
-                       "offline_worker_starter.exe",
-                       "mods/0.9.22.0.1/offline_instance_guard_native.pyd",
-                       "mods/0.9.22.0.1/offline_math_batch_native.pyd",
-                       "res_mods/0.9.22.0.1/"
-                       "engine_config.offline-player.xml",
-                       "res_mods/0.9.22.0.1/"
-                       "engine_config.offline-worker.xml"),
-        }
-        for port_version, members in expected.items():
-            archive = zipfile.ZipFile(
-                os.path.join(target, "%s.zip" % port_version))
-            try:
-                names = set(archive.namelist())
-            finally:
-                archive.close()
-            for member in members:
-                self.assertIn(member, names)
-            self.assertFalse(any(
-                "mapstudio" in name.replace("_", "").lower()
-                for name in names))
+        expected = ("mods/0.9.22.0.1/"
+                    "legacy.offline_lan_0922_0.6.1.wotmod",
+                    "mods/configs/offline_lan_0922/config.json",
+                    core.BUILD_IDENTITY_RELATIVE_PATH_0922,
+                    "offline_worker_starter.exe",
+                    "mods/0.9.22.0.1/offline_instance_guard_native.pyd",
+                    "mods/0.9.22.0.1/offline_math_batch_native.pyd",
+                    "res_mods/0.9.22.0.1/"
+                    "engine_config.offline-player.xml",
+                    "res_mods/0.9.22.0.1/"
+                    "engine_config.offline-worker.xml")
+        with zipfile.ZipFile(os.path.join(target, "0.9.22.zip")) as archive:
+            names = set(archive.namelist())
+        for member in expected:
+            self.assertIn(member, names)
+        self.assertFalse(any(
+            "mapstudio" in name.replace("_", "").lower()
+            for name in names))
         self.assertEqual(["0.9.22.zip"], sorted(os.listdir(target)))
 
     def test_client_staging_without_a_built_package_reports_it(self):
@@ -1750,17 +1425,15 @@ class PayloadStagingTest(unittest.TestCase):
         target = os.path.join(source, "staged")
         stage_payload.stage_clients(target, source)
 
-        for port_version in core.SUPPORTED_PORTS:
-            with zipfile.ZipFile(os.path.join(
-                    target, "%s.zip" % port_version)) as archive:
-                self.assertFalse(any(name.endswith("debug.log")
-                                     for name in archive.namelist()))
-                self.assertFalse(any(
-                    name.rsplit("/", 1)[-1].startswith(
-                        stage_payload.SKIPPED_CLIENT_PREFIXES)
-                    for name in archive.namelist()))
-                self.assertFalse(any(name.endswith(".sha256")
-                                     for name in archive.namelist()))
+        with zipfile.ZipFile(os.path.join(target, "0.9.22.zip")) as archive:
+            self.assertFalse(any(name.endswith("debug.log")
+                                 for name in archive.namelist()))
+            self.assertFalse(any(
+                name.rsplit("/", 1)[-1].startswith(
+                    stage_payload.SKIPPED_CLIENT_PREFIXES)
+                for name in archive.namelist()))
+            self.assertFalse(any(name.endswith(".sha256")
+                                 for name in archive.namelist()))
 
     def test_multiple_0_9_22_overlays_are_rejected(self):
         source = tempfile.mkdtemp()
@@ -1769,8 +1442,7 @@ class PayloadStagingTest(unittest.TestCase):
             os.makedirs(os.path.join(
                 source, "dist",
                 "WoT-0.9.22-LAN-Client-" + suffix))
-        self.assertRaises(ValueError, stage_payload.client_source,
-                          "0.9.22", source)
+        self.assertRaises(ValueError, stage_payload.client_source, source)
 
 
 class ServerImportTest(unittest.TestCase):
@@ -1779,10 +1451,6 @@ class ServerImportTest(unittest.TestCase):
     PyInstaller cannot see through ``runpy``, so a server import that is not
     declared in ``server_imports`` is missing from the packaged launcher.
     """
-
-    ENTRY_POINTS = {
-        core.PORT_0_9_22: ('server/windows_server.py',),
-    }
 
     def setUp(self):
         root = os.path.join(tempfile.mkdtemp(), "payload")
@@ -1812,15 +1480,14 @@ class ServerImportTest(unittest.TestCase):
                     names.add(node.module)
         return names
 
-    def _closure(self, port_version):
-        port_root = os.path.join(self.payload, port_version)
-        search_roots = [port_root]
-        if port_version == core.PORT_0_9_22:
-            search_roots.append(os.path.join(port_root, 'server'))
-            search_roots.append(os.path.join(
-                port_root, 'src', 'res', 'scripts', 'client'))
-        pending = [os.path.join(port_root, *entry.split('/'))
-                   for entry in self.ENTRY_POINTS[port_version]]
+    def _closure(self):
+        server_root = os.path.join(self.payload, '0.9.22')
+        search_roots = [
+            server_root,
+            os.path.join(server_root, 'server'),
+            os.path.join(server_root, 'src', 'res', 'scripts', 'client'),
+        ]
+        pending = [os.path.join(server_root, 'server', 'windows_server.py')]
         seen = set()
         external = set()
         while pending:
@@ -1842,12 +1509,10 @@ class ServerImportTest(unittest.TestCase):
 
     def test_every_server_import_is_declared(self):
         declared = set(server_imports.SERVER_STDLIB_MODULES)
-        for port_version in core.SUPPORTED_PORTS:
-            external = self._closure(port_version)
-            required = {name for name in external
-                        if name in sys.stdlib_module_names and
-                        name != '__future__'}
-            self.assertLessEqual(required, declared, port_version)
+        required = {name for name in self._closure()
+                    if name in sys.stdlib_module_names and
+                    name != '__future__'}
+        self.assertLessEqual(required, declared)
 
     def test_the_declared_modules_all_import(self):
         for name in server_imports.SERVER_STDLIB_MODULES:
@@ -1897,85 +1562,56 @@ class ListenerTest(unittest.TestCase):
 
         self.assertFalse(core.probe_endpoint("127.0.0.1", 1, connect=refuse))
 
-    def test_wait_returns_when_the_server_answers(self):
-        attempts = []
-
-        class Connection(object):
-            def close(self):
-                pass
-
-        def connect(address, timeout):
-            attempts.append(address)
-            if len(attempts) < 3:
-                raise OSError("not yet")
-            return Connection()
-
-        self.assertTrue(core.wait_for_listener(
-            "127.0.0.1", 28782, timeout=5.0, connect=connect,
-            clock=lambda: 0.0, sleep=lambda seconds: None))
-        self.assertEqual(len(attempts), 3)
-
-    def test_wait_gives_up_after_the_timeout(self):
-        times = iter([0.0, 1.0, 2.0, 3.0])
-
-        def connect(address, timeout):
-            raise OSError("refused")
-
-        self.assertFalse(core.wait_for_listener(
-            "127.0.0.1", 28782, timeout=1.0, connect=connect,
-            clock=lambda: next(times), sleep=lambda seconds: None))
-
-    def test_protocol_probe_accepts_each_matching_server(self):
-        for port_version in core.SUPPORTED_PORTS:
-            self.assertTrue(core.probe_server_protocol(
-                port_version, "127.0.0.1", 28782,
-                connect=lambda address, timeout: self._ProtocolConnection()))
+    def test_protocol_probe_accepts_the_matching_server(self):
+        self.assertTrue(core.probe_server_protocol(
+            "127.0.0.1", 28782,
+            connect=lambda address, timeout: self._ProtocolConnection()))
 
     def test_protocol_probe_rejects_an_unrelated_listener(self):
         connection = self._ProtocolConnection({"client_build": "wrong"})
         self.assertFalse(core.probe_server_protocol(
-            core.PORT_0_9_22, "127.0.0.1", 28782,
+            "127.0.0.1", 28782,
             connect=lambda address, timeout: connection))
 
     def test_protocol_probe_rejects_a_pre_schema_5_server(self):
         connection = self._ProtocolConnection({"server_capabilities": []})
         self.assertFalse(core.probe_server_protocol(
-            core.PORT_0_9_22, "127.0.0.1", 28782,
+            "127.0.0.1", 28782,
             connect=lambda address, timeout: connection))
 
     def test_0922_probe_uses_the_non_player_probe_role(self):
         connection = self._ProtocolConnection()
 
         self.assertTrue(core.probe_server_protocol(
-            core.PORT_0_9_22, "127.0.0.1", 28782,
+            "127.0.0.1", 28782,
             connect=lambda address, timeout: connection))
         self.assertEqual("probe", connection.hello["role"])
         self.assertEqual("AA==", connection.hello["vehicle_compact_descr"])
 
     def test_listener_status_distinguishes_protocol_from_raw_tcp(self):
         endpoint = lambda host, port, timeout=None: True
-        compatible = lambda version, host, port, timeout=None: True
-        incompatible = lambda version, host, port, timeout=None: False
+        compatible = lambda host, port, timeout=None: True
+        incompatible = lambda host, port, timeout=None: False
         self.assertEqual(core.LISTENER_COMPATIBLE, core.listener_status(
-            core.PORT_0_9_22, "127.0.0.1", 28782,
+            "127.0.0.1", 28782,
             endpoint_probe=endpoint, protocol_probe=compatible))
         self.assertEqual(core.LISTENER_OCCUPIED, core.listener_status(
-            core.PORT_0_9_22, "127.0.0.1", 28782,
+            "127.0.0.1", 28782,
             endpoint_probe=endpoint, protocol_probe=incompatible))
         self.assertEqual(core.LISTENER_FREE, core.listener_status(
-            core.PORT_0_9_22, "127.0.0.1", 28782,
+            "127.0.0.1", 28782,
             endpoint_probe=lambda host, port, timeout=None: False,
             protocol_probe=compatible))
 
     def test_wait_for_server_requires_the_protocol_probe(self):
         attempts = []
 
-        def probe(port_version, host, port, timeout=None):
-            attempts.append((port_version, host, port))
+        def probe(host, port, timeout=None):
+            attempts.append((host, port))
             return len(attempts) == 3
 
         self.assertTrue(core.wait_for_server(
-            core.PORT_0_9_22, "127.0.0.1", 28782, timeout=5.0,
+            "127.0.0.1", 28782, timeout=5.0,
             probe=probe, clock=lambda: 0.0,
             sleep=lambda seconds: None))
         self.assertEqual(3, len(attempts))
@@ -2000,10 +1636,10 @@ class ListenerTest(unittest.TestCase):
             stage_payload.repository_root(), "server",
             "lan_battle_server.py"))
         self.assertEqual(server0922["PROTOCOL_VERSION"],
-                         core._SERVER_PROBES[core.PORT_0_9_22]["protocol"])
+                         core._SERVER_PROBE["protocol"])
         self.assertEqual(server0922["CLIENT_BUILD_0922"],
-                         core._SERVER_PROBES[core.PORT_0_9_22]["client_build"])
-        probe = core._SERVER_PROBES[core.PORT_0_9_22]
+                         core._SERVER_PROBE["client_build"])
+        probe = core._SERVER_PROBE
         for name in (
                 "PROJECTILE_CAPABILITY",
                 "DESTRUCTIBLE_CATALOG_V5_CAPABILITY",
@@ -2027,18 +1663,18 @@ class ListenerTest(unittest.TestCase):
 
 class ConnectionReportTest(unittest.TestCase):
     def test_a_reachable_join_target_is_confirmed(self):
-        self.assertIn("answered", core.connection_report(
-            core.MODE_JOIN, "10.0.0.5", 28782, True))
+        self.assertIn("answered", core.listener_report(
+            core.MODE_JOIN, "10.0.0.5", 28782, core.LISTENER_COMPATIBLE))
 
     def test_an_unreachable_join_target_names_the_firewall(self):
-        message = core.connection_report(core.MODE_JOIN, "10.0.0.5", 28782,
-                                         False)
+        message = core.listener_report(core.MODE_JOIN, "10.0.0.5", 28782,
+                                       core.LISTENER_FREE)
         self.assertIn("No answer from 10.0.0.5:28782", message)
         self.assertIn("firewall", message)
 
     def test_a_busy_port_warns_the_local_player(self):
-        message = core.connection_report(core.MODE_SINGLE, core.LOCAL_HOST,
-                                         28782, True)
+        message = core.listener_report(core.MODE_SINGLE, core.LOCAL_HOST,
+                                       28782, core.LISTENER_COMPATIBLE)
         self.assertIn("already listens", message)
 
     def test_an_unrelated_listener_is_not_reported_as_the_server(self):
@@ -2048,8 +1684,8 @@ class ConnectionReportTest(unittest.TestCase):
         self.assertIn("Another program", message)
 
     def test_a_free_port_tells_the_host_what_happens_next(self):
-        message = core.connection_report(core.MODE_SINGLE, core.LOCAL_HOST,
-                                         28782, False)
+        message = core.listener_report(core.MODE_SINGLE, core.LOCAL_HOST,
+                                       28782, core.LISTENER_FREE)
         self.assertIn("Start game runs the server", message)
 
 
@@ -2072,8 +1708,6 @@ class LocalAddressTest(unittest.TestCase):
 
 
 class GameProcessTest(unittest.TestCase):
-    """The client can restart itself once while it starts up."""
-
     class _Process(object):
         def __init__(self, states):
             self.states = list(states)
@@ -2113,41 +1747,15 @@ class GameProcessTest(unittest.TestCase):
 
         self.assertFalse(core.game_is_running(enumerator=fail))
 
-    def test_visible_game_window_matches_the_selected_client_path(self):
-        selected = core.game_executable("/selected-game")
-
-        self.assertTrue(core.game_window_is_visible(
-            "/selected-game", enumerator=lambda: [selected]))
-        self.assertFalse(core.game_window_is_visible(
-            "/selected-game",
-            enumerator=lambda: [core.game_executable("/other-game")]))
-
-    def test_missing_window_does_not_latch_paired_player_as_closed(self):
-        process = self._Process([None, None, 0])
-
-        self.assertEqual(
-            (0, False),
-            core.wait_for_paired_player_exit(
-                process, "/game", window_visible=lambda: False,
-                close_grace=1.0, poll=1.0,
-                sleep=lambda unused: None))
-
-    def test_paired_player_ignores_window_loss_until_the_job_exits(self):
+    def test_paired_player_wait_ends_only_when_the_starter_job_exits(self):
         process = self._Process([None, None, None, None, 0])
-        visibility_checks = []
-        stop = mock.Mock()
+        sleeps = []
 
         self.assertEqual(
             (0, False),
             core.wait_for_paired_player_exit(
-                process, "/game",
-                window_visible=lambda: visibility_checks.append(True),
-                close_grace=2.0, poll=1.0,
-                clock=lambda: 999.0, stop_process=stop,
-                shutdown_timeout=45.0,
-                sleep=lambda unused: None))
-        self.assertEqual([], visibility_checks)
-        stop.assert_not_called()
+                process, poll=1.0, sleep=sleeps.append))
+        self.assertEqual([1.0, 1.0, 1.0, 1.0], sleeps)
 
     def test_paired_player_retires_when_required_worker_exits(self):
         process = self._TerminableProcess()
@@ -2156,30 +1764,10 @@ class GameProcessTest(unittest.TestCase):
         self.assertEqual(
             (1, True),
             core.wait_for_paired_player_exit(
-                process, "/game", required_process=worker,
-                window_visible=lambda: True, poll=1.0,
-                clock=lambda: 0.0, sleep=lambda unused: None))
+                process, required_process=worker, poll=1.0,
+                sleep=lambda unused: None))
         self.assertTrue(process.terminated)
         self.assertFalse(process.killed)
-
-    def test_the_wait_ends_after_a_quiet_grace_period(self):
-        ticks = iter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-        self.assertFalse(core.wait_for_game_exit(
-            lambda: False, grace=3.0, poll=1.0,
-            clock=lambda: next(ticks), sleep=lambda seconds: None))
-
-    def test_a_restarted_game_keeps_the_wait_open(self):
-        seen = []
-        running = [True, True, False, False, False, False]
-        ticks = iter([float(index) for index in range(20)])
-
-        def is_running():
-            return running.pop(0) if running else False
-
-        self.assertTrue(core.wait_for_game_exit(
-            is_running, on_restart=lambda: seen.append(1), grace=2.0, poll=1.0,
-            clock=lambda: next(ticks), sleep=lambda seconds: None))
-        self.assertEqual([1], seen)
 
     def test_shutdown_waits_for_terminated_processes_to_disappear(self):
         running = [True, True, False]
@@ -2555,23 +2143,6 @@ class VehicleOverlayFetchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class ResetStateNameTests(unittest.TestCase):
-    """A confirmed reset removes copies of earned progress too."""
-
-    def test_the_clients_rotated_and_quarantined_copies_are_reset(self):
-        for name in ("garage_state.json", "garage_state.json.tmp",
-                     "garage_state.backup1.json",
-                     "garage_state.rejected-20260908-000000-000.json",
-                     "garage_state.shrunk-20260908-000000-000.json",
-                     "postbattle_state.backup2.json"):
-            self.assertTrue(core._reset_state_name(name), name)
-
-    def test_files_that_are_not_this_mods_state_are_left_alone(self):
-        for name in ("garage_state", "vehicle_profiles.json", "python.log",
-                     "garage_state.json.zip", "other_state.backup1.json"):
-            self.assertFalse(core._reset_state_name(name), name)
 
 
 class WorkerClientPathsTest(unittest.TestCase):

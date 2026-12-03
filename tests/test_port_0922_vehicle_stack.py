@@ -8,8 +8,10 @@ from unittest import mock
 
 import test_port_0922_battle_runtime as battle_fixture
 import test_port_0922_contact_support_navigation as support
+import bot_descriptor_resolvers
 from test_port_0922_server_projectiles import _state, _update_player_input
 from gui.mods.offline_lan_0922 import vehicle_stack, tank_collision
+from runtime_bundle_fixture import with_runtime
 
 
 class StackLawTests(unittest.TestCase):
@@ -170,7 +172,8 @@ class StackSettlementTests(unittest.TestCase):
         from test_port_0922_server_projectiles import SIMULATION_WORKER_AUTHORITY_ID as worker
         state=self.scene();state.bot_manifest_authority_id=worker
         identity=dict(id=11,team=1,slot=0,name='Bot',vehicle='china:Ch01_Type59',
-            max_health=1000,health=1000,x=20.,y=0.,z=0.,yaw=0.,profile={})
+            max_health=1000,health=1000,x=20.,y=0.,z=0.,yaw=0.,profile={},
+            fitting=bot_descriptor_resolvers.wire('china:Ch01_Type59'))
         state.bot_roster=[identity];state.bot_manifest=[identity]
         raw=dict(identity,alive=True,fire_seq=0,reload_time=0.,reload_duration=1.5,
                  critical={},combat_seq=0,combat_base_revision=0)
@@ -228,7 +231,7 @@ class StackSettlementTests(unittest.TestCase):
 
     def test_epoch_change_retires_pressure_ledger(self):
         runtime=battle_fixture._runtime()
-        battle=battle_fixture.BattleRuntime(runtime)
+        battle=with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle.client=types.SimpleNamespace(round_id=1,authority_epoch=1)
         ledger=battle._stack_ledger_for_round()
         ledger.strike(('player',1),('bot',11),30)
@@ -239,7 +242,7 @@ class StackSettlementTests(unittest.TestCase):
 class NativeRoofAdmissionTests(unittest.TestCase):
     def test_wreck_pressure_reaches_native_health_without_local_attack_credit(self):
         runtime=battle_fixture._runtime()
-        battle=battle_fixture.BattleRuntime(runtime)
+        battle=with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle.state='running'
         battle._avatar=runtime.bigworld.avatar
         battle._avatar.playerVehicleID=10
@@ -254,7 +257,7 @@ class NativeRoofAdmissionTests(unittest.TestCase):
             'player:1':dict(engine_id=10,local=True,kind='player',network_id=1,
                 state=dict(team=1,health=0,alive=False)),
             'bot:12':dict(engine_id=11,local=False,kind='bot',network_id=12,
-                ready=True,presentation=True,native_remote=True,arena_added=True,
+                ready=True,presentation=True,
                 state=dict(team=2,health=500,alive=True,x=0.,y=0.,z=10.))}
         event=dict(event_id='1:1:0',kind='health',target_bot=12,
             source='environment',attack_reason=3,death_reason=0,
@@ -265,7 +268,7 @@ class NativeRoofAdmissionTests(unittest.TestCase):
 
     def scene(self):
         runtime=battle_fixture._runtime()
-        battle=battle_fixture.BattleRuntime(runtime)
+        battle=with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle._avatar=runtime.bigworld.avatar
         state=dict(id=12,x=0.,y=0.,z=0.,yaw=0.,collision_shape=(1.5,3.,0.,2.))
         entity=types.SimpleNamespace(typeDescriptor=battle_fixture._Descriptor())

@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 from unittest import mock
 import test_port_0922_contact_support_navigation as fixtures
+import bot_descriptor_resolvers
 from gui.mods.offline_lan_0922 import environment_modules as em
 
 
@@ -297,6 +298,7 @@ class SupportLifecycleTests(unittest.TestCase):
 
     def test_observed_ground_without_selected_witness_still_queries_modules(self):
         runtime,state=self.scene(lambda x,z:0.)
+        bot_descriptor_resolvers.fitted(runtime._descriptors[11])
         state.update(health=1000,max_health=1000,_landing_ground_observed=True)
         runtime.impact_contacts_resolver=mock.Mock(return_value=[dict(name='engineHealth',weight=1.)])
         with mock.patch.object(em,'apply_impact',return_value=(0,None)) as apply, contextlib.redirect_stdout(io.StringIO()):

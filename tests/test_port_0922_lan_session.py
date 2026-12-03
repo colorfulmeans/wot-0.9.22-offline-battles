@@ -892,8 +892,6 @@ class LANSessionTests(unittest.TestCase):
                 return None
             def service_message_data(self, arena):
                 return {'arenaUniqueID': arena}
-            def should_show_immediately(self, arena):
-                return False
             def progress(self):
                 return {'battles': 1}
 
@@ -977,10 +975,6 @@ class LANSessionTests(unittest.TestCase):
                 return sorted(self.rows)
             def service_message_data(self, arena):
                 return {'arenaUniqueID': arena}
-            def should_show_immediately(self, arena):
-                return self.rows[arena].get(
-                    'watched_battle_to_end',
-                    not self.rows[arena].get('premature_leave', False))
 
         self.session._postbattle_store = Store()
         self.session._publish_postbattle_progress = mock.Mock()
@@ -3059,7 +3053,7 @@ class LANSessionTests(unittest.TestCase):
         self.assertEqual([], self.battle_runtime.stopped)
         self.assertEqual(1, len(self.battle_runtime.rosters))
 
-    def test_loading_phase_roster_forwards_authority_failover(self):
+    def test_loading_phase_roster_is_forwarded_to_the_battle(self):
         start = {
             'round_id': 7, 'map': '01_karelia',
             'bot_authority_id': 'p2',

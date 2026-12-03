@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 import test_port_0922_battle_runtime as fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class BotSupportLayerTests(unittest.TestCase):
@@ -23,8 +24,9 @@ class BotSupportLayerTests(unittest.TestCase):
             'CurrentVehicle': fixture._mounted_current_vehicle_module()})
         mounted.start()
         self.addCleanup(mounted.stop)
+        fixture._serve_navigation_graphs(self)
         self.runtime = fixture._runtime()
-        self.battle = fixture.BattleRuntime(self.runtime)
+        self.battle = with_runtime(fixture.BattleRuntime(), self.runtime)
         self.addCleanup(self.battle.stop, show_login=False)
         self.assertTrue(self.battle.start({
             'map': '01_karelia', 'vehicle': 'ussr:R11_MS-1',
@@ -36,6 +38,8 @@ class BotSupportLayerTests(unittest.TestCase):
             self.runtime.bigworld.callbacks.pop(0)()
         self.assertEqual('running', self.battle.state, self.battle.error)
         self.bots = self.battle._bots
+        from test_port_0922_bot_runtime import _installed_adapter
+        self.bots.adapter = _installed_adapter(self.bots)
 
     def collision_planes(self, floor, deck=None):
         def collide(space, start, end, skip_flags, ground_filter=None):

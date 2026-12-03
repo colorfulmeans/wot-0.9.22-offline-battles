@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 import test_port_0922_bot_runtime as bot_fixture
 import test_port_0922_battle_runtime as client_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class Bot080RadioIntegrationTests(unittest.TestCase):
@@ -43,24 +44,20 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
     def client(self, distance=500.0):
         f = client_fixture
         runtime = f._runtime()
-        battle = f.BattleRuntime(runtime)
+        battle = with_runtime(f.BattleRuntime(), runtime)
         battle.client = f._Client()
         battle._avatar = runtime.bigworld.avatar
         battle._binding = mock.Mock()
         battle._local_position = (0.0, 0.0, 0.0)
-        ally = f.RemoteVehicle(1000, f._Descriptor(), {
-            'publicInfo': {'team': 1, 'name': 'Ally'}, 'health': 500,
-            'isCrewActive': True, 'gunAnglesPacked': 0},
-            f._Vector(distance, 0.0, 0.0), (0.0, 0.0, 0.0), runtime.math)
-        ally.model = f._Model(); ally.appearance.attach(ally.model)
-        ally.isStarted = True; ally.inWorld = True
+        ally = f._Vehicle(1000, f._Descriptor(), f._Vector(distance, 0.0, 0.0),
+            (0.0, 0.0, 0.0), {'health': 500, 'publicInfo': {'team': 1}})
         runtime.bigworld.entities[1000] = ally
         battle._remote_factory = f.types.SimpleNamespace(get=lambda ident: ally)
         battle._spotting_observers = lambda: (((0, 0, 0), f._Descriptor(), None),)
         battle._spot_line_of_sight = lambda *a, **kw: False
         record = {'engine_id': 1000, 'kind': 'bot', 'network_id': 11,
             'ready': True, 'local': False, 'presentation': True,
-            'tombstone': False, 'native_remote': False,
+            'tombstone': False,
             'world_marker_started': False, 'minimap_started': False,
             'spot_visible': False, 'spot_marker_visible': False,
             'state': {'team': 1, 'health': 500, 'alive': True}}
@@ -146,14 +143,6 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
         battle._update_spotting(1.0)
         self.assertTrue(record['spot_visible'])
         self.assertGreater(battle._records['bot:12']['radio_spot_until'], 1.0)
-
-    def test_next_round_cannot_keep_old_radio_contacts(self):
-        self.scene()
-        self.observation()
-        self.assertTrue(self.runtime._radio_network.observations)
-        self.runtime.battle_start(dict(self.start, round_id=6))
-        self.assertEqual({}, self.runtime._radio_network.actors)
-        self.assertEqual({}, self.runtime._radio_network.observations)
 
     def test_actual_descriptor_and_player_snapshot_determine_radio_range(self):
         player = self.scene()

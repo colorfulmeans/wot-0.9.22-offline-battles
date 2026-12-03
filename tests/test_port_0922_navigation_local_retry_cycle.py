@@ -5,13 +5,15 @@ Proof callbacks are explicit test replies, not a replay of native map BSP.
 """
 import unittest
 from unittest import mock
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 
 
 class LocalRetryCycleTests(unittest.TestCase):
     def scene(self, position=(-231.4984, 29.6474, -25.3167)):
-        nav = TerrainNavigator(lambda *args: position[1], lambda *args: False)
         goal = (-239.244, 0.0, 47.934)
+        nav = TerrainNavigator(lambda *args: position[1], lambda *args: False,
+                               baked_graph=baked_flat_graph(
+                                   (position, goal), height=position[1], margin=3))
         state = dict(request_key=('route_join', 3, 9), path_key='old', index=0,
                      last_position=position, macro_progress_at=0.0)
         nav.bot_states[3] = state
@@ -70,20 +72,10 @@ class LocalRetryCycleTests(unittest.TestCase):
         self.assertEqual(13.,state['local_retry_progress']['at'])
         self.assertEqual(0,state['local_retry_progress']['failures'])
 
-    def test_single_refusal_or_deferred_proof_does_not_trigger_replan(self):
+    def test_single_refusal_does_not_trigger_replan(self):
         nav,state,current,goal = self.scene()
         self.refuse(nav,state,current,goal,0.)
         self.assertFalse(nav._local_retry_stalled(state,current,goal,30.,True))
-        state.pop('local_retry_progress')
-        target=(current[0],current[1],current[2]+3.)
-        nav._remember_local_fallback(target,goal,state,current,0.)
-        state['last_target']=target
-        def deferred(*args):
-            nav.grid._native_proof_revision+=1
-            return False
-        with mock.patch.object(nav.grid,'dry_segment_clear',side_effect=deferred):
-            self.assertEqual(current,nav._retained_local_fallback(3,current,goal,1.,state))
-        self.assertNotIn('local_retry_progress',state)
 
     def test_proof_budget_deferral_is_not_a_geometric_refusal(self):
         nav,state,current,goal = self.scene()

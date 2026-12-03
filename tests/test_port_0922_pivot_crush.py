@@ -10,6 +10,7 @@ import test_port_0922_battle_runtime as runtime_tests
 from test_port_0922_destructibles import ROOT, _Vector as V
 from gui.mods.offline_lan_0922 import battle_runtime as runtime_module
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
+from runtime_bundle_fixture import with_runtime
 
 
 # Positions, rounded yaw/pitch/roll and dt from LOCAL STALL/LOCAL DRIVE in
@@ -34,7 +35,7 @@ MUTZ_BBOX = ((-1.4627649784088135, -2.8000000384054147e-05, -3.0866799354553223)
 class PivotCrushTests(unittest.TestCase):
     def setUp(self):
         runtime = runtime_tests._runtime()
-        self.battle = runtime_module.BattleRuntime(runtime)
+        self.battle = with_runtime(runtime_module.BattleRuntime(), runtime)
         self.battle._avatar = runtime.bigworld.avatar
         self.battle._destructibles = sensor
         self.addCleanup(sensor.set_catalog, None)

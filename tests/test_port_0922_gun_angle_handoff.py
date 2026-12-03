@@ -8,13 +8,14 @@ from unittest import mock
 import test_port_0922_bot_runtime as harness
 import test_port_0922_battle_runtime as battle_fixtures
 import test_port_0922_contact_support_navigation as support_fixtures
+import bot_descriptor_resolvers
 
 
 class MechanicalHandoffTests(unittest.TestCase):
     def setUp(self):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
-        self.runtime = self.fixture.module.BotRuntime(1)
+        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         self.state = dict(id=7, x=36.352049956, y=-11.056488, z=25.10297947,
             yaw=-2.475119, pitch=0., roll=0., speed=0., fire_seq=5,
             half_length=3.5, collision_shape=(1.5,3.5,-.5,2.), profile={})

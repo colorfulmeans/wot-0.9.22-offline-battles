@@ -58,7 +58,8 @@ class NativeNavigationQueryTests(unittest.TestCase):
         self.assertIs(backend.calls[0][1][0], target._runtime.bigworld.wg_collideSegment)
         self.assertIs(backend.calls[0][1], backend.calls[1][1])
         self.assertEqual(1, self.output.getvalue().count('active: nav_query_run'))
-        self.assertEqual(dict(calls=2, failures=0, rays=18, waters=6, available=True), oracle.snapshot())
+        self.assertEqual(dict(start=ARGS[0], end=ARGS[1], reason='clear', result=[1, 9, 3]),
+                         oracle.last_receipt)
 
     def test_missing_backend_is_visible_and_create_does_not_break_worker_start(self):
         with mock.patch.object(native_math, '_load', return_value=None):
@@ -76,7 +77,8 @@ class NativeNavigationQueryTests(unittest.TestCase):
         oracle = query.Oracle(owner(), Backend(RuntimeError('failed after ray')))
         self.assertEqual((-1, -1, -1), oracle.run(*ARGS))
         self.assertEqual((-1, -1, -1), oracle.run(*ARGS))
-        self.assertEqual(2, oracle.failures)
+        self.assertEqual(dict(start=ARGS[0], end=ARGS[1], reason='native_exception',
+                              error='RuntimeError'), oracle.last_receipt)
         self.assertEqual(1, self.output.getvalue().count('failed after ray'))
 
     def test_stale_avatar_space_or_bot_owner_cannot_query(self):

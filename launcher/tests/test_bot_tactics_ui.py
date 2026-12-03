@@ -1,15 +1,15 @@
 """Real Tk event/storage tests (Windows desktop or Linux DISPLAY required)."""
 import copy
 import os
-from pathlib import Path
 import tempfile
 import tkinter as tk
-from tkinter import ttk, filedialog
+from tkinter import ttk, filedialog, simpledialog
 import unittest
 from unittest import mock
 
 import bot_tactics_ui as ui_module
 import bot_tactics_store as storage
+import bot_tactics_labels as labels
 
 
 @unittest.skipUnless(os.name=='nt' or os.environ.get('DISPLAY'),'requires actual Tk display')
@@ -69,7 +69,7 @@ class EditorUITests(unittest.TestCase):
         self.ui=ui_module.BotTacticsEditor(self.root,store=storage.Store(self.temp.name))
         self.initial_defaults=(self.ui.route_class_var.get(),self.ui.symmetry_var.get())
         self.initial_map=(self.ui.map_name,self.ui.map_var.get(),self.ui.map_box.cget('values')[0])
-        self.ui.map_var.set(storage.MAP_LABELS['08_ruinberg']);self.ui.change_map()
+        self.ui.map_var.set(labels.map_label('08_ruinberg', 'zh'));self.ui.change_map()
         self.ui.route_class_var.set('heavyTank');self.ui.change_route_class();self.ui.symmetry_var.set(False)
         self.ui.book.select(1);self.root.update()
 
@@ -128,7 +128,7 @@ class EditorUITests(unittest.TestCase):
     def test_legacy_asymmetric_terminal_survives_save_without_snap_action(self):
         baseline=storage.contract.default_profile('Editable fixture')
         self.ui.adopt(baseline)
-        self.ui.map_var.set(storage.MAP_LABELS['95_lost_city']);self.ui.change_map()
+        self.ui.map_var.set(labels.map_label('95_lost_city', 'zh'));self.ui.change_map()
         self.ui.route_class_var.set('lightTank');self.ui.change_route_class()
         key=next(k for k in self.ui.items.get_children() if k.startswith('builtin:'))
         self.ui.items.selection_set(key);self.ui.select_item()
@@ -141,7 +141,7 @@ class EditorUITests(unittest.TestCase):
     def test_all_map_new_routes_use_map_specific_fixed_endpoints(self):
         for name in storage.contract.MAPS:
             with self.subTest(map=name):
-                self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map()
+                self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map()
                 self.ui.new_route();item=self.ui._editable_item()
                 bases=self.ui.graph_cache[name]['spawn_anchors']
                 graph=self.ui.graph_cache[name]
@@ -160,11 +160,11 @@ class EditorUITests(unittest.TestCase):
     def test_separate_spawn_maps_reject_explicit_symmetry(self):
         disabled=[]
         for name in storage.contract.MAPS:
-            self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map()
+            self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map()
             if not self.ui._default_route_symmetry():disabled.append(name)
         self.assertEqual(['100_thepit','63_tundra','95_lost_city'],sorted(disabled))
         for name in disabled:
-            self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map();self.ui.new_route()
+            self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map();self.ui.new_route()
             before=copy.deepcopy(self.ui.document)
             self.assertTrue(self.ui.symmetry_check.instate(['disabled']))
             self.ui.symmetry_var.set(True);self.ui.change_symmetry()
@@ -173,7 +173,7 @@ class EditorUITests(unittest.TestCase):
 
     def test_builtin_symmetry_default_and_saved_off_survive_roundtrip(self):
         for name in ('08_ruinberg','95_lost_city'):
-            self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map()
+            self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map()
             source=self.ui.baseline_sources['1'][0]
             self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
             self.assertEqual(name=='08_ruinberg',self.ui.symmetry_var.get())
@@ -216,7 +216,7 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(before,self.ui.document)
 
     def test_spg_defaults_only_allow_repositioning_parking(self):
-        self.ui.map_var.set(storage.MAP_LABELS['31_airfield']);self.ui.change_map()
+        self.ui.map_var.set(labels.map_label('31_airfield', 'zh'));self.ui.change_map()
         self.ui.symmetry_var.set(True)
         self.ui.route_class_var.set('SPG');self.ui.change_route_class();self.root.update()
         ids=self.ui.items.get_children()
@@ -230,7 +230,7 @@ class EditorUITests(unittest.TestCase):
         self.click(self.ui.view.world(x-30,y),shift=True)
         self.assertNotEqual(first,self.ui._selected()['point'])
         self.assertNotIn('points',self.ui._selected())
-        with mock.patch.object(ui_module.simpledialog,'askfloat') as ask:
+        with mock.patch.object(simpledialog,'askfloat') as ask:
             self.ui.edit_point_condition();ask.assert_not_called()
         self.ui.save(True);self.assertFalse(self.error_mock.called,self.error_mock.call_args)
         self.assertNotIn('points',self.ui.store.active()['maps']['31_airfield']['positions'][0])
@@ -422,10 +422,10 @@ class EditorUITests(unittest.TestCase):
 
     def test_map_switch_keeps_world_points_and_shows_different_base(self):
         self.ui.new_position();self.root.update();self.click((-106,346));saved=copy.deepcopy(self.ui.entry()['positions'])
-        self.ui.map_var.set(storage.MAP_LABELS['35_steppes']);self.ui.change_map();self.root.update()
+        self.ui.map_var.set(labels.map_label('35_steppes', 'zh'));self.ui.change_map();self.root.update()
         self.assertEqual('35_steppes',self.ui.map_name)
         self.assertIn(str(self.ui.graph_cache['35_steppes']['spawn_anchors'][self.ui.team-1]),self.ui.base_label.cget('text'))
-        self.ui.map_var.set(storage.MAP_LABELS['08_ruinberg']);self.ui.change_map();self.root.update()
+        self.ui.map_var.set(labels.map_label('08_ruinberg', 'zh'));self.ui.change_map();self.root.update()
         self.assertEqual(saved,self.ui.entry()['positions'])
 
     def test_apply_controls_remain_visible_at_minimum_window_size(self):

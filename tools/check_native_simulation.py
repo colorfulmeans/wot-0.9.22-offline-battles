@@ -48,7 +48,6 @@ def main():
         authority = True
         fail_stage = None
         fail_detach = None
-        navigator = object()
 
         def __init__(self):
             self.events = []
@@ -95,9 +94,7 @@ def main():
                     raise ValueError('detach boundary')
         return Stage
 
-    names = [('native_navigation_core', 'NativeNavigationCore', 'navigation'),
-             ('native_control_core', 'NativeControl', 'control'),
-             ('native_motion_core', 'NativeMotion', 'motion'),
+    names = [('native_control_core', 'NativeControl', 'control'),
              ('native_weapons', 'NativeWeapons', 'weapons')]
     for module_name, class_name, label in names:
         name = 'gui.mods.offline_lan_0922.' + module_name
@@ -122,7 +119,6 @@ def main():
         runtime = Runtime()
         recording = RecordingBackend()
         owner = native_simulation.NativeSimulation(runtime, recording, 9)
-        assert owner.navigation is None and owner.motion is None
         assert runtime.aliases == set(('control', 'weapons'))
         assert owner.matches(runtime)
         runtime.round_id = 72

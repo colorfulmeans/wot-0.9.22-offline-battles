@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from test_port_0922_navigation import TerrainGrid, StaticHullNavigationTests
 from gui.mods.offline_lan_0922.ai.local_height import LocalHeightLinks, MAX_COLUMNS
+import bot_descriptor_resolvers
 
 
 def face(x,z,height,dx=0.,dz=0.):
@@ -301,12 +302,14 @@ class NativeColumnContractTests(unittest.TestCase):
     def test_real_runtime_keeps_the_lower_target_and_releases_its_scope(self):
         from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
         from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
+        from test_port_0922_bot_runtime import _installed_adapter
         probe=lambda x,z,low,high:dict(status='complete',surfaces=[
             face(x,z,y) for y in (-15.,0.) if low<=y<=high])
-        runtime=BotRuntime(1,ground_probe=lambda *a:-15.,
+        runtime=BotRuntime(1, **bot_descriptor_resolvers.resolvers(),ground_probe=lambda *a:-15.,
             obstacle_probe=lambda *a:False,navigation_height_columns=probe)
         runtime.navigator=TerrainNavigator(lambda *a:-15.,lambda *a:False,
             baked_graph=StaticHullNavigationTests._flat_graph())
+        runtime.adapter=_installed_adapter(runtime)
         runtime.states[7]=dict(id=7,team=2,x=6.,y=-15.,z=6.,yaw=0.,
             pitch=0.,roll=0.,speed=0.)
         runtime._occupied_route_target=lambda *a:None
@@ -339,7 +342,7 @@ class NativeColumnContractTests(unittest.TestCase):
                 if end[1] <= y <= start[1]:return ((start[0],y,start[2]),
                     (0.,-1. if y==.7 else 1.,0.))
         result=call(SimpleNamespace(_vector=lambda p:p,_collide_navigation=collide,
-            _water_depth=lambda p:0.),6.,6.,-18.,4.)
+            _water_depth=lambda p:0.,_destructibles=None),6.,6.,-18.,4.)
         self.assertEqual('complete',result['status'])
         self.assertEqual([1.,-15.],[r['point'][1] for r in result['surfaces']])
         self.assertEqual(4,len(starts))

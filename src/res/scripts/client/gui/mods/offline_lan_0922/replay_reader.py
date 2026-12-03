@@ -23,7 +23,7 @@ except ImportError:
 from gui.mods.offline_lan_0922 import offline_replay, replay_process
 
 RESOURCE='res/offline_replay/replay_reader_process.py'
-DIGEST='650232176cf0080ea7c3fe4e8c97c9ffea0884acabed33f9731640a7dbdc37e6'
+DIGEST='7f319f36ed592acf87aa067ebf19a1877e615945d38813ac9e3a5513c34a6300'
 MAX_BYTES=8*1024*1024
 MAX_ROWS=128
 NOW=getattr(time,'monotonic',time.time)

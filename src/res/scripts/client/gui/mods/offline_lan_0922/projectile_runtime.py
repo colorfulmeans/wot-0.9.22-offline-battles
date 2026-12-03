@@ -19,25 +19,6 @@ PROJECTILE_MAX_CHORD_ERROR_METERS = 0.05
 PROJECTILE_BROADPHASE_RADIUS = 15.0
 
 
-def _reference_projectile_range_distance(state, point):
-    """Return straight 3-D range from one frozen range origin.
-
-    The pinned #1513 client marker evaluates penetration falloff with a
-    Euclidean point-to-point distance.  New projectile payloads freeze the
-    source vehicle position as ``range_origin``; older states fall back to the
-    muzzle in ``start``.  This deliberately does not replace the manager's
-    travelled path distance.
-    """
-    payload = state.get('payload') or {}
-    origin = (payload['range_origin']
-              if 'range_origin' in payload else state['start'])
-    delta_x = float(point[0]) - float(origin[0])
-    delta_y = float(point[1]) - float(origin[1])
-    delta_z = float(point[2]) - float(origin[2])
-    return math.sqrt(
-        delta_x * delta_x + delta_y * delta_y + delta_z * delta_z)
-
-
 def ideal_reflection_velocity(incoming_velocity, surface_normal):
     """Reflect a finite 3-D velocity around a normalized surface normal.
 

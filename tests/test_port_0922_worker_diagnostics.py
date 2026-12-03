@@ -91,7 +91,7 @@ class WorkerCombatDiagnosticsTests(unittest.TestCase):
 
     def test_native_ledger_keeps_reentry_separate_from_python_stage_totals(self):
         trace = diagnostics.WorkerCombatDiagnostics(lambda: 1.0)
-        entry = ('sim_motion_advance', -1, 2, 0,
+        entry = ('sim_weapon_command', -1, 2, 0,
                  0.020, 0.001, 0.004, 0.002, 0.013, 0.0, 0)
         callback = ('motion', 14, 3, 3, 0, 0.013, 0.010, 0.003)
         for frame in (1, 2):

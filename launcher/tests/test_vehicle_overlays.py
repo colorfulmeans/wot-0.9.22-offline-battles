@@ -401,13 +401,12 @@ class VehicleOverlayTest(unittest.TestCase):
         with open(self._overlay(self.VEHICLE), "rb") as stream:
             self.assertEqual(b"another tool", stream.read())
 
-    def test_member_and_field_browsers_expose_only_existing_safe_contracts(self):
-        self.assertEqual(
-            sorted(self.members),
-            vehicle_overlays.list_vehicle_members(self.game))
+    def test_field_browser_exposes_only_existing_safe_component_contracts(self):
+        fields = vehicle_overlays.list_vehicle_field_choices(
+            self.game, self.VEHICLE)
 
-        gun_fields = vehicle_overlays.list_editable_fields(
-            self.game, self.GUNS)
+        gun_fields = [
+            record for record in fields if record["member"] == self.GUNS]
         paths = [record["fieldPath"] for record in gun_fields]
         self.assertIn("shared/Gun-A/reloadTime", paths)
         self.assertIn(
@@ -423,8 +422,8 @@ class VehicleOverlayTest(unittest.TestCase):
         self.assertEqual("string", penetration["packedType"])
         self.assertIn("exactly two", penetration["constraint"])
 
-        shell_fields = vehicle_overlays.list_editable_fields(
-            self.game, self.SHELLS)
+        shell_fields = [
+            record for record in fields if record["member"] == self.SHELLS]
         explosion_radius = next(
             record for record in shell_fields
             if record["fieldPath"] == "Shell-A/explosionRadius")
@@ -437,8 +436,9 @@ class VehicleOverlayTest(unittest.TestCase):
         self.assertIn("positive", module_damage["constraint"])
 
         engine_paths = [
-            record["fieldPath"] for record in
-            vehicle_overlays.list_editable_fields(self.game, self.ENGINES)]
+            record["fieldPath"] for record in fields
+            if record["member"] == self.ENGINES]
+        self.assertIn("shared/GAZ-M1/power", engine_paths)
         self.assertNotIn("shared/GAZ-M1/tags", engine_paths)
         self.assertNotIn("ids/GAZ-M1", engine_paths)
 
@@ -2155,6 +2155,18 @@ class VehicleOverlayTest(unittest.TestCase):
 class FetchedOverlayTest(VehicleOverlayTest):
     """A room host's overlay can be read, installed, and restored."""
 
+    def _installed_overlay(self):
+        """Read the installed manifest and members as the room serves them."""
+        with open(vehicle_overlays.manifest_path(self.game), "rb") as stream:
+            manifest = json.load(stream)
+        payload = {}
+        for entry in manifest["members"]:
+            with open(self._overlay(entry["sourceMember"]), "rb") as stream:
+                payload[entry["sourceMember"]] = stream.read()
+        digest = vehicle_overlays.vehicle_overlay_digest(
+            self.game, is_running=lambda: False)
+        return manifest, payload, digest
+
     def _activated_payload(self):
         vehicle_overlays.create_vehicle_profile(self.game, "Fast MS-1")
         vehicle_overlays.apply_profile_edit(
@@ -2163,9 +2175,7 @@ class FetchedOverlayTest(VehicleOverlayTest):
         activated = vehicle_overlays.activate_vehicle_profile(
             self.game, "Fast MS-1", is_running=lambda: False)
         self.assertEqual(1, activated)
-        manifest, payload, digest = vehicle_overlays.active_vehicle_overlay(
-            self.game, is_running=lambda: False)
-        self.assertIsNotNone(manifest)
+        manifest, payload, digest = self._installed_overlay()
         self.assertEqual(1, len(payload))
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
         return manifest, payload, digest
@@ -2191,9 +2201,7 @@ class FetchedOverlayTest(VehicleOverlayTest):
         installed = vehicle_overlays.install_vehicle_overlay(
             self.game, manifest, payload, is_running=lambda: False)
         self.assertEqual(1, installed)
-        again, again_payload, again_digest = (
-            vehicle_overlays.active_vehicle_overlay(
-                self.game, is_running=lambda: False))
+        again, again_payload, again_digest = self._installed_overlay()
         self.assertEqual(manifest, again)
         self.assertEqual(payload, again_payload)
         self.assertEqual(digest, again_digest)

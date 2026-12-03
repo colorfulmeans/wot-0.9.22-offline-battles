@@ -724,12 +724,6 @@ def living_skill_states(value, wanted, crew_ko=()):
     return result
 
 
-def living_skill_carriers(value, wanted, crew_ko=()):
-    """Return physical instance names for conscious completed carriers."""
-    return tuple(state['instance'] for state in
-                 living_skill_states(value, wanted, crew_ko))
-
-
 def living_skill_count(value, wanted, crew_ko=()):
     """Count conscious completed carriers of one discrete perk."""
     return len(living_skill_states(value, wanted, crew_ko))

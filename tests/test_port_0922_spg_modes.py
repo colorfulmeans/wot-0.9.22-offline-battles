@@ -28,8 +28,10 @@ class ModeTests(unittest.TestCase):
         self.regular=dict(id=99,team=1,alive=True,profile={'class_tag':'heavyTank'})
         self.states.append(self.regular)
         self.settings=dict(routes=[dict(id='spg',team=1,purpose='spg_attack',points=[[0,0,0],[0,100,0],[0,300,0]])])
+        from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         self.runtime=SimpleNamespace(round_id=1,_ordered_states=lambda:self.states,_bot_tactics={'maps':{'08_ruinberg':self.settings}},
-            _navigation_map_name='08_ruinberg',baked_graph=dict(objective_bases=[[0,0],[0,300]],objective_base_radii=[30,30]))
+            _navigation_map_name='08_ruinberg',baked_graph=dict(objective_bases=[[0,0],[0,300]],objective_base_radii=[30,30]),
+            adapter=BotAdapter('08_ruinberg',1),_cancel_artillery_intent=mock.Mock())
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(recovery.bot_tactics_runtime,'graph_view',return_value=object()).start()
         mock.patch.object(recovery.bot_tactics_runtime,'validate_route',return_value=None).start()

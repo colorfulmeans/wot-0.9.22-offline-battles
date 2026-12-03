@@ -10,7 +10,10 @@ from unittest import mock
 import test_port_0922_battle_runtime as battle_fixture
 import test_port_0922_bot_runtime as bot_fixture
 from gui.mods.offline_lan_0922 import vehicle_physics as physics
+from gui.mods.offline_lan_0922 import destructibles_sensor
 from gui.mods.offline_lan_0922 import tank_collision
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class TrackPivotGeometryTests(unittest.TestCase):
@@ -101,7 +104,7 @@ class TrackPivotGeometryTests(unittest.TestCase):
 
     def test_arena_rejects_an_arc_whose_endpoints_both_fit(self):
         runtime = battle_fixture._runtime()
-        battle = battle_fixture.BattleRuntime(runtime)
+        battle = with_runtime(battle_fixture.BattleRuntime(), runtime)
         descriptor = battle_fixture._Descriptor()
         entity = types.SimpleNamespace(typeDescriptor=descriptor)
         start, yaw, end_yaw, offset = (0., 0., 0.), .4, 1., 1.5
@@ -117,7 +120,7 @@ class TrackPivotGeometryTests(unittest.TestCase):
 
     def test_player_broadphase_keeps_a_hull_reached_only_by_the_track_arc(self):
         runtime = battle_fixture._runtime()
-        battle = battle_fixture.BattleRuntime(runtime)
+        battle = with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         runtime.bigworld.entities[11] = battle_fixture._Vehicle(
             11, battle_fixture._Descriptor(), battle_fixture._Vector(),
@@ -136,12 +139,13 @@ class TrackPivotGeometryTests(unittest.TestCase):
 
     def test_native_and_catalog_sweeps_use_arc_midpoints_before_commit(self):
         runtime = battle_fixture._runtime()
-        battle = battle_fixture.BattleRuntime(runtime)
+        battle = with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         descriptor = battle_fixture._Descriptor()
         resolver = mock.Mock(return_value={'status': 'clear'})
         battle._destructibles = types.SimpleNamespace(
             _vehicle_hull_bbox=lambda td: td.hull.hitTester.bbox,
+            _vehicle_body_bbox=destructibles_sensor._vehicle_body_bbox,
             _catalog_motion_proposal=resolver,
             native_replacement_bsp_active=lambda: False)
         start, yaw, angle, offset = (2., 3., 4.), 0., .16, 1.5
@@ -204,7 +208,7 @@ class TrackPivotGeometryTests(unittest.TestCase):
     def test_tree_geometry_keeps_doubles_across_native_float32_vectors(self):
         from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
         runtime = battle_fixture._runtime()
-        battle = battle_fixture.BattleRuntime(runtime)
+        battle = with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         descriptor = battle_fixture._Descriptor()
         start, yaw, end_yaw = (100.123456, 0., 200.765432), .123456, .198456
@@ -230,7 +234,7 @@ class TrackPivotGeometryTests(unittest.TestCase):
 
     def test_worker_receipt_replays_the_same_arc_after_json_and_server_validation(self):
         runtime = battle_fixture._runtime()
-        battle = battle_fixture.BattleRuntime(runtime)
+        battle = with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         descriptor = battle_fixture._Descriptor()
         start, yaw, end_yaw = (100.123456, 0., 200.765432), .123456, .198456
@@ -259,7 +263,9 @@ class TrackPivotGeometryTests(unittest.TestCase):
         battle._resolve_player_descriptor = lambda unused: descriptor
         battle._destructibles = types.SimpleNamespace(
             _vehicle_hull_bbox=lambda td: td.hull.hitTester.bbox,
-            _catalog_motion_proposal=resolver, _catalog_motion_blocked=resolver)
+            _vehicle_body_bbox=destructibles_sensor._vehicle_body_bbox,
+            _catalog_motion_proposal=resolver, _catalog_motion_blocked=resolver,
+            trusted_tree_identity_status_1513=battle_fixture._not_a_tree)
         effective = battle_fixture._effective_params_snapshot()
         effective['physics'].update(rotationIsAroundCenter=False, trackCenter=1.5)
         player = {'id': 2, 'vehicle': 'ussr:R11_MS-1',
@@ -302,7 +308,7 @@ class TrackPivotBotTests(unittest.TestCase):
                 descriptor.physics['trackCenterOffset']=1.35
                 rotation=mock.Mock(return_value=clear)
                 runtime=fixture.module.BotRuntime(
-                    1,descriptor_resolver=lambda unused:descriptor,
+                    1,**bot_descriptor_resolvers.resolvers(lambda unused:descriptor),
                     adapter_factory=lambda *unused:bot_fixture._FixedAdapter(command),
                     direction_probe=lambda *unused:dict(clear=True,slope=0.),
                     ground_probe=lambda *unused:0.,physics_ground_probe=lambda *unused:0.,

@@ -12,6 +12,7 @@ from test_port_0922_world_collision import (
     _miss_mat_info_1513, world_collision)
 from gui.mods.offline_lan_0922 import battle_runtime
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, TerrainNavigator
+from runtime_bundle_fixture import with_runtime
 
 
 CONTACTS = json.loads((ROOT / 'tests/fixtures/collision_144629_contacts.json').read_text())
@@ -53,9 +54,11 @@ class RotationDepartureTests(unittest.TestCase):
         hw, back, front = row['extents']
         bbox = ((-hw, 0, -back), (hw, 2, front))
         runtime = _runtime()
-        battle = battle_runtime.BattleRuntime(runtime)
+        battle = with_runtime(battle_runtime.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
-        battle._destructibles = types.SimpleNamespace(_vehicle_body_bbox=lambda td: bbox)
+        battle._destructibles = types.SimpleNamespace(
+            _vehicle_body_bbox=lambda td: bbox,
+            native_replacement_bsp_active=lambda: True)
         point, normal = V(*row['hit']), V(*row['normal'])
         def collide(space, start, end, flags, keep=None):
             if abs(start.x - end.x) < 1e-8 and abs(start.z - end.z) < 1e-8:
@@ -250,13 +253,6 @@ class NativeGatewayNavigationTests(unittest.TestCase):
         self.grid.review_native_corridor(self.start, self.goal)
         self.assertTrue(self.grid.segment_clear(self.start, self.goal))
         self.assertFalse(self.grid.path_has_penalty((self.start, self.goal), 0))
-
-    def test_delivered_destruction_reopens_a_previously_blocked_edge(self):
-        self.grid.review_native_corridor(self.start, self.goal)
-        self.assertFalse(self.grid.segment_clear(self.start, self.goal))
-        self.wall = False
-        self.grid.invalidate_native_review()
-        self.assertTrue(self.grid.segment_clear(self.start, self.goal))
 
 
 class PragueAuthoredDoorwayTests(unittest.TestCase):

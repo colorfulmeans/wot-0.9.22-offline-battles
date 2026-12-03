@@ -1,11 +1,3 @@
-# These law ports intentionally preserve source whitespace because the
-# executable provenance audit compares their copied 0.8.2 blocks exactly.
-src/res/scripts/client/gui/mods/offline_lan_0922/combat_rules.py -whitespace
-src/res/scripts/client/gui/mods/offline_lan_0922/destructibles_authority.py -whitespace
-src/res/scripts/client/gui/mods/offline_lan_0922/destructibles_sensor.py -whitespace
-src/res/scripts/client/gui/mods/offline_lan_0922/vehicle_physics.py -whitespace
-src/res/scripts/client/gui/mods/offline_lan_0922/world_collision.py -whitespace
-
 # Navigation manifests hash the exact LF-normalized JSON payload.  Prevent a
 # Windows checkout from rewriting the final newline before PyInstaller embeds it.
 navgraphs/*.json -text

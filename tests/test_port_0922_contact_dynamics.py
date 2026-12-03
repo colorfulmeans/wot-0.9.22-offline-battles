@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 from test_port_0922_tank_collision import _tank, tank_collision as contact
 from gui.mods.offline_lan_0922 import vehicle_physics as drive
+from runtime_bundle_fixture import with_runtime
 
 
 class GroundContactTests(unittest.TestCase):
@@ -21,7 +22,7 @@ class GroundContactTests(unittest.TestCase):
         for count in (2, 4):
             for reverse in (False, True):
                 runtime = t._runtime()
-                battle = t.BattleRuntime(runtime)
+                battle = with_runtime(t.BattleRuntime(), runtime)
                 battle.client = t._Client()
                 battle._avatar = runtime.bigworld.avatar
                 battle._local_physics = dict(t._effective_params_snapshot()['physics'], mass=100575.)

@@ -22,6 +22,7 @@ from gui.mods.offline_lan_0922 import lan_client
 from gui.mods.offline_lan_0922.account_rpc import postbattle_store
 from gui.mods.offline_lan_0922.account_rpc.garage import GarageState, GarageError, EQUIPMENT_ITEM_TYPE
 from gui.mods.offline_lan_0922.account_rpc.garage_store import GarageStore, _settle_automatically
+import bot_tactics_fixture
 
 
 def item(name, item_id, **values):
@@ -51,7 +52,7 @@ def medkit():
 
 
 def battle_state(items=None, mode='regular'):
-    battle = server.BattleState()
+    battle = server.BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
     battle.client_build = server.CLIENT_BUILD_0922
     battle.phase, battle.tick, battle.battle_mode = 'battle', 600, mode
     player = server.Player(player_id=1, name='Audit', conn=None, address=None)

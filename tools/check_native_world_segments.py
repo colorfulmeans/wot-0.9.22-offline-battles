@@ -1,12 +1,49 @@
 """Fused Vector3 boundary retains float32 engine queries and failure laws."""
 from __future__ import print_function
-import os, sys, imp, time, gc
+import os, sys, imp, time, gc, math, struct
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
 base = imp.load_source('world_segment_base', os.path.join(here, 'check_native_world.py'))
-sys.path.insert(0, here)
-from native_motion_frontier_fixture import FloatVector
 from gui.mods.offline_lan_0922 import native_engine_query
+
+
+def _xyz(value):
+    return (value.x, value.y, value.z)
+
+
+def _fp32(value):
+    return struct.unpack('<f', struct.pack('<f', float(value)))[0]
+
+
+class FloatVector(object):
+    """Explicit float32 arithmetic seam, shared by both comparison arms."""
+    def __init__(self, x=0., y=0., z=0.):
+        if hasattr(x, 'x'):
+            x, y, z = x.x, x.y, x.z
+        elif isinstance(x, (tuple, list)):
+            x, y, z = x
+        self.x, self.y, self.z = _fp32(x), _fp32(y), _fp32(z)
+    def __iter__(self):
+        return iter(_xyz(self))
+    def __getitem__(self, index):
+        return _xyz(self)[index]
+    def __add__(self, other):
+        return type(self)(self.x+other.x, self.y+other.y, self.z+other.z)
+    def __sub__(self, other):
+        return type(self)(self.x-other.x, self.y-other.y, self.z-other.z)
+    def scale(self, factor):
+        factor = _fp32(factor)
+        return type(self)(self.x*factor, self.y*factor, self.z*factor)
+    @property
+    def length(self):
+        return _fp32(math.sqrt(_fp32(_fp32(self.x*self.x)+
+            _fp32(self.y*self.y))+_fp32(self.z*self.z)))
+    def normalise(self):
+        length = self.length
+        if length:
+            self.x, self.y, self.z = tuple(self.scale(1./length))
+
+
 original = native_engine_query.EngineQuery
 
 class CountedQuery(original):
@@ -36,7 +73,8 @@ try:
             native_engine_query.EngineQuery = implementation
             scene, queries = base.scene_for(**config)
             owner = base.object_for(_avatar=base.object_for(spaceID=1),
-                _runtime=base.object_for(bigworld=scene, math=math_module))
+                _runtime=base.object_for(bigworld=scene, math=math_module),
+                _generation=0, _bots=None, _native_world_query=None)
             args = dict(arguments, query_owner=owner)
             probe_yaw = args.pop('yaw', 0.)
             trace = {}
@@ -60,7 +98,8 @@ try:
         raise RuntimeError('segment vector failed')
     scene, queries = base.scene_for()
     owner = base.object_for(_avatar=base.object_for(spaceID=1),
-        _runtime=base.object_for(bigworld=scene, math=base.object_for(Vector3=failed_vector)))
+        _runtime=base.object_for(bigworld=scene, math=base.object_for(Vector3=failed_vector)),
+        _generation=0, _bots=None, _native_world_query=None)
     trace = {}
     assert base.world.check_horizontal_collision(scene, owner._runtime.math,
         1, FloatVector(), 0., 5., base.descriptor, dt=.05,
@@ -70,7 +109,8 @@ try:
     native_engine_query.EngineQuery = CountedQuery
     scene, queries = base.scene_for()
     owner = base.object_for(_avatar=base.object_for(spaceID=1),
-        _runtime=base.object_for(bigworld=scene, math=math_module))
+        _runtime=base.object_for(bigworld=scene, math=math_module),
+        _generation=0, _bots=None, _native_world_query=None)
     base.world.check_horizontal_collision(scene, math_module, 1, FloatVector(),
         0., 5., base.descriptor, dt=.05, return_status=True, query_owner=owner)
     query = owner._native_world_query
@@ -85,7 +125,8 @@ try:
     for implementation in (Legacy, CountedQuery):
         native_engine_query.EngineQuery = implementation
         owner = base.object_for(_avatar=base.object_for(spaceID=1),
-            _runtime=base.object_for(bigworld=scene, math=math_module))
+            _runtime=base.object_for(bigworld=scene, math=math_module),
+            _generation=0, _bots=None, _native_world_query=None)
         start = time.clock()
         for unused in range(1000):
             base.world.check_horizontal_collision(scene, math_module, 1, FloatVector(),
@@ -132,7 +173,8 @@ try:
                         return collide(space, start, end, mask, *filters)
                     scene.wg_collideSegment = filtered_ray
                     owner = base.object_for(_avatar=base.object_for(spaceID=1),
-                        _runtime=base.object_for(bigworld=scene, math=math_module))
+                        _runtime=base.object_for(bigworld=scene, math=math_module),
+                        _generation=0, _bots=None, _native_world_query=None)
                     args = dict(arguments, query_owner=owner)
                     probe_yaw = args.pop('yaw', 0.)
                     trace = {}

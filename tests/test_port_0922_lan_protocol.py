@@ -1,6 +1,5 @@
 import json
 import math
-import os
 import re
 import sys
 import time
@@ -8,6 +7,7 @@ from pathlib import Path
 import unittest
 
 import bot_state_rows
+import bot_descriptor_resolvers
 from unittest import mock
 
 
@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / 'server'))
 
 from gui.mods.offline_lan_0922.lan_client import (
     CLIENT_CAPABILITIES, HUMAN_RAM_TIMELINE_CAPABILITY, LANClient,
-    LEAN_SNAPSHOT_MANIFEST_CAPABILITY, MAX_PROJECTILE_ID,
+    MAX_PROJECTILE_ID, WORKER_AUTHORITY_ID,
     _canonical_runtime_vehicle_row,
     _project_human_ram_armors, _projectile_wire_round,
     _strict_projectile_effect)
@@ -28,12 +28,12 @@ from gui.mods.offline_lan_0922 import bot_state_codec
 from gui.mods.offline_lan_0922 import snapshot_delta
 from lan_battle_server import (
     BattleState, CLIENT_BUILD_0922, Player,
-    PLAYER_PROJECTILE_OWNER_CAPABILITY, PLAYER_INPUT_FAULT_CLASSES,
-    PLAYER_INPUT_FAULT_ENV, PREBATTLE_SECONDS,
+    PLAYER_PROJECTILE_OWNER_CAPABILITY, PREBATTLE_SECONDS,
     RAM_CONTACT_LEDGER_CAPABILITY, TICK_HZ,
-    _bot_combat_log_message, _player_input_fault_class,
+    _bot_combat_log_message,
     _server_event_log_message, _server_log)
 from effective_params_fixture import effective_params
+import bot_tactics_fixture
 
 
 def _player_equipment_contract():
@@ -320,6 +320,7 @@ class LanProtocolTests(unittest.TestCase):
             'max_health': 100, 'outfits': {},
             'vehicle_compact_descr': 'dGVzdA==',
             'effective_params': effective_params(),
+            'marks_on_gun': 0,
         }
         hello.update(changes)
         return hello
@@ -331,7 +332,7 @@ class LanProtocolTests(unittest.TestCase):
         blocks, but a replica still needs its owner's mark count, so the
         single integer rides every row.
         """
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         player, error = state.add_player(
             _Socket(), ('127.0.0.1', 1),
@@ -344,22 +345,12 @@ class LanProtocolTests(unittest.TestCase):
             2, state._public_player(player, include_outfits=False)[
                 'marks_on_gun'])
 
-    def test_join_without_a_gun_mark_count_earns_no_marks(self):
-        """An older client that never publishes the count still joins."""
-        state = BattleState(map_name='01_karelia')
-        state.client_build = CLIENT_BUILD_0922
-        player, error = state.add_player(
-            _Socket(), ('127.0.0.1', 1), self._marks_hello())
-
-        self.assertIsNone(error)
-        self.assertEqual(0, player.marks_on_gun)
-
     def test_join_rejects_a_gun_mark_count_outside_the_dossier_record(self):
         """``dossiers2.custom.records`` stores marksOnGun as a 'B' max 3."""
         for name, value in (('float', 2.0), ('bool', True), ('string', '2'),
                             ('negative', -1), ('overflow', 4)):
             with self.subTest(name=name):
-                state = BattleState(map_name='01_karelia')
+                state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
                 state.client_build = CLIENT_BUILD_0922
                 player, error = state.add_player(
                     _Socket(), ('127.0.0.1', 1),
@@ -378,16 +369,12 @@ class LanProtocolTests(unittest.TestCase):
             'outfits': {},
             'vehicle_compact_descr': 'dGVzdA==',
             'effective_params': effective_params(),
+            'marks_on_gun': 0,
         }
 
         self.assertFalse(state.select_vehicle(1, message))
         self.assertTrue(state.select_vehicle(
             1, dict(message, marks_on_gun=1)))
-        self.assertEqual(1, player.marks_on_gun)
-
-        # An omitted count keeps the marks the server already holds rather
-        # than silently stripping the barrel.
-        self.assertFalse(state.select_vehicle(1, message))
         self.assertEqual(1, player.marks_on_gun)
 
     def test_client_publishes_its_own_gun_marks_in_hello(self):
@@ -483,7 +470,7 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual(['team_size_denied'], events)
 
     def _room_with_one_player(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.players[1] = Player(
             1, _Socket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1',
@@ -504,6 +491,7 @@ class LanProtocolTests(unittest.TestCase):
         identity = {
             'id': 3, 'team': 1, 'slot': 1, 'name': 'Ally',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 500,
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
 
         projected = bot_state_rows.decoded(bot_state_rows.rows([source]), 0)
@@ -539,7 +527,7 @@ class LanProtocolTests(unittest.TestCase):
         self.assertTrue(state.select_vehicle(1, {
             'vehicle': 'germany:G01_PzI', 'max_health': 150,
             'outfits': {}, 'vehicle_compact_descr': 'cHpp',
-            'effective_params': effective_params()}))
+            'effective_params': effective_params(), 'marks_on_gun': 0}))
 
         player = state.players[1]
         self.assertEqual('germany:G01_PzI', player.vehicle)
@@ -548,7 +536,7 @@ class LanProtocolTests(unittest.TestCase):
         self.assertFalse(state.select_vehicle(1, {
             'vehicle': 'germany:G01_PzI', 'max_health': 150,
             'outfits': {}, 'vehicle_compact_descr': 'cHpp',
-            'effective_params': effective_params()}))
+            'effective_params': effective_params(), 'marks_on_gun': 0}))
 
     def test_server_keeps_the_round_vehicle_once_the_battle_started(self):
         state = self._room_with_one_player()
@@ -673,7 +661,7 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual([], self.sent)
 
     def test_assist_event_and_result_statistics_are_json_safe(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         for player_id, team in ((1, 1), (2, 2), (3, 1)):
             state.players[player_id] = Player(
@@ -707,36 +695,13 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual(result, json.loads(json.dumps(result)))
         self.assertEqual(
             {'winner': 1, 'reason': 'elimination', 'base_team': 0}, result)
-        rows = dict((row['actor_id'], row)
-                    for row in state._vehicle_statistics_payload())
-        self.assertEqual({
-            'actor_kind', 'actor_id', 'team', 'shots_fired', 'shots_hit',
-            'shots_penetrated', 'max_piercing_series', 'damage_dealt', 'damage_received',
-            'damage_blocked', 'damage_assisted_track',
-            'damage_assisted_radio', 'damage_assisted_stun',
-            'kills', 'spotted',
-            'capture_points', 'dropped_capture_points',
-            'potential_damage_received', 'hits_received',
-            'piercings_received', 'no_damage_direct_hits_received',
-            'explosion_hits_received', 'explosion_hits', 'damaged',
-            'team_hits', 'team_damage', 'team_kills', 'mileage', 'life_time',
-            'team_crits', 'critical_hits', 'internal_crits_at_end',
-            'stun_num', 'stun_duration_ms', 'stunned', 'not_spotted',
-            'stun_shots_2', 'stun_shots_3',
-            'kills_assisted_stun', 'kills_assisted_track',
-            'damaging_hits_received', 'deflected_hits_received',
-            'crits_received_mask', 'hits_with_damage',
-            'sniper_damage_dealt', 'deflection_streak',
-            'best_deflection_streak', 'shells_fired', 'equipment_used',
-            'deflected_hits_at_low_health'}, set(rows[1]))
+        rows = dict((key[1], row) for key, row in
+                    state.vehicle_statistics.items() if key[0] == 'player')
         # Rounds fired are keyed by the shell's index in the gun's shot
         # order, as a string, because the row is broadcast as JSON and an
         # integer key would stop it round-tripping.
         self.assertTrue(
             all(isinstance(key, str) for key in rows[1]['shells_fired']))
-        for row in rows.values():
-            self.assertTrue(all(key == key.lower() and key.isidentifier()
-                                for key in row))
         self.assertEqual(240, rows[1]['damage_assisted_track'])
         self.assertEqual(240, rows[1]['damage_assisted_radio'])
         self.assertEqual(240, rows[3]['damage_dealt'])
@@ -744,7 +709,6 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual(0, rows[1]['max_piercing_series'])
         self.assertEqual(1, rows[3]['critical_hits'])
         self.assertEqual(1, rows[3]['team_crits'])
-        self.assertEqual(list(rows.values()), json.loads(json.dumps(list(rows.values()))))
 
     def test_destructible_report_requires_exact_identity_fields(self):
         self.assertFalse(self.client.send_destructible({
@@ -773,7 +737,7 @@ class LanProtocolTests(unittest.TestCase):
             self.client.send_input(0, 0, reported_health=0)
 
     def test_only_authority_can_send_bot_or_rule_messages(self):
-        self.client.bot_authority_id = 2
+        self.client.bot_authority_id = WORKER_AUTHORITY_ID
         self.assertFalse(self.client.send_bot_manifest([{'id': 1}]))
         self.assertFalse(self.client.send_bot_state(bot_state_rows.rows([{'id': 1}])))
         self.assertFalse(self.client.send_bot_observation([{}]))
@@ -1001,8 +965,6 @@ class LanProtocolTests(unittest.TestCase):
         self.assertIn('events', self.client._runtime_drop_diagnostics)
 
     def test_lean_snapshot_inherits_the_last_static_bot_manifest(self):
-        self.client.server_capabilities = (
-            LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         player = _snapshot_player()
         manifest = [{'id': 11, 'vehicle': 'ussr:R11_MS-1'}]
         first = {
@@ -1155,7 +1117,6 @@ class LanProtocolTests(unittest.TestCase):
         self.client.connected = False
         self.client.bigworld = mock.Mock()
         self.client.bigworld.callback.return_value = 1
-        self.client.server_capabilities = (LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         self.client._handle_message(self._equipment_snapshot())
         pending = [self._equipment_snapshot(tick=tick) for tick in (2, 3)]
         for message in pending:
@@ -1170,8 +1131,6 @@ class LanProtocolTests(unittest.TestCase):
             'equipment_states'][0]['equipment']['name'])
 
     def test_poll_does_not_coalesce_away_manifest_barrier(self):
-        self.client.server_capabilities = (
-            LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         self.client.running = True
         self.client.connected = False
         self.client.bigworld = mock.Mock()
@@ -1196,34 +1155,12 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual(3, self.client.last_snapshot['server_tick'])
         self.assertEqual(manifest, self.client.last_snapshot['bot_manifest'])
 
-    def test_lean_snapshot_requires_server_capability(self):
-        self.client.running = True
-        player = _snapshot_player()
-        first = {
-            'type': 'snapshot', 'protocol': 5, 'round_id': 7,
-            'server_tick': 1, 'bot_state_revision': 0,
-            'players': [player], 'bots': [], 'bot_manifest': [],
-            'bot_authority_id': -1, 'authority_epoch': 1,
-        }
-        second = dict(first, server_tick=2)
-        second.pop('bot_manifest')
-
-        self.client._handle_message(first)
-        accepted = self.client.last_snapshot
-        self.client._handle_message(second)
-
-        self.assertTrue(self.client.running)
-        self.assertIsNone(self.client.last_error)
-        self.assertIs(accepted, self.client.last_snapshot)
-
     def test_lean_snapshot_after_a_lineage_change_keeps_the_roster(self):
         # The server records a manifest as delivered when it writes it, so a
         # replica that could not consume that frame is never offered another.
         # Refusing every later lean snapshot froze the whole roster; carrying
         # the retained one keeps the round playable.
         self.client.running = True
-        self.client.server_capabilities = (
-            LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         player = _snapshot_player()
         manifest = [{'id': 11, 'vehicle': 'ussr:R11_MS-1'}]
         first = {
@@ -1253,8 +1190,6 @@ class LanProtocolTests(unittest.TestCase):
         # SnapshotSync destroys any entity a snapshot omits, so an unusable
         # row must not remove that vehicle and must not cost the whole frame.
         self.client.running = True
-        self.client.server_capabilities = (
-            LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         player = _snapshot_player()
         first = {
             'type': 'snapshot', 'protocol': 5, 'round_id': 7,
@@ -1302,8 +1237,6 @@ class LanProtocolTests(unittest.TestCase):
     def test_lean_snapshot_requires_a_manifest_and_worker_authority(self):
         self.client.running = True
         player = _snapshot_player()
-        self.client.server_capabilities = (
-            LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         first = {
             'type': 'snapshot', 'protocol': 5, 'round_id': 7,
             'server_tick': 1, 'bot_state_revision': 0,
@@ -1327,8 +1260,6 @@ class LanProtocolTests(unittest.TestCase):
         missing.ready = True
         missing.phase = 'battle'
         missing.round_id = 7
-        missing.server_capabilities = (
-            LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         first.pop('bot_manifest')
         missing._handle_message(first)
         self.assertTrue(missing.running)
@@ -1511,7 +1442,7 @@ class ShippingClientInputContractTests(unittest.TestCase):
         self.sent = []
         self.client._send = lambda message, **unused: (
             self.sent.append(message) or True)
-        self.state = BattleState(map_name='04_himmelsdorf')
+        self.state = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.state.client_build = CLIENT_BUILD_0922
         self.state.phase = 'battle'
         self.state.tick = int(round(PREBATTLE_SECONDS * TICK_HZ))
@@ -1696,7 +1627,8 @@ class ShippingClientInputContractTests(unittest.TestCase):
                    (-8.79958, -3.70434, 2.17220),
                    (-8.02788, -9.28007, 3.55465),
                    (-14.687445, -15.797617, 9.398418))
-        identity = dict(id=29, team=2, slot=29, name='M41', max_health=1500)
+        identity = dict(id=29, team=2, slot=29, name='M41', max_health=1500,
+                        fitting=bot_descriptor_resolvers.wire('ussr:R11_MS-1'))
         for alive in (True, False):
             self.client.last_snapshot = {'bots': [dict(id=29, y=0.5641)]}
             for height, pitch, roll in samples:
@@ -1771,101 +1703,6 @@ class ShippingClientInputContractTests(unittest.TestCase):
 
         self.assertEqual(1, public['input_seq'])
         self.assertEqual(2, public['input_processed_seq'])
-
-
-class InputFaultInjectionTests(unittest.TestCase):
-    """The Windows acceptance hook must use the production validator."""
-
-    def setUp(self):
-        self.state = BattleState(map_name='04_himmelsdorf')
-        self.state.client_build = CLIENT_BUILD_0922
-        self.state.phase = 'battle'
-        self.state.tick = int(round(PREBATTLE_SECONDS * TICK_HZ))
-        self.player = Player(
-            1, _Socket(), ('127.0.0.1', 1), team=1, slot=0,
-            client_position=True,
-            capabilities=(
-                HUMAN_RAM_TIMELINE_CAPABILITY, PLAYER_PROJECTILE_OWNER_CAPABILITY,
-                RAM_CONTACT_LEDGER_CAPABILITY),
-            effective_params=effective_params())
-        self.state.players[1] = self.player
-
-    def _frame(self):
-        player = self.player
-        return {
-            'type': 'input', 'round_id': self.state.round_id,
-            'input_seq': player.input_processed_seq + 1,
-            'pose_time_us': self.state._logical_motion_time_us(),
-            'forward': 0.0, 'turn': 0.0, 'speed': 0.0,
-            'aim_yaw': 0.0, 'gun_pitch': 0.0,
-            'x': player.x, 'y': player.y, 'z': player.z,
-            'yaw': player.yaw, 'pitch': 0.0, 'roll': 0.0,
-            'fire_seq': 0, 'shell_index': 0, 'next_shell_index': 0,
-            'shell_change_pending': False,
-            'gun_checkpoint': {
-                'reload_time': 0.0, 'reload_duration': 5.0,
-                'clip': 1, 'clip_size': 1, 'dispersion': 0.02,
-            },
-        }
-
-    def test_the_hook_is_inert_unless_a_class_is_armed(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(PLAYER_INPUT_FAULT_ENV, None)
-            self.assertEqual('', _player_input_fault_class())
-            self.assertTrue(self.state.update_input(1, self._frame()))
-            self.assertEqual(1, self.player.input_seq)
-
-    def test_an_unknown_class_is_ignored(self):
-        with mock.patch.dict(
-                os.environ, {PLAYER_INPUT_FAULT_ENV: 'not_a_class'}):
-            self.assertEqual('', _player_input_fault_class())
-            self.assertTrue(self.state.update_input(1, self._frame()))
-
-    def test_one_armed_class_breaks_exactly_one_frame_per_round(self):
-        for fault_class in sorted(PLAYER_INPUT_FAULT_CLASSES):
-            with self.subTest(fault=fault_class):
-                self.setUp()
-                self.assertTrue(self.state.update_input(1, self._frame()))
-                with mock.patch.dict(
-                        os.environ,
-                        {PLAYER_INPUT_FAULT_ENV: fault_class}):
-                    self.assertFalse(
-                        self.state.update_input(1, self._frame()))
-                    # It fails production validation, so the terminal frontier
-                    # advances and nothing was applied.
-                    self.assertEqual(2, self.player.input_processed_seq)
-                    self.assertEqual(1, self.player.input_seq)
-                    self.assertEqual(
-                        'rejected',
-                        self.player.input_decisions[2]['outcome'])
-                    self.assertTrue(
-                        self.player.last_input_reject['consumed'])
-
-                    # Exactly one frame per round: the next one applies even
-                    # while the hook stays armed.
-                    self.assertTrue(
-                        self.state.update_input(1, self._frame()))
-                    self.assertEqual(3, self.player.input_seq)
-
-    def test_shell_pair_fault_is_illegal_at_every_valid_shell_index(self):
-        for shell_index in range(10):
-            with self.subTest(shell_index=shell_index):
-                self.setUp()
-                frame = self._frame()
-                frame.update({
-                    'shell_index': shell_index,
-                    'next_shell_index': shell_index,
-                    'shell_change_pending': False,
-                })
-                with mock.patch.dict(
-                        os.environ,
-                        {PLAYER_INPUT_FAULT_ENV: 'shell_pair'}):
-                    self.assertFalse(self.state.update_input(1, frame))
-                self.assertEqual(1, self.player.input_processed_seq)
-                self.assertEqual(0, self.player.input_seq)
-                self.assertEqual(
-                    'shell_selection',
-                    self.player.last_input_reject['reason'])
 
 
 class OrderedEventVocabularyTests(unittest.TestCase):

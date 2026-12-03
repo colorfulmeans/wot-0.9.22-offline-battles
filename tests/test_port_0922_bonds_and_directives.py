@@ -12,7 +12,7 @@ from test_port_0922_garage import SNAPSHOT, _modules, _load, _request_modules
 from test_port_0922_postbattle import (
     _receipt, _packed_vehicle, _Socket, _Packers, _Replay, _ReplayConnector)
 from test_port_0922_battle_runtime import (
-    _runtime, _Client, _Descriptor, _effective_params_snapshot)
+    _runtime, _Descriptor, _effective_params_snapshot)
 from effective_params_fixture import effective_params
 from gui.mods.offline_lan_0922 import battle_bonds, loadout, price_catalogue
 from gui.mods.offline_lan_0922 import effective_params as wire
@@ -21,6 +21,8 @@ from gui.mods.offline_lan_0922.account_rpc import economy, postbattle_store
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 import lan_battle_server as server
+import bot_tactics_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class BondsAndDirectivesTests(unittest.TestCase):
@@ -34,7 +36,7 @@ class BondsAndDirectivesTests(unittest.TestCase):
         self.assertEqual(2 ** 31 - 1, battle_bonds.battle_reward(1000000, True))
 
     def _tier_x_round(self):
-        state = server.BattleState(map_name='01_karelia')
+        state = server.BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = server.CLIENT_BUILD_0922
         state.phase, state.round_id = 'battle', 7
         state.bot_roster = []
@@ -155,7 +157,7 @@ class BondsAndDirectivesTests(unittest.TestCase):
                      for team in (1, 2) for slot in range(1, 15)]}
         results = []
         for player_id in (1, 2):
-            battle = BattleRuntime(runtime)
+            battle = with_runtime(BattleRuntime(), runtime)
             battle._config = {'vehicle': names[0]}
             battle.client = types.SimpleNamespace(player_id=player_id, team=player_id)
             battle._start_message = start
@@ -418,7 +420,7 @@ class BondsAndDirectivesTests(unittest.TestCase):
             self.assertEqual(15, restarted.progress()['crystal'])
 
     def test_finished_server_round_uses_frozen_directive_and_medal_tier(self):
-        state = server.BattleState(map_name='01_karelia')
+        state = server.BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = server.CLIENT_BUILD_0922
         state.phase, state.round_id = 'battle', 7
         player = server.Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -474,7 +476,7 @@ class BondsAndDirectivesTests(unittest.TestCase):
         for splash, damage, result in ((False, 150, 1), (False, 0, 0),
                                        (False, 0, 2), (True, 100, 1)):
             runtime = _runtime()
-            battle = BattleRuntime(runtime)
+            battle = with_runtime(BattleRuntime(), runtime)
             battle._avatar = runtime.bigworld.avatar
             battle._avatar.playerVehicleID = 10
             battle._synchronise_player_identity(10)

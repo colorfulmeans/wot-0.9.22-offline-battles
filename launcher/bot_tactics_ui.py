@@ -8,10 +8,9 @@ except ImportError:
     import ui_layout
 import copy
 import math
-from pathlib import Path
 import uuid
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog, simpledialog
+from tkinter import ttk, messagebox, filedialog
 
 try:
     from . import bot_tactics_store as storage
@@ -29,7 +28,6 @@ except ImportError:
 
 from gui.mods.offline_lan_0922 import route_network
 contract = storage.contract
-PARAM_LABELS = labels.PARAM_NAMES
 
 
 class LocalizedCombobox(ttk.Combobox):
@@ -560,14 +558,6 @@ class BotTacticsEditor(ConnectionEditorMixin):
 
     def _history_scope(self):
         return 'behavior' if self.book.index(self.book.select()) == 0 else 'maps'
-
-    @property
-    def undo_stack(self):
-        return self.histories[self._history_scope()][0]
-
-    @property
-    def redo_stack(self):
-        return self.histories[self._history_scope()][1]
 
     def checkpoint(self, scope='maps'):
         self._connection_snapshot=None

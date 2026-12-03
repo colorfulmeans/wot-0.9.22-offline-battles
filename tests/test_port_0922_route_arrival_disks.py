@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 from test_port_0922_server_bot_ai import BotPlanner, _route, _bot, _state
 from server_bot_ai import _route_point_reached, ROUTE_ARRIVAL_RADIUS
 from gui.mods.offline_lan_0922 import bot_tactics
@@ -101,8 +101,12 @@ class CapturedE3CornerTests(unittest.TestCase):
     def scene(self):
         root = Path(__file__).resolve().parents[1]
         capture = json.loads((root / 'tests/fixtures/thepit_e3_corner_20261024.json').read_bytes())
-        nav = TerrainNavigator(lambda *args: .4, lambda *args: False)
         receipt = copy.deepcopy(capture['corner_receipt'])
+        nav = TerrainNavigator(lambda *args: .4, lambda *args: False,
+                               baked_graph=baked_flat_graph(
+                                   [tuple(point) for point in capture['path']] +
+                                   [tuple(receipt['origin']), tuple(receipt['goal'])],
+                                   height=.4))
         nav.grid.static_hull_revision = receipt['checks'][-1]['corridor']['static_hull_revision']
         index = receipt['checks'][0]['index']
         nav.bot_states[23] = dict(corner_selection_receipt=receipt)
@@ -122,13 +126,12 @@ class CapturedE3CornerTests(unittest.TestCase):
         self.assertTrue(nav.bot_segment_penalized(23, origin, path[index+1], now+.1))
         self.assertFalse(nav.bot_segment_penalized(23, origin, path[index+1], now+60.))
 
-    def test_unknown_stale_changed_revision_or_clear_edge_cannot_retire(self):
-        for kind in ('stale', 'changed_revision', 'changed_hulls', 'deferred', 'unproved', 'clear', 'far'):
+    def test_stale_changed_hulls_deferred_unproved_clear_or_far_edge_cannot_retire(self):
+        for kind in ('stale', 'changed_hulls', 'deferred', 'unproved', 'clear', 'far'):
             with self.subTest(kind=kind):
                 nav, state, receipt, path, index = self.scene()
                 origin, now = tuple(receipt['origin']), receipt['at']
                 if kind == 'stale': now += 1.
-                elif kind == 'changed_revision': nav.grid._native_proof_revision += 1
                 elif kind == 'changed_hulls': nav.grid.static_hull_revision += 1
                 elif kind == 'deferred': nav.grid._proof_deferred = True
                 elif kind == 'far': origin = (origin[0]+20., origin[1], origin[2])

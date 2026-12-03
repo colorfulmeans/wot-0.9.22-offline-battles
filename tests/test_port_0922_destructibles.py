@@ -21,6 +21,7 @@ with mock.patch.dict(
 
 from gui.mods.offline_lan_0922 import destructibles_compat
 from gui.mods.offline_lan_0922 import destructibles_sensor
+from runtime_bundle_fixture import with_runtime
 
 
 class _Vector(object):
@@ -205,7 +206,6 @@ def _authority_environment(manager):
 class DestructiblesCompatibilityTests(unittest.TestCase):
 
     def setUp(self):
-        destructibles_sensor.set_diagnostics(False)
         destructibles_compat.reset_safe_descriptor_cache()
         # These owner fixtures inject a proved scene contact. Separate scene
         # contract tests exercise absent geometry, wrong wires and off-ray hits.
@@ -219,7 +219,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
 
     def tearDown(self):
         destructibles_sensor.set_event_sink(None)
-        destructibles_sensor.set_diagnostics(False)
         destructibles_sensor.set_catalog(None)
         for name in ('g_offh_destr_seen', 'g_offh_destr_nodesc',
                      'g_offh_tree_state', 'g_offh_destr_ordered',
@@ -242,8 +241,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                      'g_offh_destr_name_unresolved_slots',
                      'g_offh_destr_isolation_logs',
                      'g_offh_destr_isolation_log_capped',
-                     'g_offh_destr_diagnostics',
-                     'g_offh_destr_diag_last_static',
                      'g_offh_destr_spatial_revision',
                      'g_offh_destr_spatial_global_generation',
                      'g_offh_destr_spatial_cell_generations',
@@ -2129,15 +2126,11 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                         if kind == 'fragile':
                             call = lambda: destructibles_authority.destroy_fragile(
                                 1, 22, 37, (0.0, 0.0, 0.0), shot)
-                            mat_kind = None
                         else:
                             call = lambda: destructibles_authority.destroy_module(
                                 1, 22, 37, 74, (0.0, 0.0, 0.0), shot)
-                            mat_kind = 74
                         self.assertTrue(call())
                         self.assertFalse(call())
-                    self.assertEqual(not shot,
-                        destructibles_authority.contact_collision_ready(22, 37, mat_kind))
                     self.assertEqual(('effect',), events[0])
                     if shot:
                         self.assertEqual(1, len(events))
@@ -2262,9 +2255,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 'Math': destructibles_authority.Math}):
             self.assertTrue(destructibles_authority.destroy_tree(
                 1, 22, 0, 0.25, 8.0, (10.0, 2.0, 20.0)))
-            self.assertEqual('pending',
-                destructibles_authority.ensure_tree_presentation(
-                    1, 22, 0, 0.25, 8.0, (10.0, 2.0, 20.0)))
             chunk = destructibles_authority._state['chunks'][22]
             self.assertEqual([manager.orders[0][2]], chunk['fallenTrees'])
             self.assertEqual({(0, None)}, chunk['keys'])
@@ -2274,13 +2264,10 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 destructibles_authority.is_destroyed(22, 0, None))
             self.assertEqual(1, len(manager.orders))
 
-            # A repeated contact is an idempotent duplicate.  Neither it nor
-            # presentation observation may send a delayed second native order.
+            # A repeated contact is an idempotent duplicate.  It may not send a
+            # delayed second native order.
             self.assertFalse(destructibles_authority.destroy_tree(
                 1, 22, 0, -0.75, 4.0, (10.0, 2.0, 20.0)))
-            self.assertEqual('pending',
-                destructibles_authority.ensure_tree_presentation(
-                    1, 22, 0, -0.75, 4.0, (10.0, 2.0, 20.0)))
 
         self.assertEqual(1, len(manager.orders))
         chunk = destructibles_authority._state['chunks'][22]
@@ -2328,7 +2315,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         self.assertEqual(1, len(manager.orders))
         self.assertEqual(1, len(manager.attempts))
 
-    def test_tree_contact_repairs_body_but_observer_does_not_restart_it(self):
+    def test_tree_contact_repairs_a_stalled_body(self):
         manager = _Manager()
         manager.space_id = 1
         manager.set_chunk_count(22, 1)
@@ -2362,16 +2349,13 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 'Math': destructibles_authority.Math}):
             self.assertTrue(destructibles_authority.destroy_tree(
                 1, 22, 0, 0.25, 8.0, (10.0, 2.0, 20.0)))
-            animator._DestructiblesAnimator__isUpdating = True
-            animator._DestructiblesAnimator__updateCallbackID = None
-            self.assertEqual('presented',
-                destructibles_authority.ensure_tree_presentation(
-                    1, 22, 0, 0.25, 8.0, (10.0, 2.0, 20.0)))
 
         self.assertEqual([False], start_states)
         self.assertTrue(animator._DestructiblesAnimator__isUpdating)
-        self.assertIsNone(
-            animator._DestructiblesAnimator__updateCallbackID)
+        self.assertEqual(
+            71, animator._DestructiblesAnimator__updateCallbackID)
+        self.assertEqual('presented', destructibles_authority._state[
+            'chunks'][22]['treePresentations'][0]['status'])
         self.assertEqual(1, len(manager.orders))
 
     def test_tree_presentation_matrix_change_is_synchronous_receipt(self):
@@ -2396,13 +2380,9 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 'Math': destructibles_authority.Math}):
             self.assertTrue(destructibles_authority.destroy_tree(
                 1, 22, 0, 0.25, 8.0, (10.0, 2.0, 20.0)))
-            self.assertEqual('presented',
-                destructibles_authority.ensure_tree_presentation(
-                    1, 22, 0, 0.25, 8.0, (10.0, 2.0, 20.0)))
-            self.assertEqual('presented',
-                destructibles_authority.ensure_tree_presentation(
-                    1, 22, 0, -1.25, 1.0, (10.0, 2.0, 20.0)))
 
+        self.assertEqual('presented', destructibles_authority._state[
+            'chunks'][22]['treePresentations'][0]['status'])
         self.assertEqual(1, len(manager.orders))
 
     def test_tree_presentation_exact_wait_order_is_not_duplicated(self):
@@ -2421,9 +2401,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'AreaDestructibles': area}):
             self.assertTrue(destructibles_authority.destroy_tree(
                 1, 22, 37, 0.25, 8.0, (10.0, 2.0, 20.0)))
-            self.assertEqual('queued',
-                destructibles_authority.ensure_tree_presentation(
-                    1, 22, 37, 0.25, 8.0, (10.0, 2.0, 20.0)))
 
         self.assertEqual(1, len(manager.orders))
         self.assertEqual('queued',
@@ -2496,10 +2473,8 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         destructibles_authority.BigWorld.destroyEntity = destroyed.append
 
         with mock.patch.dict(sys.modules, {'AreaDestructibles': area}):
-            self.assertIsNone(destructibles_authority._ensure_chunk(
-                1, 22, (10.0, 2.0, 20.0)))
-            self.assertIsNone(destructibles_authority._ensure_chunk(
-                1, 22, (10.0, 2.0, 20.0)))
+            self.assertIsNone(destructibles_authority._ensure_chunk(1, 22))
+            self.assertIsNone(destructibles_authority._ensure_chunk(1, 22))
 
         self.assertEqual([900], creates)
         self.assertEqual([], destroyed)
@@ -2523,10 +2498,9 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
 
         destructibles_authority.BigWorld.createEntity = create
         with mock.patch.dict(sys.modules, {'AreaDestructibles': area}):
-            first = destructibles_authority._ensure_chunk(
-                1, chunk_id, (101.0, 2.0, 20.0))
+            first = destructibles_authority._ensure_chunk(1, chunk_id)
             self.assertIs(first, destructibles_authority._ensure_chunk(
-                1, chunk_id, (105.0, 2.0, 21.0)))
+                1, chunk_id))
         self.assertIsNotNone(first)
         self.assertEqual([(chunk_id, 50.0, 50.0)], created)
 
@@ -2547,15 +2521,13 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         destructibles_authority.BigWorld.destroyEntity = destroyed.append
 
         with mock.patch.dict(sys.modules, {'AreaDestructibles': area}):
-            self.assertIsNone(destructibles_authority._ensure_chunk(
-                1, 22, (10.0, 2.0, 20.0)))
+            self.assertIsNone(destructibles_authority._ensure_chunk(1, 22))
             visible[900] = object()
-            self.assertIsNone(destructibles_authority._ensure_chunk(
-                1, 22, (10.0, 2.0, 20.0)))
+            self.assertIsNone(destructibles_authority._ensure_chunk(1, 22))
             controller = object()
             manager.controller = controller
-            self.assertIs(controller, destructibles_authority._ensure_chunk(
-                1, 22, (10.0, 2.0, 20.0)))
+            self.assertIs(
+                controller, destructibles_authority._ensure_chunk(1, 22))
 
         self.assertEqual([900, 901], creates)
         self.assertEqual([900], destroyed)
@@ -3786,8 +3758,8 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 mock.patch.object(
                     destructibles_sensor, '_get_destr_authority',
                     return_value=authority):
-            self.assertTrue(destructibles_sensor._catalog_motion_blocked(
-                1, _Vector(), 0.0, 4.783, descriptor, 10.0))
+            self.assertNotEqual('clear', destructibles_sensor._catalog_motion_blocked(
+                1, _Vector(), 0.0, 4.783, descriptor, 10.0)['status'])
 
         self.assertEqual(1, len(calls))
         self.assertEqual((1, 33147, 0, 73), calls[0][:4])
@@ -6315,9 +6287,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 hitTester=types.SimpleNamespace(bbox=(
                     (-1.6, -1.0, -3.6), (1.6, 1.0, 3.6), None))))
         destructibles_sensor.xrange = range
-        # The per-slot record is only retained for a diagnostics build.
-        destructibles_sensor.set_diagnostics(True)
-        self.addCleanup(destructibles_sensor.set_diagnostics, False)
 
         with mock.patch.dict(
                 sys.modules, {'AreaDestructibles': area,
@@ -6332,9 +6301,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         self.assertEqual('falling', instances[(22, 1)]['kind'])
         self.assertEqual(fence.lower(), instances[(22, 0)]['filename'])
         self.assertEqual(pole.lower(), instances[(22, 1)]['filename'])
-        self.assertEqual('registered_falling',
-                         destructibles_sensor.g_offh_tree_state['chunks'][22][
-                             'slot_diagnostics'][1]['result'])
         # Both instance footprints and the completed chunk registry become
         # visible as one synchronous spatial mutation, not N+1 global flushes.
         self.assertEqual(
@@ -6397,9 +6363,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 hitTester=types.SimpleNamespace(bbox=(
                     (-1.6, -1.0, -3.6), (1.6, 1.0, 3.6), None))))
         destructibles_sensor.xrange = range
-        diagnostic_lines = []
-        destructibles_sensor.set_diagnostics(
-            True, diagnostic_lines.append)
 
         with mock.patch.dict(
                 sys.modules, {'AreaDestructibles': area,
@@ -6413,15 +6376,9 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         self.assertEqual([(22, 1), (22, 2)], sorted(instances))
         self.assertEqual('fragile', instances[(22, 1)]['kind'])
         self.assertEqual('falling', instances[(22, 2)]['kind'])
-        self.assertEqual(1, len(diagnostic_lines))
-        self.assertIn(
-            'chunk=22 slots=3 names=1 named_items=3 names_status=exact '
-            'named=3 blank=0',
-                      diagnostic_lines[0])
-        self.assertIn('v4_unique=2', diagnostic_lines[0])
-        self.assertIn('registered=falling:1,fragile:1,tree:1',
-                      diagnostic_lines[0])
-        self.assertIn('boxes=2', diagnostic_lines[0])
+        # The named tree registers beside both catalog instances.
+        self.assertEqual(
+            3, destructibles_sensor.g_offh_tree_state['chunks'][22]['count'])
 
     def test_native_count_smaller_than_filename_prefix_isolates_chunk(self):
         manager = _Manager()
@@ -6538,24 +6495,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
 
         self.assertEqual({(99, 1)}, members)
 
-    def test_normal_motion_updates_drain_one_time_chunk_diagnostics(self):
-        lines = []
-        destructibles_sensor.set_diagnostics(True, lines.append)
-        destructibles_sensor._diagnostic_enqueue_1513(
-            'chunk', ('ready', 31614),
-            (('chunk', 31614), ('slots', 3)), now=0.0)
-        destructibles_sensor._diagnostic_enqueue_1513(
-            'chunk', ('ready', 31615),
-            (('chunk', 31615), ('slots', 2)), now=0.0)
-        self.assertEqual(1, len(lines))
-
-        destructibles_sensor._catalog_motion_blocked(
-            1, _Vector(), 0.0, 0.0, None, 0.30)
-
-        self.assertEqual(2, len(lines))
-        self.assertIn('chunk=31614 slots=3', lines[0])
-        self.assertIn('chunk=31615 slots=2', lines[1])
-
     def test_chunk_without_native_count_retries_without_reading_names(self):
         manager = _Manager()
         manager.space_id = 1
@@ -6577,9 +6516,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 hitTester=types.SimpleNamespace(bbox=(
                     (-1.6, -1.0, -3.6), (1.6, 1.0, 3.6), None))))
         destructibles_sensor.xrange = range
-        diagnostic_lines = []
-        destructibles_sensor.set_diagnostics(
-            True, diagnostic_lines.append)
 
         with mock.patch.dict(
                 sys.modules, {'AreaDestructibles': area,
@@ -6590,10 +6526,8 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
 
         bigworld.wg_getChunkDestrFilenames.assert_not_called()
         self.assertNotIn(22, destructibles_sensor.g_offh_tree_state['chunks'])
-        self.assertEqual(1, len(diagnostic_lines))
-        self.assertIn('chunk=22 state=count_pending', diagnostic_lines[0])
 
-    def test_loaded_chunk_without_names_retries_and_reports_once(self):
+    def test_loaded_chunk_without_names_retries(self):
         manager = _Manager()
         manager.space_id = 1
         manager.set_chunk_count(22, 3)
@@ -6613,9 +6547,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 hitTester=types.SimpleNamespace(bbox=(
                     (-1.6, -1.0, -3.6), (1.6, 1.0, 3.6), None))))
         destructibles_sensor.xrange = range
-        diagnostic_lines = []
-        destructibles_sensor.set_diagnostics(
-            True, diagnostic_lines.append)
 
         with mock.patch.dict(
                 sys.modules, {'AreaDestructibles': area,
@@ -6628,23 +6559,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
 
         self.assertEqual(2, bigworld.wg_getChunkDestrFilenames.call_count)
         self.assertNotIn(22, destructibles_sensor.g_offh_tree_state['chunks'])
-        self.assertEqual(1, len(diagnostic_lines))
-        self.assertIn(
-            'chunk=22 state=names_pending slots=3', diagnostic_lines[0])
-
-    def test_pending_chunk_limit_does_not_consume_ready_chunk_budget(self):
-        destructibles_sensor.set_diagnostics(True, lambda unused: None)
-        for chunk_id in range(10, 15):
-            destructibles_sensor._diagnostic_chunk_pending_1513(
-                'count_pending', chunk_id)
-        for chunk_id in range(100, 124):
-            destructibles_sensor._diagnostic_enqueue_1513(
-                'chunk', ('ready', chunk_id), (('chunk', chunk_id),),
-                now=0.0)
-
-        state = destructibles_sensor.g_offh_destr_diagnostics
-        self.assertEqual(4, len(state['seen_pending']))
-        self.assertEqual(24, len(state['seen_chunks']))
 
     def test_blank_v4_distinct_ambiguous_slot_is_permanently_isolated(self):
         unique = 'content/test/normal/lod0/unique.model'
@@ -8108,7 +8022,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
              descriptor) = self._direction_catalog_fixture(kind='structure')
             instance = destructibles_sensor.g_offh_destr_instances[(22, 37)]
             runtime = local._runtime()
-            battle = local.BattleRuntime(runtime)
+            battle = with_runtime(local.BattleRuntime(), runtime)
             battle._avatar = runtime.bigworld.avatar
             battle._destructibles = destructibles_sensor
             with mock.patch.dict(sys.modules, {
@@ -8282,7 +8196,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         (bigworld, math_module, area, cache, authority,
          descriptor) = self._direction_catalog_fixture(
              kind='structure', destroyed=True)
-        authority.contact_collision_ready = mock.Mock(return_value=True)
         with mock.patch.dict(sys.modules, {
                 'BigWorld': bigworld, 'Math': math_module,
                 'AreaDestructibles': area, 'DestructiblesCache': cache}), \
@@ -8300,12 +8213,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 destructibles_sensor._catalog_motion_proposal(
                     1, _Vector(), 0.0, 20.0, descriptor, 10.201,
                     dt=0.04, kinetic_speed=20.0)
-            self.assertFalse(
-                destructibles_sensor._catalog_pending_at_hull(
-                    _Vector(), 0.0, 20.0, descriptor, 10.199, dt=0.04))
-            self.assertFalse(
-                destructibles_sensor._catalog_pending_at_hull(
-                    _Vector(), 0.0, 20.0, descriptor, 10.201, dt=0.04))
 
         self.assertEqual('crushed', at_contact['status'])
         self.assertEqual('crushed', before_swap_deadline['status'])
@@ -8313,7 +8220,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         self.assertNotIn('swap_pending', at_contact)
         self.assertNotIn('swap_pending', before_swap_deadline)
         self.assertNotIn('swap_pending', after_swap_deadline)
-        authority.contact_collision_ready.assert_not_called()
 
     def test_destroyed_structure_does_not_reuse_intact_translation_envelope(
             self):
@@ -8351,27 +8257,16 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         record = next(iter(
             destructibles_sensor._destructible_catalog['resources'].values()))
         record['retained_collision_boxes'] = frozenset((0,))
-        authority.contact_collision_ready = mock.Mock(return_value=False)
         with mock.patch.dict(sys.modules, {
                 'BigWorld': bigworld, 'Math': math_module,
                 'AreaDestructibles': area, 'DestructiblesCache': cache}), \
                 mock.patch.object(destructibles_sensor, '_get_destr_authority',
                                   return_value=authority):
-            for ready in (False, True):
-                with self.subTest(callback_complete=ready):
-                    authority.contact_collision_ready.return_value = ready
-                    detail = destructibles_sensor._catalog_motion_proposal(
-                        1, _Vector(), 0.0, 20.0, descriptor, 10.0,
-                        dt=0.04, kinetic_speed=20.0)
-                    self.assertEqual('crushed',
-                                     detail['status'])
-                    self.assertEqual(False, detail.get('swap_pending', False))
-                    self.assertEqual(False,
-                        destructibles_sensor.structure_collision_swap_required(
-                            ((22, 37, 73),)))
-                    self.assertEqual(False,
-                        destructibles_sensor._catalog_pending_at_hull(
-                            _Vector(), 0.0, 20.0, descriptor, 10.0, dt=0.04))
+            detail = destructibles_sensor._catalog_motion_proposal(
+                1, _Vector(), 0.0, 20.0, descriptor, 10.0,
+                dt=0.04, kinetic_speed=20.0)
+        self.assertEqual('crushed', detail['status'])
+        self.assertEqual(False, detail.get('swap_pending', False))
 
     def test_ruinberg_report_buildings_and_tractor_do_not_keep_empty_boxes(self):
         data = json.loads((ROOT / 'destructibles' /
@@ -8401,7 +8296,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 destructibles_sensor._index_catalog_instance_1513(
                     bins, identity, instance)
                 destructibles_sensor.g_offh_destr_pending = {}
-                authority.contact_collision_ready = mock.Mock(return_value=True)
                 with mock.patch.dict(sys.modules, {
                         'BigWorld': bigworld, 'Math': math_module,
                         'AreaDestructibles': area, 'DestructiblesCache': cache}), \
@@ -8415,9 +8309,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     self.assertEqual('crushed', detail['status'])
                     self.assertEqual(record['kind'], detail['kinds'])
                     self.assertNotIn('swap_pending', detail)
-                    self.assertFalse(
-                        destructibles_sensor.structure_collision_swap_required(
-                            tuple((chunk, item, box[2]) for box in boxes)))
 
     def test_malinovka_report_broken_railings_release_the_intact_boxes(self):
         data = json.loads((ROOT / 'destructibles' /
@@ -8451,7 +8342,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 destructibles_sensor._index_catalog_instance_1513(
                     bins, identity, instance)
                 destructibles_sensor.g_offh_destr_pending = {}
-                authority.contact_collision_ready = mock.Mock(return_value=True)
                 with mock.patch.dict(sys.modules, {
                         'BigWorld': bigworld, 'Math': math_module,
                         'AreaDestructibles': area, 'DestructiblesCache': cache}), \
@@ -8487,7 +8377,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         destructibles_sensor.g_offh_destr_contact_bins = bins = {}
         destructibles_sensor._index_catalog_instance_1513(bins, identity, instance)
         destructibles_sensor.g_offh_destr_pending = {}
-        authority.contact_collision_ready = mock.Mock(return_value=True)
         # Probe towards the intact box's centre, so the obsolete outward-only
         # escape rule cannot mask this false block. This is not wreck geometry.
         if position is None:
@@ -8546,7 +8435,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         module = instance['boxes'][0]
         instance['boxes'] = module, (module[0], module[1], 74)
         authority.is_destroyed.side_effect = lambda chunk, item, mat: mat == 73
-        authority.contact_collision_ready = mock.Mock(return_value=True)
         with mock.patch.dict(sys.modules, {
                 'BigWorld': bigworld, 'Math': math_module,
                 'AreaDestructibles': area, 'DestructiblesCache': cache}), \
@@ -8586,7 +8474,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     destructibles_sensor._index_catalog_instance_1513(
                         bins, (22, 37), instance)
                     destructibles_sensor.g_offh_destr_pending = {}
-                    authority.contact_collision_ready = mock.Mock(return_value=True)
                     authority.destroyed_keys = lambda chunk: (
                         {(37, 73)} if chunk == 22 else ())
                     surface = {
@@ -8626,13 +8513,14 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     runtime.bigworld.wg_collideSegment = mock.Mock(side_effect=collide)
                     runtime.bigworld.wg_getMatInfoNearPoint = mock.Mock(
                         return_value=_mat_info_1513())
-                    battle = local.BattleRuntime(runtime)
+                    battle = with_runtime(local.BattleRuntime(), runtime)
                     battle._avatar = runtime.bigworld.avatar
                     battle._destructibles = destructibles_sensor
                     battle._local_physics = local._effective_params_snapshot()['physics']
                     battle._bots = types.SimpleNamespace(states={11: {
                         'movement_dir': 0, 'airborne': False,
-                    }})
+                    }}, _turn_speeds={}, _descriptor_pairs={},
+                        motion_world_corridor_reusable=lambda *unused: False)
                     entity = types.SimpleNamespace(typeDescriptor=descriptor)
                     clear = blocker == 'low_wreck'
                     with mock.patch.dict(sys.modules, {
@@ -8660,32 +8548,10 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     authority.destroy_module.assert_not_called()
                     authority.destroy_fragile.assert_not_called()
 
-    def test_structure_swap_pending_requires_every_catalog_contact_pending(self):
-        (unused_bigworld, unused_math, unused_area, unused_cache, authority,
-         descriptor) = self._direction_catalog_fixture(kind='structure')
-        instance = destructibles_sensor.g_offh_destr_instances[(22, 37)]
-        module = instance['boxes'][0]
-        instance['boxes'] = module, (module[0], module[1], 74)
-        destructibles_sensor.g_offh_destr_contact_bins = {}
-        destructibles_sensor._index_catalog_instance_1513(
-            destructibles_sensor.g_offh_destr_contact_bins,
-            (22, 37), instance)
-        destructibles_sensor.g_offh_destr_pending = {
-            (22, 37, 73): 10.2,
-        }
-
-        with mock.patch.object(
-                destructibles_sensor, '_get_destr_authority',
-                return_value=authority):
-            self.assertFalse(
-                destructibles_sensor._catalog_pending_at_hull(
-                    _Vector(), 0.0, 20.0, descriptor, 10.1, dt=0.04))
-
     def test_ready_fragile_skin_releases_before_hide_deadline(self):
         (bigworld, math_module, area, cache, authority,
          descriptor) = self._direction_catalog_fixture(
              kind='fragile', destroyed=True)
-        authority.contact_collision_ready = mock.Mock(return_value=True)
         with mock.patch.dict(sys.modules, {
                 'BigWorld': bigworld, 'Math': math_module,
                 'AreaDestructibles': area, 'DestructiblesCache': cache}), \
@@ -8695,12 +8561,8 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
             detail = destructibles_sensor._catalog_motion_proposal(
                 1, _Vector(), 0.0, 20.0, descriptor, 10.0,
                 dt=0.04, kinetic_speed=20.0)
-            pending = destructibles_sensor._catalog_pending_at_hull(
-                _Vector(), 0.0, 20.0, descriptor, 10.1, dt=0.04)
 
         self.assertEqual('crushed', detail['status'])
-        self.assertFalse(pending)
-        authority.contact_collision_ready.assert_not_called()
 
     def test_new_collision_free_structure_commit_allows_same_tick_motion(self):
         (bigworld, math_module, area, cache, authority,
@@ -8713,7 +8575,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     return_value=authority):
             detail = destructibles_sensor._catalog_motion_blocked(
                 1, _Vector(), 0.0, 20.0, descriptor, 10.0,
-                dt=0.04, kinetic_speed=20.0, return_detail=True,
+                dt=0.04, kinetic_speed=20.0,
                 kinetic_commit=True, commit_enabled=True)
 
         self.assertEqual('crushed', detail['status'])
@@ -8907,7 +8769,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
 
         self.assertEqual('clear', exact_gap['status'])
         self.assertEqual('clear', default_gap['status'])
-        self.assertTrue(exact_contact)
+        self.assertNotEqual('clear', exact_contact['status'])
         authority.destroy_fragile.assert_not_called()
 
     def test_posed_catalog_body_keeps_the_native_horizontal_footprint(self):
@@ -9111,8 +8973,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 dt=0.0, kinetic_speed=2.92)
             committed = destructibles_sensor._catalog_motion_blocked(
                 1, _Vector(), 0.0, 2.33, descriptor, 10.0,
-                dt=0.0, kinetic_speed=2.92, return_detail=True,
-                kinetic_commit=True)
+                dt=0.0, kinetic_speed=2.92, kinetic_commit=True)
 
         self.assertEqual('crushed', proposal['status'])
         self.assertEqual(((22, 37, None),), proposal['token'])
@@ -9159,7 +9020,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     committed = destructibles_sensor._catalog_motion_blocked(
                         1, _Vector(), 0.2, 20.0, descriptor, 10.0,
                         dt=0.04, kinetic_speed=20.0,
-                        return_detail=True, kinetic_commit=True)
+                        kinetic_commit=True)
                     if kind == 'falling':
                         # The live falling OBB may leave the original sweep
                         # before transport backpressure clears.  Publication
@@ -9210,7 +9071,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
 
     def _stationary_contact_status(self, specs, current_speed=1.0,
                                    kinetic_speed=4.0, dt=0.1,
-                                   return_detail=False,
                                    kinetic_commit=False, motion_yaw=None,
                                    proposal_only=False):
         """Resolve one stationary hull contact with an independent speed cap."""
@@ -9302,19 +9162,17 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     destructibles_sensor, '_get_destr_authority',
                     return_value=authority):
             if proposal_only:
-                status = destructibles_sensor._catalog_motion_proposal(
+                detail = destructibles_sensor._catalog_motion_proposal(
                     1, _Vector(), 0.0, current_speed, descriptor, 10.0,
                     dt=dt, kinetic_speed=kinetic_speed,
                     motion_yaw=motion_yaw)
             else:
-                status = destructibles_sensor._catalog_motion_blocked(
+                detail = destructibles_sensor._catalog_motion_blocked(
                     1, _Vector(), 0.0, current_speed, descriptor, 10.0,
-                    return_status=True, dt=dt,
-                    kinetic_speed=kinetic_speed,
-                    return_detail=return_detail,
+                    dt=dt, kinetic_speed=kinetic_speed,
                     kinetic_commit=kinetic_commit,
                     motion_yaw=motion_yaw)
-        return status, authority, descriptor
+        return detail, authority, descriptor
 
     def test_exact_contact_uses_complete_front_side_and_rear_hull(self):
         cases = (
@@ -9326,8 +9184,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         for name, spec in cases:
             with self.subTest(name=name):
                 detail, authority, unused_descriptor = (
-                    self._stationary_contact_status(
-                        [spec], return_detail=True))
+                    self._stationary_contact_status([spec]))
                 self.assertEqual('kinetic', detail['status'])
                 self.assertEqual(((22, 37, None),), detail['token'])
                 authority.destroy_fragile.assert_not_called()
@@ -9337,7 +9194,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         detail, authority, unused_descriptor = (
             self._stationary_contact_status(
                 [{'x': 1.8, 'z': 0.0, 'boxes': box}],
-                return_detail=True, motion_yaw=math.pi / 2.0))
+                motion_yaw=math.pi / 2.0))
 
         self.assertEqual('kinetic', detail['status'])
         self.assertEqual(((22, 37, None),), detail['token'])
@@ -9346,15 +9203,14 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         far, authority, unused_descriptor = (
             self._stationary_contact_status(
                 [{'x': 2.35, 'z': 0.0, 'boxes': box}],
-                return_detail=True, kinetic_commit=True,
-                motion_yaw=math.pi / 2.0))
+                kinetic_commit=True, motion_yaw=math.pi / 2.0))
         self.assertEqual('clear', far['status'])
         self.assertIsNone(far['token'])
         authority.destroy_fragile.assert_not_called()
 
     def test_stationary_exact_contact_classifies_kinetic_token_read_only(self):
         detail, authority, unused_descriptor = (
-            self._stationary_contact_status([{}], return_detail=True))
+            self._stationary_contact_status([{}]))
 
         self.assertEqual({
             'status': 'kinetic',
@@ -9372,7 +9228,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         detail, authority, unused_descriptor = (
             self._stationary_contact_status(
                 [{}], current_speed=1.0, kinetic_speed=4.0,
-                return_detail=True, kinetic_commit=True))
+                kinetic_commit=True))
 
         self.assertEqual({
             'status': 'crushed',
@@ -9392,10 +9248,10 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         self.assertEqual(1.0, event['speed'])
 
     def test_stationary_contact_is_hard_when_speed_cap_cannot_pass_gate(self):
-        status, authority, unused_descriptor = (
+        detail, authority, unused_descriptor = (
             self._stationary_contact_status([{'health': 100}]))
 
-        self.assertEqual('hard', status)
+        self.assertEqual('hard', detail['status'])
         authority.destroy_fragile.assert_not_called()
         authority.destroy_module.assert_not_called()
         authority.destroy_column.assert_not_called()
@@ -9407,24 +9263,24 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
             {'x': 0.3, 'boxes': [
                 [-0.4, -0.2, -0.5, 0.4, 1.5, 0.5, None]]},
         ]
-        status, authority, unused_descriptor = (
+        detail, authority, unused_descriptor = (
             self._stationary_contact_status(adjacent))
-        self.assertEqual('kinetic', status)
+        self.assertEqual('kinetic', detail['status'])
         authority.destroy_fragile.assert_not_called()
 
         backing = {
             'kind': 'structure', 'health': 100, 'z': 4.55,
             'boxes': [[-1.8, -0.2, -0.9, 1.8, 2.0, 0.9, 73]],
         }
-        status, authority, unused_descriptor = (
+        detail, authority, unused_descriptor = (
             self._stationary_contact_status(adjacent + [backing]))
-        self.assertEqual('hard', status)
+        self.assertEqual('hard', detail['status'])
         authority.destroy_fragile.assert_not_called()
         authority.destroy_module.assert_not_called()
 
     def test_gap_beyond_actual_frame_travel_is_clear(self):
         detail, authority, descriptor = self._stationary_contact_status(
-            [{'z': 4.3}], return_detail=True, kinetic_commit=True)
+            [{'z': 4.3}], kinetic_commit=True)
 
         self.assertFalse(destructibles_sensor._catalog_hull_contact(
             _Vector(), 0.0, 1.0, descriptor, 0.1))
@@ -9439,7 +9295,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         detail, authority, unused_descriptor = (
             self._stationary_contact_status(
                 [{'z': 5.5}], current_speed=1.0, kinetic_speed=20.0,
-                dt=0.1, return_detail=True, kinetic_commit=True))
+                dt=0.1, kinetic_commit=True))
 
         self.assertEqual('clear', detail['status'])
         self.assertIsNone(detail['token'])
@@ -9474,7 +9330,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         detail, authority, unused_descriptor = (
             self._stationary_contact_status(
                 [{}, {'health': 100, 'x': 0.5}],
-                return_detail=True, kinetic_commit=True))
+                kinetic_commit=True))
 
         self.assertEqual('hard', detail['status'])
         self.assertEqual(((22, 37, None),), detail['token'])
@@ -9493,9 +9349,9 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         )
         for name, specs in cases:
             with self.subTest(name=name):
-                status, authority, unused_descriptor = (
+                detail, authority, unused_descriptor = (
                     self._stationary_contact_status(specs))
-                self.assertEqual('hard', status)
+                self.assertEqual('hard', detail['status'])
                 authority.destroy_fragile.assert_not_called()
                 authority.destroy_module.assert_not_called()
                 authority.destroy_column.assert_not_called()
@@ -9631,26 +9487,6 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
             self.assertTrue(collision_filter(87, 0, 37, 22))
             self.assertTrue(collision_filter(75, 0, 38, 22))
 
-    def test_seen_native_keep_diagnostic_skips_work_but_keeps_live_collision(self):
-        destroyed = set()
-        authority = self._ground_filter_fixture(destroyed)
-        class UnreadPending(dict):
-            def items(self):
-                raise AssertionError('repeated diagnostic scanned pending ledger')
-        with mock.patch.object(destructibles_sensor, '_get_destr_authority',
-                               return_value=authority), mock.patch.object(
-                destructibles_sensor, '_DIAGNOSTICS_ENABLED', True), mock.patch.dict(
-                destructibles_sensor.__dict__, {
-                    'g_offh_destr_pending': UnreadPending({(22, 37, None): 10.0}),
-                    'g_offh_destr_diagnostics': {
-                        'seen_contacts': {('native_motion_keep', 22, 37)}}}):
-            collision_filter = destructibles_sensor.prepare_horizontal_collision_filter(
-                _Vector(-2, 0, -1), _Vector(2, 1, 10))
-            self.assertTrue(collision_filter(75, 0, 37, 22))
-            destroyed.add((37, None))
-            self.assertFalse(collision_filter(75, 0, 37, 22))
-            self.assertTrue(collision_filter(87, 0, 37, 22))
-
     def test_native_fragile_callback_marks_only_successful_current_space_swaps(self):
         manager = types.SimpleNamespace(getSpaceID=lambda: 1)
         area = types.SimpleNamespace(g_destructiblesManager=manager)
@@ -9762,7 +9598,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     [-1.0, -0.2, -0.5, 1.0, 2.0, 0.5, 73],
                     [-1.0, -0.2, -0.4, 1.0, 2.0, 0.6, 74],
                 ],
-            }], return_detail=True, kinetic_commit=True))
+            }], kinetic_commit=True))
 
         self.assertEqual('crushed', detail['status'])
         self.assertEqual('structure', detail['kinds'])
@@ -9784,7 +9620,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 'boxes': [
                     [-1.0, -0.2, -0.5, 1.0, 2.0, 0.5, 74],
                 ],
-            }], return_detail=True, kinetic_commit=True))
+            }], kinetic_commit=True))
 
         self.assertEqual('hard', detail['status'])
         self.assertEqual(((22, 37, 73),), detail['token'])
@@ -9862,20 +9698,17 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     return_value=authority):
             self.assertEqual('hard',
                 destructibles_sensor._catalog_motion_blocked(
-                    1, _Vector(), 0.0, 1.0, descriptor, 10.0,
-                    return_status=True))
+                    1, _Vector(), 0.0, 1.0, descriptor, 10.0)['status'])
             self.assertEqual([], calls)
             self.assertEqual('crushed',
                 destructibles_sensor._catalog_motion_blocked(
-                    1, _Vector(), 0.0, 10.0, descriptor, 11.0,
-                    return_status=True))
+                    1, _Vector(), 0.0, 10.0, descriptor, 11.0)['status'])
             # #1513 reports the item broken from here on, so it never resists
             # again - not while its skin hides, and not afterwards.
             for moment in (11.0, 11.199, 11.2, 30.0):
                 self.assertEqual('crushed',
                     destructibles_sensor._catalog_motion_blocked(
-                        1, _Vector(), 0.0, 1.0, descriptor, moment,
-                        return_status=True))
+                        1, _Vector(), 0.0, 1.0, descriptor, moment)['status'])
 
         self.assertEqual(1, len(calls))
 
@@ -9939,8 +9772,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     destructibles_sensor, '_get_destr_authority',
                     return_value=authority):
             detail = destructibles_sensor._catalog_motion_blocked(
-                1, _Vector(), 0.0, 20.0, descriptor, 10.0,
-                return_detail=True)
+                1, _Vector(), 0.0, 20.0, descriptor, 10.0)
 
         self.assertEqual('hard', detail['status'])
         self.assertEqual(((22, 37, 73),), detail['token'])
@@ -10428,7 +10260,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
             return destructibles_sensor._catalog_motion_blocked(
                 1, environment['centre'] if position is None else position,
                 0.0, 3.3, environment['descriptor'], 10.0, dt=0.05,
-                return_detail=True, commit_enabled=commit_enabled)
+                commit_enabled=commit_enabled)
 
     def test_unidentified_prohorovka_wagon_still_stops_the_hull(self):
         """A streamed model our rays can thread through must stay solid."""
@@ -10804,8 +10636,8 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 mock.patch.object(
                     destructibles_sensor, '_get_destr_authority',
                     return_value=authority):
-            self.assertTrue(destructibles_sensor._catalog_motion_blocked(
-                1, _Vector(), 0.0, 20.0, descriptor, 10.0))
+            self.assertNotEqual('clear', destructibles_sensor._catalog_motion_blocked(
+                1, _Vector(), 0.0, 20.0, descriptor, 10.0)['status'])
 
         self.assertEqual([37, 38], [call[2] for call in calls])
 
@@ -10884,7 +10716,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                 dt=0.02, kinetic_speed=20.0)
             committed = destructibles_sensor._catalog_motion_blocked(
                 1, _Vector(), 0.0, 20.0, descriptor, 10.0,
-                dt=0.02, kinetic_speed=20.0, return_detail=True,
+                dt=0.02, kinetic_speed=20.0,
                 kinetic_commit=True, commit_enabled=True)
 
         self.assertEqual('crushed', proposal['status'])
@@ -11080,8 +10912,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     return_value=authority):
             self.assertEqual('crushed',
                 destructibles_sensor._catalog_motion_blocked(
-                    1, _Vector(), 0.0, 11.5, descriptor, 10.0,
-                    return_status=True))
+                    1, _Vector(), 0.0, 11.5, descriptor, 10.0)['status'])
             self.assertNotIn(
                 (22, 37, None),
                 getattr(destructibles_sensor, 'g_offh_destr_pending', {}))
@@ -11093,8 +10924,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     types.SimpleNamespace(write=writes.append)):
                 self.assertEqual('clear',
                     destructibles_sensor._catalog_motion_blocked(
-                        1, _Vector(), 0.0, 11.5, descriptor, 10.02,
-                        return_status=True))
+                        1, _Vector(), 0.0, 11.5, descriptor, 10.02)['status'])
             self.assertEqual({(22, 37)},
                              destructibles_sensor.g_offh_destr_isolated_slots)
             self.assertNotIn(
@@ -11109,122 +10939,12 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
             current[0] = initial_matrix
             self.assertEqual('clear',
                 destructibles_sensor._catalog_motion_blocked(
-                    1, _Vector(), 0.0, 11.5, descriptor, 10.04,
-                    return_status=True))
+                    1, _Vector(), 0.0, 11.5, descriptor, 10.04)['status'])
 
         self.assertEqual(1, len(calls))
         self.assertNotIn(
             (22, 37), destructibles_sensor.g_offh_destr_falling_active)
         self.assertEqual(1, len(matrix_queries))
-
-    def _donation_catalog(self):
-        fence = 'content/GatesAndFences/gaf022/normal/lod0/fence.model'
-        house = 'content/Buildings/test/normal/lod0/house.model'
-        catalog = _catalog({
-            fence: {
-                'kind': 'fragile',
-                'boxes': [[-0.2, 0.0, -2.0, 0.2, 1.5, 2.0, None]],
-            },
-            house: {
-                'kind': 'structure',
-                'boxes': [
-                    [-2, 0, -2, 0, 3, 2, 73],
-                    [0, 0, -2, 2, 3, 2, 74],
-                ],
-            },
-        }, [
-            [0] * 11 + [1, fence, 0, 31, 4, 0.75],
-            [0] * 11 + [2, house, None, 31, 7, 1.25],
-        ])
-        return fence, house, catalog
-
-    def _donation_environment(self, descriptors, scaled_calls=None):
-        def scaled(scale, health):
-            if scaled_calls is not None:
-                scaled_calls.append((scale, health))
-            return scale * health
-
-        area = types.ModuleType('AreaDestructibles')
-        area.DESTR_TYPE_TREE = 1
-        area.DESTR_TYPE_FALLING_ATOM = 2
-        area.DESTR_TYPE_FRAGILE = 3
-        area.DESTR_TYPE_STRUCTURE = 4
-        area.g_cache = types.SimpleNamespace(
-            getDescByFilename=lambda value: descriptors.get(value),
-            unitVehicleMass=8000.0)
-        cache = types.ModuleType('DestructiblesCache')
-        cache.scaledDestructibleHealth = scaled
-        return {'AreaDestructibles': area, 'DestructiblesCache': cache}
-
-    def test_donation_covers_the_baked_catalog_without_streaming(self):
-        fence, house, catalog = self._donation_catalog()
-        destructibles_sensor.set_catalog(catalog)
-        descriptors = {
-            fence: {'type': 3, 'health': 15,
-                    'kineticDamageCorrection': 0.5},
-            house: {'type': 4, 'modules': {
-                73: {'health': 40, 'armor': 12.0},
-                74: {'health': 60}}},
-        }
-        scaled_calls = []
-        modules = self._donation_environment(descriptors, scaled_calls)
-
-        self.assertIsNone(
-            destructibles_sensor.__dict__.get('g_offh_destr_instances'))
-        with mock.patch.dict(sys.modules, modules):
-            donation = destructibles_sensor.donation_rows_1513()
-
-        self.assertEqual(8000.0, donation['unit_vehicle_mass'])
-        rows = donation['instances']
-        self.assertEqual(2, len(rows))
-        by_wire = dict(((row[1], row[2]), row) for row in rows)
-        fence_row = by_wire[(31, 4)]
-        self.assertEqual(0.75 * 15, fence_row[3])
-        self.assertIsNone(fence_row[4])
-        house_row = by_wire[(31, 7)]
-        self.assertIsNone(house_row[3])
-        self.assertEqual([1.25 * 40, 12.0], house_row[4]['73'])
-        self.assertEqual([1.25 * 60, 0.0], house_row[4]['74'])
-        self.assertIn((0.75, 15), scaled_calls)
-        self.assertIn((1.25, 40), scaled_calls)
-        self.assertIn((1.25, 60), scaled_calls)
-        resources = donation['resources']
-        self.assertEqual('fragile',
-                         resources[fence.lower()]['destr_type'])
-        self.assertEqual(0.5,
-                         resources[fence.lower()]['kinetic_correction'])
-        self.assertEqual('structure',
-                         resources[house.lower()]['destr_type'])
-
-    def test_donation_is_unavailable_after_any_wire_is_isolated(self):
-        unused_fence, unused_house, catalog = self._donation_catalog()
-        destructibles_sensor.set_catalog(catalog)
-        with mock.patch.object(
-                sys, 'stdout', types.SimpleNamespace(write=lambda unused: None)):
-            destructibles_sensor._isolate_destructible_1513(
-                'wire_identity_mismatch', 31, 4)
-
-        self.assertIsNone(destructibles_sensor.donation_rows_1513())
-
-    def test_one_bad_descriptor_fails_the_whole_donation(self):
-        fence, house, catalog = self._donation_catalog()
-        descriptors = {
-            fence: {'type': 3, 'health': 15},
-        }
-
-        destructibles_sensor.set_catalog(catalog)
-        with mock.patch.dict(
-                sys.modules, self._donation_environment(descriptors)):
-            with self.assertRaisesRegex(RuntimeError,
-                                        'no #1513 descriptor'):
-                destructibles_sensor.donation_rows_1513()
-
-        descriptors[house] = {'type': 3, 'health': 20}
-        destructibles_sensor.set_catalog(catalog)
-        with mock.patch.dict(
-                sys.modules, self._donation_environment(descriptors)):
-            with self.assertRaisesRegex(RuntimeError, 'kind disagrees'):
-                destructibles_sensor.donation_rows_1513()
 
     def test_streamed_identity_mismatch_isolates_both_wires_once(self):
         fence = 'content/GatesAndFences/gaf022/normal/lod0/fence.model'

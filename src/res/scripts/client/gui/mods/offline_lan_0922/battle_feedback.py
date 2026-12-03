@@ -167,12 +167,6 @@ _gold_shell_names = {}
 _reported_shell_price_failures = set()
 
 
-def reset_shell_price_cache():
-    """Drop resolved shell-price data (test isolation)."""
-    _gold_shell_names.clear()
-    _reported_shell_price_failures.clear()
-
-
 def _report_shell_price_failure(nation, reason):
     """Write one bounded diagnostic per nation and failure reason."""
     key = (str(nation), str(reason))

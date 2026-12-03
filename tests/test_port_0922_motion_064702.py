@@ -16,11 +16,13 @@ import test_port_0922_server_bot_ai as server_fixture
 from gui.mods.offline_lan_0922 import bot_runtime
 sys.path.insert(0, str(server_fixture.PORT_ROOT/'tools'))
 from read_native_evidence import parse_lines
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class CompleteSlopeReceiptTests(unittest.TestCase):
     def case(self):
-        runtime = bot_runtime.BotRuntime(1)
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime._contact_now = 374.508
         state = dict(id=18, x=-318.5099886192857, y=-2.5671989917755127,
             z=-65.38970915986832, yaw=-1.6139090703837777,
@@ -108,7 +110,7 @@ class CompleteSlopeReceiptTests(unittest.TestCase):
         self.assertEqual(marker,state['pose_sample'])
 
     def test_all_native_layer_terminals_survive_actual_runtime_query(self):
-        battle=battle_fixture.BattleRuntime(battle_fixture._runtime())
+        battle=with_runtime(battle_fixture.BattleRuntime(), battle_fixture._runtime())
         vector=battle._vector
         def hit(y,ny):return (vector((0.,y,0.)),vector((0.,ny,0.)))
         for replies, terminal in (([None],'ray_miss'),
@@ -129,7 +131,7 @@ class CompleteSlopeReceiptTests(unittest.TestCase):
                 if terminal=='accepted':self.assertEqual(3.,receipt['height'])
 
     def test_native_miss_and_exception_reach_serialized_four_point_failure(self):
-        battle=battle_fixture.BattleRuntime(battle_fixture._runtime())
+        battle=with_runtime(battle_fixture.BattleRuntime(), battle_fixture._runtime())
         v=battle._vector
         battle._collide_down=mock.Mock(side_effect=[
             (v((0.,-3.,0.)),v((0.,1.,0.))), None,

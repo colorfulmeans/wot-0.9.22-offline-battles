@@ -466,7 +466,7 @@ def delete_slot(slot_id, game_root=None, environment=None, root=None):
 
     The default slot is the fallback every install can always select, and it
     also owns the state migrated from packages that predate save slots, so it
-    is never deletable.  Resetting it is what "Reset all offline data" is for.
+    is never deletable.  Resetting it is what "Clear all offline saves" is for.
     """
     if slot_id == DEFAULT_SLOT_ID:
         raise SaveSlotError("The default save cannot be deleted.")

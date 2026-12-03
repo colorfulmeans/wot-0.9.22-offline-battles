@@ -2,14 +2,19 @@
 import unittest
 import math
 from unittest import mock
-from test_port_0922_navigation import TerrainNavigator, LocalDriver
+from test_port_0922_navigation import (
+    TerrainNavigator, LocalDriver, baked_flat_graph, erase_cells)
 
 
 class SheridanIngressTests(unittest.TestCase):
     def test_search_and_combat_changes_do_not_erase_stationary_evidence(self):
-        nav = TerrainNavigator(lambda *unused: 0.0, lambda *unused: False, cell_size=4.0)
         current = (-401.67, 51.28, -310.89)
         escape = (-399.67, 50.9, -311.89)
+        # The reported hull stands on an erased slope-entry cell.
+        nav = TerrainNavigator(lambda *unused: 0.0, lambda *unused: False,
+                               baked_graph=erase_cells(baked_flat_graph(
+                                   (current, (-283.829, 0.0, -274.558), (10.0, 20.0, 10.0)),
+                                   cell_size=4.0), (current,)))
         with mock.patch.object(nav.grid, 'safe_local_target', return_value=escape) as choose:
             for now in range(12):
                 nav.next_target(29, current, (-295.829 + now, 0.0, -274.558),
@@ -25,7 +30,9 @@ class SheridanIngressTests(unittest.TestCase):
             self.assertEqual(1, choose.call_count)
 
     def test_scripted_hold_does_not_start_escape(self):
-        nav = TerrainNavigator(lambda *unused: 0.0, lambda *unused: False)
+        nav = TerrainNavigator(lambda *unused: 0.0, lambda *unused: False,
+                               baked_graph=erase_cells(baked_flat_graph(
+                                   ((0.0, 0.0, 0.0), (40.0, 0.0, 0.0))), ((0.0, 0.0, 0.0),)))
         state = {}
         for now in (0.0, 30.0, 60.0):
             self.assertIsNone(nav._stationary_ingress_escape(

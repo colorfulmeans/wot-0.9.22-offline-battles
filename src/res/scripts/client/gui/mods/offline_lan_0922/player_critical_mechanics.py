@@ -145,11 +145,6 @@ def descriptor_from_profile(profile):
     return descriptor
 
 
-def _equipment_snapshots(player, now):
-    return [equipment.snapshot(now)
-            for equipment in (getattr(player, 'equipment_states', ()) or ())]
-
-
 class _CriticalTarget(object):
     """Detached adapter for server-owned player critical state."""
 

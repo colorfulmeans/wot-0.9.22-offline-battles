@@ -60,7 +60,7 @@ class VehicleEditorLanguageTests(unittest.TestCase):
             try:
                 app._profile_names = ['Test']
                 app.vehicle_profile.set('Test')
-                with mock.patch.object(app, '_refresh_client', return_value={'client': core.PORT_0_9_22, 'path': 'fixture'}), \
+                with mock.patch.object(app, '_refresh_client', return_value={'supported': True, 'path': 'fixture'}), \
                      mock.patch.object(app, '_remember_folder'), \
                      mock.patch.object(vehicle_editor_ui, 'open_vehicle_editor', side_effect=open_editor):
                     self.assertTrue(app._open_vehicle_editor())

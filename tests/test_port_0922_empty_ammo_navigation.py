@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from test_port_0922_server_bot_ai import BotPlanner, BattleState, _bot, _route, _state, _contact
-from gui.mods.offline_lan_0922 import empty_ammo, spg_route_travel, spg_route_recovery
+from gui.mods.offline_lan_0922 import empty_ammo, spg_route_travel
 
 
 class InventoryProofTests(unittest.TestCase):
@@ -39,7 +39,8 @@ class InventoryProofTests(unittest.TestCase):
 
     def test_local_handoff_once_preserves_projectile_ledger_and_new_recovery(self):
         state = dict(id=11, _rear_motion_lease={}, _authored_spg_travel={'kind':'defense'})
-        adapter = SimpleNamespace(driver=SimpleNamespace(states={11:{'paused':True}}), _withdrawal_attempts={11:{}})
+        adapter = SimpleNamespace(driver=SimpleNamespace(states={11:{'paused':True}}), _withdrawal_attempts={11:{}},
+                                  _contact_escapes={}, _flank_arrivals={})
         cancel = mock.Mock()
         runtime = SimpleNamespace(adapter=adapter, _cancel_artillery_intent=cancel,
                                   _launched_projectiles={42:'in-flight'})
@@ -187,9 +188,11 @@ class EmptyArtilleryTests(unittest.TestCase):
         self.routes = [dict(id='attack',team=1,purpose='spg_attack',points=[[0,0,0],[0,200,0],[0,400,0]])]
         others = [dict(id=i,team=1,alive=True,profile={'class_tag':'SPG'}) for i in (11,12,13)]
         others.append(dict(id=14,team=1,alive=True,profile={'class_tag':'heavyTank'}))
+        from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         self.runtime = SimpleNamespace(_bot_tactics={'maps':{'08_ruinberg':{'routes':self.routes}}},
             _navigation_map_name='08_ruinberg', _ordered_states=lambda:[self.state]+others,
-            baked_graph=dict(objective_bases=[[0,0],[0,400]],objective_base_radii=[30,30]))
+            baked_graph=dict(objective_bases=[[0,0],[0,400]],objective_base_radii=[30,30]),
+            adapter=BotAdapter('08_ruinberg',1), _cancel_artillery_intent=mock.Mock())
 
     def tick(self, now=0):
         return spg_route_travel.apply(self.runtime,self.state,

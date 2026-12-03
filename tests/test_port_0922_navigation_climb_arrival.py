@@ -166,7 +166,7 @@ class PendingClimbArrivalTests(unittest.TestCase):
                     wall = (-136.0, -130.0, -136.0, -122.0)
                     (scene.walls if change == 'wall' else
                      scene.deferred_walls).append(wall)
-                    scene.nav.grid.invalidate_native_review()
+                    scene.nav.grid._native_review_cache.clear()
                 else:
                     scene.nav.bot_failed_edges[25] = dict(
                         (edge, (100.0, 240.0)) for edge in

@@ -5,6 +5,7 @@ from unittest import mock
 from gui.mods.offline_lan_0922 import arena_boundary as boundary
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
 import test_port_0922_bot_runtime as fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class BoundaryPolicyTests(unittest.TestCase):
@@ -101,7 +102,7 @@ class BoundaryPolicyTests(unittest.TestCase):
     def test_forward_and_reverse_preview_reject_boundary_before_native_sweep(self):
         from test_port_0922_battle_runtime import BattleRuntime,_runtime
         from types import SimpleNamespace
-        battle=BattleRuntime(_runtime());battle._arena_bounds=(-10.,-10.,10.,10.)
+        battle=with_runtime(BattleRuntime(), _runtime());battle._arena_bounds=(-10.,-10.,10.,10.)
         battle._bots=SimpleNamespace(states={7:dict(half_length=4.,half_width=2.)})
         for position,body,travel in (((0.,0.,6.),0.,0.),((0.,0.,-6.),0.,math.pi)):
             with mock.patch.object(battle,'_resolve_bot_motion') as native:

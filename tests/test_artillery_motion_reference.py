@@ -7,12 +7,13 @@ from pathlib import Path
 from unittest import mock
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]/'src/res/scripts/client')]
 from test_port_0922_bot_ammo import _load_bot_runtime
+import bot_descriptor_resolvers
 
 
 class ArtilleryMotionReferenceTests(unittest.TestCase):
     def setUp(self):
         self.module=_load_bot_runtime()
-        self.runtime=self.module.BotRuntime(1)
+        self.runtime=self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         self.events=[]
         self.runtime._record_artillery_transition=lambda bot,reason,now,evidence: self.events.append((reason,evidence))
 

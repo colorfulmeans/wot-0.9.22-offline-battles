@@ -133,9 +133,9 @@ PyObject *launch_result(const w::LaunchRecord &v) {
 PyObject *WOT_CDECL sim_weapon_install(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_install);
     try {
-        require_sequence(args,7,true);auto **p=items(args);auto ctx=simulation_context(weapon_bridge::wide(p[0]));
+        require_sequence(args,6,true);auto **p=items(args);auto ctx=simulation_context(weapon_bridge::wide(p[0]));
         const auto key=weapon_bridge::key(p[1],p[2]);const auto config=weapon_bridge::config(p[3]);const auto ammo=weapon_bridge::ammo(p[4]);
-        profile.run(&weapon_bridge::w::Store::install,&ctx->weapons,key,config,ammo,weapon_bridge::wide(p[5]),finite_number(p[6]));
+        profile.run(&weapon_bridge::w::Store::install,&ctx->weapons,key,config,ammo,weapon_bridge::wide(p[5]));
         return weapon_bridge::snapshot(ctx->weapons.at(key));
     }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
 }
@@ -179,16 +179,9 @@ PyObject *WOT_CDECL sim_weapon_command(PyObject *,PyObject *args) {
         case 7:arity(2);answer=profile.run(&weapon_bridge::w::GunState::begin,&g,z(0),n(1));break;
         case 8:arity(1);answer=profile.run(&weapon_bridge::w::GunState::consume,&g,z(0)!=0);break;
         case 9:arity(0);answer=profile.run(&weapon_bridge::w::GunState::cancel,&g);break;
-        case 10:{arity(9);
-            profile.run(&weapon_bridge::w::GunState::restore,&g,weapon_bridge::wide(v[0]),n(1),z(2)!=0,n(3),n(4),n(5),z(6)!=0,z(7),z(8));
-            profile.input();
-            const auto fire_seq=weapon_bridge::wide(v[0]);
-            profile.compute();state.fire_seq=std::max<std::int64_t>(0,fire_seq);break;}
         case 11:arity(1);answer=profile.run(&weapon_bridge::w::GunState::adopt,&g,weapon_bridge::config(v[0]));break;
         case 12:arity(3);answer=profile.run(&weapon_bridge::w::AmmoState::stage,&state.ammo,z(0),z(1)!=0,z(2)!=0);break;
         case 13:arity(1);answer=profile.run(&weapon_bridge::w::AmmoState::consume,&state.ammo,z(0)!=0);break;
-        case 14:{arity(1);auto ammo=weapon_bridge::ammo(v[0]);
-            profile.compute();ammo.validate(g.config.shell_count);state.ammo=std::move(ammo);break;}
         case 15:arity(4);answer=profile.run(&weapon_bridge::w::BurstState::start,&state.burst,weapon_bridge::wide(v[0]),z(1),n(2),z(3));break;
         case 16:arity(1);special=weapon_bridge::edges(profile.run(&weapon_bridge::w::BurstState::advance,&state.burst,n(0)));break;
         case 17:arity(1);answer=profile.run(&weapon_bridge::w::BurstState::cancel,&state.burst,z(0));break;

@@ -1,5 +1,4 @@
 """Recorded Highway short-escape and remembered-radio boundary regressions."""
-import copy
 import contextlib
 import io
 import json
@@ -13,10 +12,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src/res/scripts/client'), str(ROOT / 'server')]
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver, short_escape_remaining
-from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
+from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, TerrainNavigator
 from gui.mods.offline_lan_0922.prebaked_navigation import with_shore_hazards
 from gui.mods.offline_lan_0922.lan_client import LANClient, PROTOCOL_VERSION
 import test_port_0922_bot_runtime as worker_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class EscapeEndpointTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class EscapeEndpointTests(unittest.TestCase):
             graph = with_shore_hazards(json.loads(subprocess.check_output(
                 ['git','show','100bac61:navgraphs/45_north_america.json'],cwd=ROOT)))
             runtime.baked_graph = graph
-            runtime.navigator.grid = TerrainGrid(lambda *args: None, baked_graph=graph)
+            runtime.navigator = TerrainNavigator(lambda *args: None, baked_graph=graph)
             origin = (-157.94161115478047, -13.256248474121094, -241.96019255325092)
             current = (-158.5181349696705, -13.082676887512207, -243.5402650249587)
             heading = .34986168198842005 + math.pi
@@ -169,7 +169,7 @@ class RememberedObservationTests(unittest.TestCase):
     def test_received_memory_lights_an_enemy_for_a_dead_local_spectator(self):
         import test_port_0922_battle_runtime as presentation
         runtime = presentation._runtime()
-        battle = presentation.BattleRuntime(runtime)
+        battle = with_runtime(presentation.BattleRuntime(), runtime)
         battle.client = types.SimpleNamespace(team=2, player_id=1)
         battle._local_position = (0., 0., 0.)
         entity = presentation._Vehicle(12, presentation._Descriptor(),

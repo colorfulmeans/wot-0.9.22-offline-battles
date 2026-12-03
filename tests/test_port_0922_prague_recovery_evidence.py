@@ -174,6 +174,8 @@ class ProjectileEvidenceTests(unittest.TestCase):
     def test_distinct_world_contacts_are_retained_and_duplicates_are_bounded(self):
         battle = BattleRuntime.__new__(BattleRuntime)
         battle._start_message = dict(round_id=1)
+        battle._projectile_interface_budget = None
+        battle._projectile_interface_capped_round = None
         meta = dict(projectile_id='1:b:8:1')
         with contextlib.redirect_stdout(io.StringIO()) as output:
             for key in ([32127, 35], [32127, 96], [32127, 35]):
@@ -188,6 +190,7 @@ class ProjectileEvidenceTests(unittest.TestCase):
         battle = BattleRuntime.__new__(BattleRuntime)
         battle._start_message = dict(round_id=1)
         battle._projectile_interface_budget = [1, 512]
+        battle._projectile_interface_capped_round = None
         with contextlib.redirect_stdout(io.StringIO()) as output:
             for unused in range(2):
                 battle._report_projectile_interface(dict(projectile_id='1:b:8:1'), 'world_contact', {})

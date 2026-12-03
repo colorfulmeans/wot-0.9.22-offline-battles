@@ -128,14 +128,13 @@ class NativeExitAdmissionTests(unittest.TestCase):
         self.assertEqual('connector_rejected',selection['outcome'])
         self.assertEqual('bot_private_or_retired_edge',selection['connector']['reason'])
 
-    def test_deferred_changed_revision_exception_and_real_wall_do_not_admit(self):
+    def test_deferred_exception_and_real_wall_do_not_admit(self):
         c=DATA['connectors'][0]
-        for verdict in ('deferred',True,'revision','exception'):
+        for verdict in ('deferred',True,'exception'):
             with self.subTest(verdict=verdict):
                 nav=self.scene(c);receipt={}
                 def probe(*args):
                     if verdict=='exception':raise RuntimeError('probe failed')
-                    if verdict=='revision':nav.grid._native_proof_revision+=1;return False
                     return verdict
                 nav.grid.obstacle_probe=probe
                 self.assertFalse(nav.grid._live_exit_clear(c['current'],c['candidate'],c['at'],receipt))
@@ -155,14 +154,13 @@ class NativeExitAdmissionTests(unittest.TestCase):
     def test_final_actual_pose_probe_keeps_each_rejection_reason(self):
         c=DATA['connectors'][0]
         for verdict,reason in ((True,'native_obstacle'),('deferred','native_deferred'),
-                               ('revision','native_revision_changed'),('exception','native_probe_exception')):
+                               ('exception','native_probe_exception')):
             with self.subTest(verdict=verdict):
                 nav=self.scene(c)
                 original=nav.grid._probe_obstacle
                 def probe(start,end,width,*args,**kwargs):
                     if start[1]>.9:
                         if verdict=='exception':raise RuntimeError('failed final probe')
-                        if verdict=='revision':nav.grid._native_proof_revision+=1;return False
                         return verdict
                     return original(start,end,width,*args,**kwargs)
                 with mock.patch.object(nav.grid,'_probe_obstacle',side_effect=probe):

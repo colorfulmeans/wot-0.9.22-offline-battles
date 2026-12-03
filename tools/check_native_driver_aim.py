@@ -1,6 +1,6 @@
 """Actual CPython 2.7 aiming frontier parity against current-release laws."""
 from __future__ import print_function
-import os, sys, imp, random, math, time
+import os, sys, imp, random, math
 sys.platform = 'linux'
 sys.dont_write_bytecode = True
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

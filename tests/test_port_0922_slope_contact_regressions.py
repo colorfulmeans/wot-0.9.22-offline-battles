@@ -1,9 +1,9 @@
 """Real three-dimensional world normals own impact HP, never X/Z constraint normals."""
-import math
 import unittest
 from unittest import mock
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 import test_port_0922_battle_runtime as players
+from runtime_bundle_fixture import with_runtime
 
 class SlopeImpactTests(unittest.TestCase):
     def test_reported_nearly_upward_normal_does_not_turn_road_speed_into_impact(self):
@@ -14,7 +14,7 @@ class SlopeImpactTests(unittest.TestCase):
             _world_contact_trace=dict(hit=(157.995,-14.781,187.038),normal=normal))
         self.assertEqual(0,runtime._apply_world_contact_impact(state,12.69718764873187,100.))
         runtime._apply_bot_fall_damage.assert_not_called()
-        battle=players.BattleRuntime(players._runtime())
+        battle=with_runtime(players.BattleRuntime(), players._runtime())
         battle._local_airborne=True;battle._local_vertical_speed=-2.;battle._clock=lambda:100.
         battle._apply_fall_damage=mock.Mock(return_value=10)
         self.assertLess(battle._apply_world_contact_impact(object(),dict(hit=(0.,0.,0.),normal=normal),12.69718764873187,2.56),10.)

@@ -161,7 +161,7 @@ class NativeWeapons(object):
             state = self.runtime.states[actor_id]
         config = tuple(getattr(gun, name) for name in CONFIG_FIELDS)
         row = self._call('sim_weapon_install', 1, actor_id, config,
-                         _ammo_row(ammo), int(state.get('fire_seq', 0)), 1.0)
+                         _ammo_row(ammo), int(state.get('fire_seq', 0)))
         actor = _Actor(self, actor_id, gun, ammo, burst)
         self.actors[actor_id] = actor
         actor.sync(row)
@@ -477,20 +477,6 @@ class NativeGun(object):
             self._actor.actor_id, descriptor, force=True)
         return changed
 
-    def restore_fire_seq(self, fire_seq, dispersion_factor=1.0,
-                         reload_time=None, reload_duration=None,
-                         reload_factor=1.0, clip=None, clip_size=None):
-        if (reload_time is None) != (reload_duration is None):
-            raise ValueError('bot reload progress must be an atomic pair')
-        if (clip is None) != (clip_size is None):
-            raise ValueError('bot clip snapshot must be an atomic pair')
-        return self._actor.command(10, (
-            max(0, int(fire_seq)), dispersion_factor, int(reload_time is not None),
-            0.0 if reload_time is None else reload_time,
-            0.0 if reload_duration is None else reload_duration,
-            reload_factor, int(clip is not None),
-            0 if clip is None else clip, 0 if clip_size is None else clip_size))
-
     def tick(self, dt):
         self._actor.command(1, (dt,))
 
@@ -575,16 +561,6 @@ class NativeAmmo(object):
             return requested
         return self._standard_fallback()
 
-    def restore(self, raw):
-        from .bot_runtime import _BotAmmoState
-        candidate = object.__new__(_BotAmmoState)
-        candidate.shell_count = self.shell_count
-        candidate.categories = self.categories
-        if not candidate.restore(raw):
-            return False
-        self._actor.command(14, (_ammo_row(candidate),))
-        return True
-
     def stage(self, requested, ready, full_reload=True):
         try:
             requested = int(requested)
@@ -661,11 +637,3 @@ class NativeBurst(object):
                      burst_interval=round(float(self.interval), 6),
                      burst_time_left=round(max(0.0, float(self.time_left)), 6),
                      burst_shell_index=int(self.shell_index))
-
-    def restore(self, raw, fire_seq):
-        from .burst_mechanics import BurstClock
-        candidate = BurstClock()
-        if not candidate.restore(raw, fire_seq):
-            return False
-        self._actor.command(18, (tuple(getattr(candidate, name) for name in BURST_FIELDS), int(fire_seq)))
-        return True

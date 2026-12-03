@@ -176,20 +176,6 @@ def _offh_resolve_armor_contact(shot, dist_m, all_hits,
 	return None
 
 
-def _offh_resolve_hull_hit(shot, dist_m, all_hits, initial_pierce_loss=0.0,
-		penetration_factor=None, base_penetration_multiplier=1.0,
-		random_gauss=None):
-	'''Keep the legacy structural-hit tuple contract unchanged.'''
-	contact = _offh_resolve_armor_contact(
-		shot, dist_m, all_hits, initial_pierce_loss, penetration_factor,
-		base_penetration_multiplier, random_gauss)
-	if contact is None or contact['layer'] != 'structural':
-		return None
-	return (contact['result'], contact['effective_armor'],
-		contact['piercing'], contact['accumulated_loss'],
-		contact['angle_cos'])
-
-
 # Exact #1513 common vehicle.xml defaults. Individual HE shell types carry the
 # same three fields and may override any of them. Damage falls linearly from
 # damageFactor at the burst centre to edgeDamageFactor at explosionRadius,
@@ -197,7 +183,6 @@ def _offh_resolve_hull_hit(shot, dist_m, all_hits, initial_pierce_loss=0.0,
 _OFFH_HE_DAMAGE_FACTOR = 0.5
 _OFFH_HE_DAMAGE_ABSORPTION_FACTOR = 1.3
 _OFFH_HE_EDGE_DAMAGE_FACTOR = 0.15
-_OFFH_HE_TUNING_OVERRIDES = {}
 
 
 def _offh_is_he(shot):
@@ -276,11 +261,6 @@ def _offh_he_factors(shot):
 		_OFFH_HE_DAMAGE_ABSORPTION_FACTOR)
 	edge_factor = _offh_he_factor(
 		shell, 'explosionEdgeDamageFactor', _OFFH_HE_EDGE_DAMAGE_FACTOR, 1.0)
-	# Keep the existing local tuning hook as an explicit operator override.
-	damage_factor = _OFFH_HE_TUNING_OVERRIDES.get(
-		'splash_fraction', damage_factor)
-	absorption_factor = _OFFH_HE_TUNING_OVERRIDES.get(
-		'armor_factor', absorption_factor)
 	return damage_factor, absorption_factor, edge_factor
 
 
@@ -315,24 +295,6 @@ def _offh_he_damage(shot, base_damage, armor_nominal, dist_frac=0.0,
 	     absorption_factor * float(armor_nominal or 0.0) *
 	     _offh_he_spall(spall_coefficient))
 	return int(d) if d > 0.0 else 0
-
-
-def _offh_he_apply_tuning(overrides):
-	'''Overlay config.json "he_tuning" onto descriptor-owned HE factors.'''
-	_OFFH_HE_TUNING_OVERRIDES.clear()
-	applied = []
-	if isinstance(overrides, dict):
-		for k in ('splash_fraction', 'armor_factor'):
-			if k in overrides:
-				try:
-					value = float(overrides[k])
-					if value != value or abs(value) == float('inf'):
-						continue
-					_OFFH_HE_TUNING_OVERRIDES[k] = value
-					applied.append('%s=%s' % (k, overrides[k]))
-				except (TypeError, ValueError, OverflowError):
-					pass
-	return applied
 
 
 def _offh_penetration(shot, dist_m, armor, hit_angle_cos, pierce_loss=0.0,
@@ -676,26 +638,11 @@ def first_ricochet_penetration_multiplier(shell_kind):
     return None
 
 
-def nominal_piercing_after_loss(shot, distance, pierce_loss=0.0):
-    """Return the non-randomized #1513 range value after external obstacles."""
-    return max(0.0, range_piercing(shot, distance) -
-               float(pierce_loss or 0.0))
-
-
 def resolve_armor_contact(shot, distance, collisions, random_gauss=None,
                           pierce_loss=0.0, penetration_factor=None,
                           base_penetration_multiplier=1.0):
     """Return the terminal external or structural armor contact."""
     return _offh_resolve_armor_contact(
-        legacy_shot(shot),
-        distance, collision_layers(collisions), pierce_loss,
-        penetration_factor, base_penetration_multiplier, random_gauss)
-
-
-def resolve_hull_hit(shot, distance, collisions, random_gauss=None,
-                     pierce_loss=0.0, penetration_factor=None,
-                     base_penetration_multiplier=1.0):
-    return _offh_resolve_hull_hit(
         legacy_shot(shot),
         distance, collision_layers(collisions), pierce_loss,
         penetration_factor, base_penetration_multiplier, random_gauss)
@@ -755,20 +702,3 @@ def he_radius(shot):
 
 def is_he(shot):
     return _offh_is_he(legacy_shot(shot))
-
-
-def he_factors(shot):
-    return _offh_he_factors(legacy_shot(shot))
-
-
-def he_splash_damage(shot, nominal_armor, distance_fraction,
-                     random_gauss=None, spall_coefficient=1.0):
-    converted = legacy_shot(shot)
-    rolled = shell_damage_roll(converted, random_gauss)
-    return _offh_he_damage(
-        converted, rolled, nominal_armor, distance_fraction,
-        spall_coefficient)
-
-
-def apply_he_tuning(overrides):
-    return _offh_he_apply_tuning(overrides)

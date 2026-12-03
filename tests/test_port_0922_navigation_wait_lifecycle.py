@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as fixtures
+import bot_descriptor_resolvers
 
 
 class NavigationWaitLifecycleTests(unittest.TestCase):
@@ -22,7 +23,7 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
         grid = self.grid_type(lambda *args: 0.0, baked_graph=graph)
         grid.ground_probe = lambda x, z, y: grid._baked_cell_height(grid.cell_for((x, y, z)))
         runtime = self.module.BotRuntime.__new__(self.module.BotRuntime)
-        runtime.navigator = types.SimpleNamespace(grid=grid)
+        runtime.navigator = fixtures._NavigatorStandIn(grid=grid)
         runtime._contact_players = []
         runtime._server_orders = {}
         runtime.states = {}
@@ -160,9 +161,10 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
             11, current, goal, request, 13.0, yaw=-1.0))
 
     def test_runtime_lane_translation_applies_once_to_the_actual_issued_leg(self):
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         nav = self.navigator_type(lambda *args: 0.0, baked_graph=fixtures._flat_open_graph())
         runtime.navigator = nav
+        runtime.adapter = fixtures._installed_adapter(runtime)
         runtime.states = {11: {'id': 11, 'team': 1}}
         goal, local = (0.0, 0.0, 30.0), (3.0, 0.0, 5.0)
         strategic = {'combat_mode': 'route', 'route_id': 'south', 'route_index': 1}
@@ -175,8 +177,9 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
 
     def test_short_direct_shortcut_cannot_steal_an_issued_exit(self):
         nav, current, goal, local, request = self.issued_exit()
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = nav
+        runtime.adapter = fixtures._installed_adapter(runtime)
         runtime.states = {11: {'id': 11, 'team': 1}}
         short_goal = (0.0, 0.0, 14.0)
         nav.next_target(11, current, short_goal, ('local', 11, 'engage', 22), 0.0)
@@ -188,7 +191,7 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
     def test_deferred_native_proof_pauses_without_surrendering_target(self):
         nav, current, goal, local, request = self.issued_exit()
         def defer(*unused):
-            nav.grid._native_proof_revision += 1
+            nav.grid._proof_deferred = True
             return False
         with mock.patch.object(nav.grid, 'dry_segment_clear', side_effect=defer):
             self.assertEqual(current, nav.next_target(11, current, goal, request, 1.0))
@@ -203,7 +206,7 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
         self.assertEqual(local, nav._local_fallback_origin(arrived, goal, nav.bot_states[11]))
 
     def test_occupied_gate_bypass_does_not_rotate_with_refreshing_hull_pose(self):
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = self.navigator_type(lambda *args: 0.0,
                                                 baked_graph=fixtures._flat_open_graph())
         runtime.states = {11: {'id': 11, 'team': 1, 'half_length': 3.5, 'half_width': 1.7}}

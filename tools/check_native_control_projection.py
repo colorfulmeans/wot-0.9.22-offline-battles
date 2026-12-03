@@ -4,7 +4,7 @@ import gc, imp, os, random, sys, time
 from check_native_simulation_control import load_sources
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-facade, unused_driver, unused_traffic = load_sources(os.path.join(root,'src/res/scripts/client'))
+facade = load_sources(os.path.join(root,'src/res/scripts/client'))
 from gui.mods.offline_lan_0922 import native_math
 backend = imp.load_dynamic('offline_math_batch_native', sys.argv[1])
 native_math._backend, native_math._attempted = backend, True

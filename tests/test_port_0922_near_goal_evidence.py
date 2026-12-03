@@ -2,7 +2,7 @@
 import json
 import unittest
 from unittest import mock
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 
 
@@ -10,7 +10,8 @@ class NearGoalEvidenceTests(unittest.TestCase):
     def test_native_pending_zero_steps_is_not_reported_as_zero_python_work(self):
         import types
         from gui.mods.offline_lan_0922.native_navigation import NativeSearch
-        nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
+        nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                             baked_graph=baked_flat_graph(((0.,0.,0.),(4.,0.,0.))))
         key=(('route',3),(0,0))
         nav.searches[key]=NativeSearch(7,0,1.)
         nav.search_times[key]=1.
@@ -28,9 +29,9 @@ class NearGoalEvidenceTests(unittest.TestCase):
         json.dumps(result)
 
     def test_corridor_receipt_distinguishes_baked_rejection_and_native_deferral(self):
-        nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
+        nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                             baked_graph=baked_flat_graph(((0.,0.,0.),(3.,0.,0.))))
         grid=nav.grid
-        grid.prebaked=True
         grid.local_height_links=None
         with mock.patch.object(grid,'_routing_height',return_value=0.), \
              mock.patch.object(grid,'_baked_corridor',return_value=(False,0)), \
@@ -76,7 +77,8 @@ class NearGoalEvidenceTests(unittest.TestCase):
         path=[(0.,0.,0.),(0.,0.,10.),(0.,0.,20.)]
         for failure,reason in [('setup','climb_setup_required'),('private','private_edge_penalty'),
                 ('penalty','segment_penalty'),('solid','segment_blocked'),(None,'next_dry_edge_clear')]:
-            nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
+            nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                                 baked_graph=baked_flat_graph(path+[(0.,0.,-2.)]))
             nav.bot_states[3]={};calls=[]
             with mock.patch.object(nav.grid,'live_shortcut_preserves_climb_approach',
                     side_effect=lambda *args:calls.append('setup') or failure!='setup'), \
@@ -95,9 +97,10 @@ class NearGoalEvidenceTests(unittest.TestCase):
             self.assertEqual(order if failure is None else order[:order.index(failure)+1],calls)
 
     def test_close_sharp_corner_records_lookahead_refusal_without_new_probe(self):
-        nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
-        nav.bot_states[3]={}
         path=[(178.,1.1,30.),(190.,1.1,30.)]
+        nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                             baked_graph=baked_flat_graph(path+[(177.82,1.1,28.16)]))
+        nav.bot_states[3]={}
         with mock.patch.object(nav.grid,'dry_segment_clear',side_effect=AssertionError('extra probe')):
             chosen=nav._lookahead_index((177.82,1.1,28.16),path,0,('route',3),10.,10.,3)
         self.assertEqual(0,chosen)
@@ -106,8 +109,9 @@ class NearGoalEvidenceTests(unittest.TestCase):
         self.assertGreater(row['corner_distance'],row['driver_arrival_radius'])
 
     def test_receipt_is_bounded_and_observation_can_be_disabled_without_decision_change(self):
-        nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
-        path=[(0.,0.,0.),(0.,0.,10.)];nav.bot_states[3]={}
+        path=[(0.,0.,0.),(0.,0.,10.)]
+        nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                             baked_graph=baked_flat_graph(path));nav.bot_states[3]={}
         for unused in range(25):nav._record_corner_check(3,(0.,0.,0.),path,0,1,1.,False,'fixture')
         row=nav.bot_states[3]['corner_selection_receipt']
         self.assertEqual(16,len(row['checks']));self.assertEqual(9,row['dropped'])

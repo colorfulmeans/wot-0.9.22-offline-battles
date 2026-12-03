@@ -40,6 +40,8 @@ class RecoveryPocketLogTests(unittest.TestCase):
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         runtime = harness.runtime
+        runtime.navigator = fixture._installed_navigator(harness.module)
+        runtime.adapter = fixture._installed_adapter(runtime)
         state = dict(id=7, name='Recovery test', vehicle='ussr:R81_IS8', team=2,
             x=0., y=0., z=0., yaw=1., speed=2.,
             _execution_window={'actions': [{'outcome': {

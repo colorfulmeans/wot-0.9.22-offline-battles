@@ -12,6 +12,7 @@ from gui.mods.offline_lan_0922 import native_math, native_navigation, native_vis
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, TerrainNavigator
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 from gui.mods.offline_lan_0922.foliage import FoliageMap
+import bot_descriptor_resolvers
 
 
 def graph():
@@ -527,7 +528,7 @@ class VisibilityOwnershipTests(unittest.TestCase):
 class VisibilityCallerTests(unittest.TestCase):
     def setUp(self):
         self.probe = mock.Mock(return_value=None)
-        self.runtime = BotRuntime(1, visibility_async_probe=self.probe)
+        self.runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers(), visibility_async_probe=self.probe)
         self.runtime._source_view_range = lambda *args: 400.
         self.runtime._target_detection_projection = lambda *args: ((.1, .2), .5, {}, False, 0., 1.)
         self.source = dict(kind='bot', id=1, x=0., y=0., z=0.)

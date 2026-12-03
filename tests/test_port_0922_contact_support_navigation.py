@@ -8,9 +8,8 @@ from unittest import mock
 import test_port_0922_bot_runtime as bots
 from test_port_0922_vehicle_physics import (
     vehicle_physics as vp, VehiclePhysicsSuspensionTrialTests as PhysicsFixture)
-from test_port_0922_navigation_collision_bake import (
-    baker, compiled, VFS, WALL)
 from gui.mods.offline_lan_0922 import world_collision, destructibles_sensor
+import bot_descriptor_resolvers
 
 
 class ContactSupportTests(unittest.TestCase):
@@ -73,7 +72,7 @@ class ContactSupportTests(unittest.TestCase):
         self.assertFalse(vp._suspension_has_stable_support(adjusted,state,keys))
 
     def scene(self, terrain):
-        runtime = bots._load().BotRuntime(1,
+        runtime = bots._load().BotRuntime(1, **bot_descriptor_resolvers.resolvers(),
             physics_ground_probe=lambda x,z,h: terrain(x,z),
             wreck_ground_probe=lambda *args,**kwargs: None)
         state = dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=0.,roll=0.,

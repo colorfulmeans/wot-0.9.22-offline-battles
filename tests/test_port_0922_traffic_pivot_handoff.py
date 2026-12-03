@@ -1,5 +1,4 @@
 """Recorded allied-hull sweep refusal must reach bounded gun-angle recovery."""
-import copy
 import json
 import math
 from pathlib import Path
@@ -7,6 +6,7 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as harness
+import bot_descriptor_resolvers
 
 
 class TrafficPivotHandoffTests(unittest.TestCase):
@@ -14,7 +14,7 @@ class TrafficPivotHandoffTests(unittest.TestCase):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
-        self.runtime = self.fixture.module.BotRuntime(1)
+        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         self.scene = json.loads((Path(__file__).parent / 'fixtures' /
             'jagdpanther2_144050_pivot.json').read_text())
         self.body = self.scene['body']

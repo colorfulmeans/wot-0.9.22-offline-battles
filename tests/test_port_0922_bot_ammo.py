@@ -1,5 +1,4 @@
 import importlib.util
-import math
 from pathlib import Path
 import sys
 import types
@@ -15,6 +14,7 @@ sys.path.insert(0, str(PORT_ROOT / 'server'))
 from lan_battle_server import BattleState  # noqa: E402
 from server_bot_ai import BotPlanner  # noqa: E402
 from effective_params_fixture import bot_default_crew_factors  # noqa: E402
+import bot_descriptor_resolvers
 
 
 def _load_bot_runtime():
@@ -106,11 +106,13 @@ class BotAmmunitionTests(unittest.TestCase):
         self.assertEqual(60, sum(ammo.remaining))
 
     def test_latest_ready_single_selection_fires_and_conserves_inventory(self):
-        descriptor = _descriptor(6)
+        descriptor = bot_descriptor_resolvers.fitted(_descriptor(6))
         ammo = self.runtime_module._BotAmmoState(descriptor, _profile())
         gun = self.runtime_module._BotGunState(descriptor)
-        runtime = self.runtime_module.BotRuntime(1)
+        runtime = self.runtime_module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.round_id = 7
+        runtime._burst_states[11] = (
+            self.runtime_module.burst_mechanics.BurstClock())
         state = {
             'id': 11, 'fire_seq': 0, 'shell_index': 0,
             'aim_yaw': 0.0, 'gun_pitch': 0.0, 'gun_aligned': True,
@@ -174,11 +176,14 @@ class BotAmmunitionTests(unittest.TestCase):
         self.assertEqual((2, 2, 3), (ammo.loaded, ammo.next, gun.clip))
 
     def test_autoloader_exhausted_shell_discards_clip_for_full_reload(self):
-        descriptor = _descriptor(6, clip=(3, 0.2))
+        descriptor = bot_descriptor_resolvers.fitted(
+            _descriptor(6, clip=(3, 0.2)))
         ammo = self.runtime_module._BotAmmoState(descriptor, _profile())
         gun = self.runtime_module._BotGunState(descriptor)
-        runtime = self.runtime_module.BotRuntime(1)
+        runtime = self.runtime_module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.round_id = 7
+        runtime._burst_states[11] = (
+            self.runtime_module.burst_mechanics.BurstClock())
         ammo.remaining = [1, 2, 3]
         state = {
             'id': 11, 'fire_seq': 0, 'shell_index': 0,
@@ -200,72 +205,6 @@ class BotAmmunitionTests(unittest.TestCase):
         self.assertEqual((2, 2, 2), (ammo.loaded, ammo.next, gun.clip))
         self.assertTrue(ammo.can_fire())
 
-    def test_takeover_restores_inventory_without_consuming_again(self):
-        ammo = self.runtime_module._BotAmmoState(
-            _descriptor(60), _profile(), {
-                'fire_seq': 1, 'shell_index': 0,
-                'next_shell_index': 1,
-                'ammo_remaining': [29, 20, 10],
-                'ammo_reload_pending': True,
-            })
-
-        self.assertEqual([29, 20, 10], ammo.remaining)
-        self.assertFalse(ammo.can_fire())
-        ammo.stage(2, False)
-        self.assertEqual([29, 20, 10], ammo.remaining)
-        self.assertEqual((0, 2), (ammo.loaded, ammo.next))
-
-        ammo.stage(2, True)
-        self.assertEqual([29, 20, 10], ammo.remaining)
-        self.assertEqual((2, 2), (ammo.loaded, ammo.next))
-
-    def test_takeover_can_retarget_unfired_single_round(self):
-        ammo = self.runtime_module._BotAmmoState(
-            _descriptor(60), _profile(), {
-                'fire_seq': 1, 'shell_index': 1,
-                'next_shell_index': 2,
-                'ammo_remaining': [29, 20, 10],
-                'ammo_reload_pending': False,
-            })
-
-        self.assertTrue(ammo.can_fire())
-        ammo.stage(0, True)
-        self.assertEqual((0, 0), (ammo.loaded, ammo.next))
-        self.assertFalse(ammo.reload_pending)
-
-    def test_restore_requires_boolean_atomic_reload_state(self):
-        snapshot = {
-            'fire_seq': 1, 'shell_index': 0,
-            'next_shell_index': 1,
-            'ammo_remaining': [29, 20, 10],
-        }
-        with self.assertRaisesRegex(
-                ValueError, 'snapshot is incomplete'):
-            self.runtime_module._BotAmmoState(
-                _descriptor(60), _profile(), snapshot)
-        snapshot['ammo_reload_pending'] = 1
-        with self.assertRaisesRegex(
-                ValueError, 'reload state is invalid'):
-            self.runtime_module._BotAmmoState(
-                _descriptor(60), _profile(), snapshot)
-
-    def test_ready_restore_rejects_exhausted_loaded_round(self):
-        snapshot = {
-            'fire_seq': 1, 'shell_index': 0,
-            'next_shell_index': 1,
-            'ammo_remaining': [0, 20, 10],
-            'ammo_reload_pending': False,
-        }
-        with self.assertRaisesRegex(
-                ValueError, 'loaded ammunition is exhausted'):
-            self.runtime_module._BotAmmoState(
-                _descriptor(60), _profile(), snapshot)
-
-        snapshot['ammo_reload_pending'] = True
-        ammo = self.runtime_module._BotAmmoState(
-            _descriptor(60), _profile(), snapshot)
-        self.assertFalse(ammo.can_fire())
-
     def test_server_uses_result_policy_instead_of_paper_armor(self):
         for armor in (0, 40, 150, 210, 900):
             for enabled in (False, True):
@@ -283,6 +222,7 @@ class BotAmmunitionTests(unittest.TestCase):
             'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 1000,
             'profile': _profile(),
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
         previous = BattleState._sanitize_bot_state({
             'id': 11, 'health': 1000, 'alive': True,
@@ -309,6 +249,7 @@ class BotAmmunitionTests(unittest.TestCase):
             'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 1000,
             'profile': _profile(),
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
         previous = BattleState._sanitize_bot_state({
             'id': 11, 'health': 1000, 'alive': True,
@@ -408,6 +349,7 @@ class BotAmmunitionTests(unittest.TestCase):
             'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 1000,
             'profile': _profile(),
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
         pending = BattleState._sanitize_bot_state({
             'id': 11, 'health': 1000, 'alive': True,
@@ -436,6 +378,7 @@ class BotAmmunitionTests(unittest.TestCase):
             'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 1000,
             'profile': _profile(),
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
         previous = BattleState._sanitize_bot_state({
             'id': 11, 'health': 1000, 'alive': True,
@@ -480,6 +423,7 @@ class BotAmmunitionTests(unittest.TestCase):
             'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 1000,
             'profile': _profile(),
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
         previous = BattleState._sanitize_bot_state({
             'id': 11, 'health': 1000, 'alive': True,
@@ -504,6 +448,7 @@ class BotAmmunitionTests(unittest.TestCase):
             'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 1000,
             'profile': _profile(),
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
         initial = BattleState._sanitize_bot_state({
             'id': 11, 'health': 1000, 'alive': True,
@@ -566,6 +511,7 @@ class BotAmmunitionTests(unittest.TestCase):
             'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'ussr:R11_MS-1', 'max_health': 1000,
             'profile': _profile(),
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1'),
         }
         raw = {
             'id': 11, 'health': 1000, 'alive': True,

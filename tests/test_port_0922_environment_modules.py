@@ -7,6 +7,7 @@ from unittest import mock
 import test_port_0922_critical_damage as fixtures
 import test_port_0922_server_projectiles as server_fixture
 import test_port_0922_lan_client_projectiles as wire_fixture
+import bot_descriptor_resolvers
 from gui.mods.offline_lan_0922 import environment_modules as em
 from gui.mods.offline_lan_0922 import critical_damage as cd
 from gui.mods.offline_lan_0922 import device_damage as dd
@@ -385,9 +386,8 @@ class EnvironmentalModulesTests(unittest.TestCase):
         finally:fixture.tearDown()
 
     def test_player_fire_and_bot_shadow_apply_the_same_internal_losses(self):
-        import test_port_0922_bot_runtime as harness
         from gui.mods.offline_lan_0922 import bot_runtime
-        descriptor=fixtures._strict_1513_descriptor()
+        descriptor=bot_descriptor_resolvers.fitted(fixtures._strict_1513_descriptor())
         player=server_fixture._state().players[1]
         player.effective_params['critical']=pcm.project_profile(descriptor)
         player.critical=dict(fire=True,devices=[],destroyed=[],crew_ko=[],ammo_rack_death=False)
@@ -424,7 +424,7 @@ class EnvironmentalModulesTests(unittest.TestCase):
             runtime=fixture.runtime;runtime.battle_start(fixture.start)
             state=runtime.states[11]
             state.update(health=1000,max_health=1000,alive=True,_landing_ground_observed=True)
-            runtime._descriptors[11]=fixtures._strict_1513_descriptor()
+            runtime._descriptors[11]=bot_descriptor_resolvers.fitted(fixtures._strict_1513_descriptor())
             runtime.impact_contacts_resolver=mock.Mock(return_value=[dict(name='fuelTankHealth',weight=1.)])
             with contextlib.redirect_stdout(io.StringIO()):runtime._apply_bot_fall_damage(state,20.)
             self.assertTrue(state['alive'])

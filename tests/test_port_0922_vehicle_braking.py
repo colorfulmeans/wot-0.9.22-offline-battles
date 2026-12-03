@@ -5,6 +5,7 @@ import unittest
 from test_port_0922_traffic import body, command
 from gui.mods.offline_lan_0922.ai.traffic import TrafficCoordinator
 from gui.mods.offline_lan_0922 import vehicle_physics
+import bot_descriptor_resolvers
 
 
 class VehicleBrakingTests(unittest.TestCase):
@@ -129,15 +130,16 @@ class RuntimeVehicleBrakingTests(unittest.TestCase):
     def _route_runtime(self):
         from test_port_0922_separation_progress import _flat_graph, runtime_fixtures
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: runtime_fixtures._combat_descriptor(),
+            self.module.lan_client.WORKER_AUTHORITY_ID, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
             direction_probe=lambda *unused: dict(clear=True, collision=False, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda team, slot: ((0., 0., 0.), 0.),
             baked_graph=_flat_graph(), control_seconds=.1,
             visibility_probe=lambda *unused: False, firing_lane_probe=lambda *unused: False)
         runtime.battle_start(dict(
-            round_id=1, map='01_karelia', bot_authority_id=1,
-            bots=[dict(id=25, team=1, slot=0, name='Fixture', vehicle='fake',
+            round_id=1, map='01_karelia', bot_authority_id=self.module.lan_client.WORKER_AUTHORITY_ID,
+            bots=[dict(id=25, team=1, slot=0, name='Fixture',
+                       vehicle=bot_descriptor_resolvers.CLASS_VEHICLES['heavyTank'],
                        profile=dict(class_tag='heavyTank', dominant_role='brawler',
                                     roles=dict(brawler=1.), shells=[],
                                     desired_range=200, fire_range=500))]))

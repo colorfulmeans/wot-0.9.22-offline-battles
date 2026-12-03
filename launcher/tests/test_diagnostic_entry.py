@@ -13,8 +13,7 @@ class DiagnosticEntryTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'WOT_OFFLINE_DIAGNOSTICS':'1',
                 'WOT_OFFLINE_SPIKE_PROFILE':'1',
                 'WOT_OFFLINE_ROOF_CRUSH_TEST':'1',
-                'WOT_OFFLINE_ROOF_SHOT_DROP':'1',
-                'WOT_OFFLINE_REPLAY_FILE':''}), mock.patch.object(
+                'WOT_OFFLINE_ROOF_SHOT_DROP':'1'}), mock.patch.object(
                 launcher, 'LauncherWindow') as window, mock.patch.dict(sys.modules,
                 {'tkinter':types.SimpleNamespace(filedialog=None, ttk=None)}):
             self.assertEqual(0, launcher.main([]))

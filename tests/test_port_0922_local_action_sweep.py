@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 from test_port_0922_battle_runtime import _runtime, BattleRuntime
 from test_port_0922_bot_runtime import _combat_descriptor
+from runtime_bundle_fixture import with_runtime
 
 
 class LocalActionSweepTests(unittest.TestCase):
@@ -74,13 +75,17 @@ class LocalActionSweepTests(unittest.TestCase):
         finally:fixture.tearDown()
 
     def scene(self):
-        battle=BattleRuntime(_runtime())
+        from gui.mods.offline_lan_0922 import vehicle_physics
+        battle=with_runtime(BattleRuntime(), _runtime())
         state=dict(id=8,alive=True,movement_dir=0,rotation_dir=1,
                    _rotation_contact_trace={'realised':'rotation'},
                    _world_contact_trace={'realised':'translation'})
-        battle._bots=types.SimpleNamespace(states={8:state})
+        descriptor=_combat_descriptor()
+        battle._bots=types.SimpleNamespace(states={8:state},_turn_speeds={},_descriptor_pairs={},
+            motion_world_corridor_reusable=lambda *unused:False,
+            _physics_params_for=lambda unused_bot_id:vehicle_physics.derive_params(descriptor))
         battle._bot_motion_kinds={8:'original'}
-        return battle,state,_combat_descriptor()
+        return battle,state,descriptor
 
     def test_rotation_previews_requested_arc_without_commit(self):
         battle,state,descriptor=self.scene()

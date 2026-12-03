@@ -12,6 +12,7 @@ import test_port_0922_navigation as navigation_tests
 from test_port_0922_server_bot_ai import (
     BotPlanner, _bot, _capture_defense, _route, _state)
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
+import bot_descriptor_resolvers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -195,7 +196,10 @@ class LocalFallbackReceiptTests(unittest.TestCase):
             outputs = []
             for record in (False, True):
                 ground, collision = mock.Mock(return_value=0.0), mock.Mock(return_value=blocked)
-                nav = TerrainNavigator(ground, collision)
+                nav = TerrainNavigator(ground, collision, baked_graph=(
+                    navigation_tests.baked_flat_graph(((0., 0., 0.), (0., 0., 40.)))))
+                # Every fan corridor takes the native ground/collision proof.
+                navigation_tests.review_all_cells(nav.grid)
                 receipt = {} if record else None
                 selected = nav.grid.safe_local_target((0., 0., 0.), (0., 0., 40.),
                     1.0, diagnostic=receipt)
@@ -283,7 +287,7 @@ class FrameOwnedNavigationTests(unittest.TestCase):
     @staticmethod
     def runtime():
         module = _load()
-        runtime = module.BotRuntime(1, control_seconds=module.WORKER_CONTROL_SECONDS)
+        runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), control_seconds=module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
         runtime.adapter = object()
         runtime.navigator = TerrainNavigator(

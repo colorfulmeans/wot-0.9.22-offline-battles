@@ -5,6 +5,7 @@ import unittest
 import test_port_0922_environment_statistics as statistics_fixture
 from test_port_0922_environment_statistics import critical
 from test_port_0922_battle_runtime import BattleRuntime, _runtime
+from runtime_bundle_fixture import with_runtime
 
 
 class EnvironmentCriticalFeedbackTests(unittest.TestCase):
@@ -13,7 +14,7 @@ class EnvironmentCriticalFeedbackTests(unittest.TestCase):
 
     def battle(self):
         runtime = _runtime()
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._avatar.playerVehicleID = 10
         battle._synchronise_player_identity(10)

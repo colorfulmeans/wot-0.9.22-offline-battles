@@ -1,14 +1,10 @@
 # -*- coding: utf-8 -*-
 """Dedented 0.8.2 horizontal world-collision law."""
 
-from gui.mods.offline_lan_0922.collision_flags import VEHICLE_SKIP_FLAGS
-
-from gui.mods.offline_lan_0922.worker_diagnostics import (
-    observed, observed_ray)
+from gui.mods.offline_lan_0922.worker_diagnostics import observed
 
 from gui.mods.offline_lan_0922.destructibles_sensor import (
-	_catalog_soft_static_path, _diagnostic_static_recast_1513,
-	_try_destroy_solid_hit, _vehicle_hull_bbox, _descriptor_value,
+	_catalog_soft_static_path, _try_destroy_solid_hit, _vehicle_hull_bbox, _descriptor_value,
 	ground_collision_filter, horizontal_collision_filter,
 	prepare_horizontal_collision_filter, collide_motion_segment)
 
@@ -326,14 +322,6 @@ def _vehicle_motion_bounds(descriptor):
 	upper = tuple(max(float(chassis_box[1][i]),
 		float(hull_box[1][i]) + float(hull_position[i])) for i in (0, 2))
 	return lower[0], upper[0], -lower[1], upper[1]
-
-
-def _vehicle_motion_extents(descriptor):
-	bounds = _vehicle_motion_bounds(descriptor)
-	if bounds is None:
-		return None
-	left, right, back, front = bounds
-	return max(abs(left), abs(right)), back, front
 
 
 def _vehicle_motion_heights(descriptor):
@@ -742,7 +730,6 @@ def _solid_contact_cleared(spaceID, segment_start, segment_end, vel, td,
 	them later in this tick.  Unknown geometry, a backing wall, an ambiguous OBB
 	or an over-budget chain remains solid.
 	"""
-	import BigWorld
 	recast = _collide_horizontal(
 		spaceID, segment_start, segment_end, collision_filter)
 	if recast is None:
@@ -765,7 +752,6 @@ def _destroy_and_recast(spaceID, segment_start, segment_end, collision,
 			spaceID, segment_start, segment_end, collision, vel, td,
 			[_WORLD_SOFT_RECAST_BUDGET],
 			allow_kinetic_first=allow_kinetic, kinetic_speed=kinetic_speed)
-		_diagnostic_static_recast_1513(cleared)
 		# Another lane may meet a different live house module. Keep that
 		# exact kinetic candidate for the hull/catalog commit seam instead of
 		# turning it into a hard wall after the first lane succeeded. Unknown
@@ -782,21 +768,17 @@ def _destroy_and_recast(spaceID, segment_start, segment_end, collision,
 	if cleared is True:
 		if crush_state is not None:
 			crush_state[0] = True
-		_diagnostic_static_recast_1513(True)
 		return True
 	if cleared in ('deferred', 'pending_hard'):
-		_diagnostic_static_recast_1513(False)
 		return False
 	if cleared == 'kinetic':
 		# This is planning evidence only.  The catalog commit seam still requires
 		# the exact current hull plus this frame's physical travel before it may
 		# use the directional speed cap.
-		_diagnostic_static_recast_1513(False)
 		return 'kinetic'
 	if not commit_enabled:
 		# A visible player may classify its native ray and submit a hull-sweep
 		# proposal, but only the hidden worker may mutate native map state.
-		_diagnostic_static_recast_1513(False)
 		return False
 	if not _try_destroy_solid_hit(
 			spaceID, segment_start, collision[0], collision[1], yaw, vel, td):
@@ -810,14 +792,12 @@ def _destroy_and_recast(spaceID, segment_start, segment_end, collision,
 			[_WORLD_SOFT_RECAST_BUDGET], require_pending_first=True,
 			allow_kinetic_first=allow_kinetic,
 			kinetic_speed=kinetic_speed)
-		_diagnostic_static_recast_1513(cleared)
 		return cleared if cleared == 'kinetic' else cleared is True
 	if crush_state is not None:
 		crush_state[0] = True
 	cleared = _solid_contact_cleared(
 		spaceID, segment_start, segment_end, vel, td,
 		collision_filter)
-	_diagnostic_static_recast_1513(cleared)
 	return cleared is True
 
 
@@ -886,7 +866,7 @@ def _check_horizontal_collision(spaceID, pos, yaw, vel, td=None,
 		return 'hard' if return_status else True
 	if result is not None:
 		return result
-	import math, BigWorld, Math
+	import math, Math
 	try:
 		hw = 1.5
 		hl_front = 3.5
@@ -1133,7 +1113,7 @@ def _check_horizontal_collision(spaceID, pos, yaw, vel, td=None,
 			# An explicit displacement direction is a passive, posed sweep.
 			# Do not bend it down toward future ground: at a ledge that ray
 			# crosses the cliff below the actual body and vetoes departure.
-			
+
 			# Lower solid-geometry witness, 0.6 m above the support plane.
 			start_bot, end_bot = _posed_ray(
 				Math, lane_pos, x1, z1, x2, z2, local_start, local_end,
@@ -1151,7 +1131,7 @@ def _check_horizontal_collision(spaceID, pos, yaw, vel, td=None,
 					profile_sin = (end_bot.x-start_bot.x)/profile_look
 					profile_cos = (end_bot.z-start_bot.z)/profile_look
 				profile_direction = 1.0
-			
+
 			if col_bot is not None:
 				d_bot = (col_bot[0] - start_bot).length
 				if d_bot < target_len:

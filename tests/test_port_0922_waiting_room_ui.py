@@ -972,9 +972,6 @@ class WaitingRoomTests(unittest.TestCase):
                 self.shown = 0
                 self.hidden = 0
 
-            def cursor_is_active(self):
-                return self.active
-
             def show_cursor(self):
                 self.shown += 1
                 self.active = True
@@ -999,37 +996,6 @@ class WaitingRoomTests(unittest.TestCase):
         self.assertEqual(1, surface.hidden)
         self.assertFalse(room._cursor_acquired)
         self.assertFalse(surface.active)
-
-    def test_an_already_active_cursor_is_still_made_visible(self):
-        """The lobby keeps mcursor active but invisible while Scaleform draws
-        the arrow, so an active cursor is not a visible one."""
-        class _ActiveCursorSurface(_Surface):
-            def __init__(self):
-                _Surface.__init__(self)
-                self.shown = 0
-                self.hidden = 0
-
-            def cursor_is_active(self):
-                return True
-
-            def show_cursor(self):
-                self.shown += 1
-                return True
-
-            def hide_cursor(self):
-                self.hidden += 1
-                return True
-
-        surface = _ActiveCursorSurface()
-        room = self.module.WaitingRoomUI(
-            self._request_start, lambda: list(self.pool),
-            status=lambda: self.status, host=lambda: True, surface=surface)
-
-        self.assertTrue(room.open())
-        self.assertEqual(1, surface.shown)
-
-        room.close()
-        self.assertEqual(1, surface.hidden)
 
     def test_cursor_is_skipped_on_a_surface_without_cursor_calls(self):
         self.room.open()

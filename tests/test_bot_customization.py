@@ -7,6 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/res/scripts/clien
 from gui.mods.offline_lan_0922 import bot_tactics as tactics, bot_fittings as fittings, ammo_policy as ammo
 from gui.mods.offline_lan_0922.bot_fitting_data import PLANS
 from test_port_0922_server_team_size import BattleState,_Connection,_hello,_attach_worker
+import bot_tactics_fixture
 
 class CustomizationTests(unittest.TestCase):
     def test_presets_roundtrip_and_independent_inheritance(self):
@@ -47,7 +48,7 @@ class CustomizationTests(unittest.TestCase):
         for raw in ([10,1,0],[-1,1,0],[True,0,0],[1.5,0,0]):
             with self.assertRaises(tactics.TacticsError):tactics.normalize_values(dict(ammo_ratios=raw))
     def test_host_only_and_resize_preserves_manual_choices(self):
-        state=BattleState(team_size=15)
+        state=BattleState(team_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1))
         other,error=state.add_player(_Connection(),('127.0.0.1',1002),_hello(2))
         self.assertFalse(state.set_team_class(other.player_id,1,'random',False))
@@ -59,7 +60,7 @@ class CustomizationTests(unittest.TestCase):
         self.assertEqual(chosen,state.team_classes['1'])
         state.phase='loading';self.assertFalse(state.set_team_class(host.player_id,1,'SPG',True))
     def test_full_human_teams_need_no_automatic_classes(self):
-        state=BattleState(team_size=1);_attach_worker(state)
+        state=BattleState(team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);_attach_worker(state)
         host,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1))
         other,error=state.add_player(_Connection(),('127.0.0.1',1002),_hello(2))
         for team in (1,2):
@@ -67,11 +68,11 @@ class CustomizationTests(unittest.TestCase):
         start,error=state.request_start(host.player_id)
         self.assertIsNone(error);self.assertEqual([],start['bots'])
     def test_profile_preserves_supported_magazines_above_one_hundred(self):
-        state=BattleState(team_size=1)
+        state=BattleState(team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.assertEqual(200,state._sanitize_bot_profile({'clip_size':200})['clip_size'])
 
     def test_empty_manual_selection_returns_to_random_and_training_bots_off_starts(self):
-        state=BattleState(team_size=2);_attach_worker(state)
+        state=BattleState(team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);_attach_worker(state)
         host,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1))
         for team in (1,2):
             state.set_team_class(host.player_id,team,'random',False)

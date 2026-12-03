@@ -2,7 +2,6 @@
 import copy
 import io
 import json
-import math
 import unittest
 import sys
 from contextlib import redirect_stdout

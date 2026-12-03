@@ -4,7 +4,6 @@ from __future__ import print_function
 import copy
 from gui.mods.offline_lan_0922 import native_input_diagnostics as _native_input_diagnostics
 
-from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from gui.mods.offline_lan_0922.worker_diagnostics import (
     observed, count as combat_count)
 
@@ -15,14 +14,6 @@ try:
 except NameError:
     _POSE_KEY_TYPES = (str,)
 _CONTACT_KEYS = _POSE_NAMES + ('position', 'visible', 'direct_visible', 'fresh_visible')
-_RECOVERY = ('drive', 'arrived', 'avoid', 'blocked', 'reverse_turn',
-             'pivot_recovery')
-_TRAFFIC = (None, 'yield', 'head_on', 'head_on_blocked')
-_STATE_NUMBERS = ('recovery_count', 'stuck_time', 'recovery_time',
-    'recovery_side', 'steering_yaw', 'steering_age', 'plan_age', 'clock',
-    'escape_side', 'escape_side_until', 'last_desired_yaw',
-    'heading_progress_yaw', 'best_heading_error', 'traffic_wait_time',
-    'last_step', 'last_clear_yaw')
 
 
 def _key(source):
@@ -111,219 +102,6 @@ def _observation_rows(backend, rows):
     return reference()
 
 
-def _body(raw, half_length=3.5, half_width=1.7):
-    if not isinstance(raw, dict):
-        raw = {'position': raw}
-    position = raw.get('position') or raw.get('pos')
-    if position is None:
-        return None
-    shape = raw.get('shape')
-    return (int(raw.get('id', 0) or 0), tuple(position),
-            tuple(raw.get('velocity', (0.0, 0.0, 0.0))),
-            (int(raw.get('team', 0)), bool(raw.get('alive', True)),
-             float(raw.get('yaw', 0.0) or 0.0),
-             float(shape[1] if shape is not None else
-                   raw.get('half_length', half_length) or half_length),
-             float(shape[0] if shape is not None else
-                   raw.get('half_width', half_width) or half_width),
-             shape is not None, float(shape[2]) if shape is not None else 0.0,
-             float(shape[3]) if shape is not None else 0.0))
-
-
-def _bodies(rows, half_length=3.5, half_width=1.7):
-    result = []
-    for raw in rows or ():
-        body = _body(raw, half_length, half_width)
-        if body is not None:
-            result.append(body)
-    return tuple(result)
-
-
-def _command(row, original=None):
-    result = dict(original or ())
-    result.update(throttle=row[0], turn=row[1], target_yaw=row[2],
-                  recovery_mode=_RECOVERY[row[3]])
-    if row[4]:
-        result['traffic_mode'] = _TRAFFIC[row[4]]
-    if row[5]:
-        result['reverse_blocked_by'] = row[6] if row[6] else True
-    return result
-
-
-def _command_row(command):
-    return (float(command.get('throttle', 0.0)),
-            float(command.get('turn', 0.0)),
-            float(command.get('target_yaw', 0.0)),
-            _RECOVERY.index(command.get('recovery_mode', 'drive')),
-            _TRAFFIC.index(command.get('traffic_mode')),
-            'reverse_blocked_by' in command,
-            int(command.get('reverse_blocked_by', 0)))
-
-
-def _state_row(state):
-    flags = ((state.get('steering_yaw') is not None) |
-        ((state.get('steering_reason', 'route') != 'route') << 1) |
-        ((state.get('last_desired_yaw') is not None) << 2) |
-        ((state.get('heading_progress_yaw') is not None) << 3) |
-        ((state.get('last_clear_yaw') is not None) << 4) |
-        (bool(state.get('traffic_waiting', False)) << 5) |
-        ((state.get('braking_target') is not None) << 6) |
-        ((state.get('best_heading_error') is not None) << 7) |
-        (('traffic_waiting' in state) << 8) |
-        ((state.get('coast_target') is not None) << 9))
-    position = state['last_position']
-    return (int(state['team_slot']), (position[0], 0.0, position[1]),
-            tuple(float(state.get(name, 0.0) or 0.0)
-                  for name in _STATE_NUMBERS), flags,
-            tuple(state.get('failed_yaws', {}).items()),
-            state.get('braking_target') or (0.0, 0.0),
-            state.get('coast_target') or (0.0, 0.0))
-
-
-def _state_dict(row, previous=None):
-    slot, position, values, flags, failed, brake, coast = row
-    result = dict(zip(_STATE_NUMBERS, values))
-    result.update(team_slot=slot, last_position=(position[0], position[2]),
-                  recovery_count=int(values[0]),
-                  recovery_timing_phase=((slot * 7) % 15 + 0.5) / 15.0,
-                  failed_yaws=dict(failed),
-                  steering_reason='obstacle' if flags & 2 else 'route',
-                  braking_target=tuple(brake) if flags & 64 else None,
-                  coast_target=tuple(coast) if flags & 512 else None)
-    if not flags & 1:
-        result['steering_yaw'] = None
-    if not flags & 4:
-        result['last_desired_yaw'] = None
-    if not flags & 8:
-        result['heading_progress_yaw'] = None
-    if not flags & 16:
-        result.pop('last_clear_yaw', None)
-    if flags & 256:
-        result['traffic_waiting'] = bool(flags & 32)
-    # None is used only before the first heading measurement in the old law.
-    if not flags & 128:
-        result['best_heading_error'] = None
-    return result
-
-
-class _NativeDriver(LocalDriver):
-    def __init__(self, owner, original):
-        self.owner = owner
-        self.original = original
-        self.states = copy.deepcopy(original.states)
-        self.stuck_seconds = original.stuck_seconds
-        self.recovery_seconds = original.recovery_seconds
-        self.failure_ttl = original.failure_ttl
-        if (self.stuck_seconds, self.recovery_seconds, self.failure_ttl) != (
-                1.8, 0.85, 2.0):
-            raise ValueError('Native control requires the reviewed driver law')
-        for actor, state in self.states.items():
-            owner._call('sim_control_driver_restore', int(actor),
-                        _state_row(state))
-
-    def _dispatcher(self, direction_clear, pose_clear=None):
-        def dispatch(opcode, yaw, maximum_distance):
-            if opcode:
-                return int(self._pose_fits(pose_clear, yaw))
-            return int(self._clear(direction_clear, yaw,
-                       None if maximum_distance < 0.0 else maximum_distance))
-        return dispatch
-
-    def drive(self, bot_id, team_slot, position, yaw, speed, dt, target,
-              neighbours, direction_clear, velocity=None,
-              half_length=3.5, half_width=1.7, movement_intent=True,
-              stopping_distance=None, stop_at_target=True,
-              decision_horizon=0.0, pose_clear=None, turn_speed_limit=None):
-        values = (int(team_slot), float(yaw), float(speed), float(dt),
-            float(half_length), float(half_width), bool(movement_intent),
-            bool(stop_at_target), stopping_distance is not None,
-            float(stopping_distance or 0.0), float(decision_horizon),
-            round(float(target[0]), 2), round(float(target[2]), 2),
-            float(turn_speed_limit or 0.0))
-        inputs = (int(bot_id), tuple(position), tuple(target), values)
-        bodies = _bodies(neighbours, half_length, half_width)
-        output = self.owner._optional('sim_control_drive', inputs, bodies,
-            self._dispatcher(direction_clear, pose_clear))
-        if output is None:
-            raise RuntimeError(
-                'Native control operation failed: sim_control_drive; '
-                'inputs=%r; neighbours=%d' % (inputs, len(bodies)))
-        result, state = output
-        self.states[bot_id] = _state_dict(state, self.states.get(bot_id))
-        return _command(result)
-
-    def remember_failure(self, bot_id, yaw, ttl=None):
-        state = self.owner._optional('sim_control_driver_event', int(bot_id),
-            0, float(yaw), self.failure_ttl if ttl is None else float(ttl))
-        if state is not None:
-            self.states[bot_id] = _state_dict(state, self.states.get(bot_id))
-
-    def wait_for_traffic(self, bot_id, elapsed=None):
-        state = self.owner._optional('sim_control_driver_event', int(bot_id),
-            1, -1.0 if elapsed is None else float(elapsed), 0.0)
-        if state is None:
-            return False
-        self.states[bot_id] = _state_dict(state, self.states.get(bot_id))
-        return True
-
-    def forget(self, bot_id):
-        self.owner._call('sim_control_driver_event', int(bot_id), 2, 0.0, 0.0)
-        self.states.pop(bot_id, None)
-
-    def detach(self):
-        self.original.states = copy.deepcopy(self.states)
-
-
-class _NativeTraffic(object):
-    def __init__(self, owner, original):
-        self.owner, self.original = owner, original
-        rows = []
-        for pair, lease in original._pairs.items():
-            head_on = lease['mode'] == 'head_on'
-            targets = lease.get('targets', {})
-            rows.append((int(pair[0]), int(pair[1]),
-                (head_on, lease['axis'][0], lease['axis'][1],
-                 targets.get(pair[0], 0.0), targets.get(pair[1], 0.0),
-                 lease.get('winner', 0), lease.get('clear_after', 0.0),
-                 lease.get('until', 0.0), lease.get('blocked_until', 0.0),
-                 lease.get('blocked_until') is not None)))
-        owner._call('sim_control_traffic_state',
-                    (tuple(rows), tuple(original._held.items())))
-
-    def adjust(self, bot_id, body, command, neighbours, now, direction_clear):
-        if (command.get('recovery_mode', 'drive') not in _RECOVERY or
-                command.get('traffic_mode') not in _TRAFFIC):
-            return dict(command)
-        def dispatch(unused_opcode, yaw, unused_distance):
-            try:
-                return int(bool(direction_clear(yaw)))
-            except Exception:
-                return 0
-        result = self.owner._call('sim_control_traffic', _body(body),
-            _command_row(command), _bodies(neighbours), float(now),
-            command.get('combat_mode', 'route') in ('route', 'advance'),
-            dispatch)
-        return _command(result, command)
-
-    def forget(self, bot_id):
-        self.owner._call('sim_control_driver_event', int(bot_id), 3, 0.0, 0.0)
-
-    def detach(self):
-        rows, held = self.owner._call('sim_control_traffic_state', None)
-        pairs = {}
-        for first, second, n in rows:
-            lease = {'mode': 'head_on' if n[0] else 'yield',
-                     'axis': tuple(n[1:3])}
-            if n[0]:
-                lease['targets'] = {first: n[3], second: n[4]}
-                if n[9]:
-                    lease['blocked_until'] = n[8]
-            else:
-                lease.update(winner=int(n[5]), clear_after=n[6], until=n[7])
-            pairs[(first, second)] = lease
-        self.original._pairs = pairs
-        self.original._held = dict(held)
-
 class _NativeRadio(object):
     def __init__(self, owner):
         self.owner = owner
@@ -387,15 +165,8 @@ class NativeControl(object):
         self._visibility_tick = None
         self._scheduling = {}
         self._sight_binding = None
-        self._old_driver = runtime.adapter.driver
-        self._old_traffic = runtime._traffic_coordinator
         self._old_radio = runtime._radio_network
         self.radio = _NativeRadio(self)
-        # Perception is native, while the 0.10.0 driver and traffic coordinator
-        # retain their current rules and state, including bounded escapes,
-        # navigation waits, withdrawal, parking and friendly contact handling.
-        self.driver = self._old_driver
-        self.traffic = self._old_traffic
         checkpoint = getattr(runtime, '_native_control_checkpoint', None)
         if checkpoint is not None and checkpoint[0] == getattr(runtime, 'round_id', None):
             for key, values in checkpoint[1].items():
@@ -431,10 +202,6 @@ class NativeControl(object):
             finally:
                 self._config_projections.clear()
                 self._sight_binding = None
-                if self.runtime.adapter.driver is self.driver:
-                    self.runtime.adapter.driver = self._old_driver
-                if self.runtime._traffic_coordinator is self.traffic:
-                    self.runtime._traffic_coordinator = self._old_traffic
                 if self.runtime._radio_network is self.radio:
                     self.runtime._radio_network = self._old_radio
 
@@ -625,7 +392,7 @@ class NativeControl(object):
             last_effort_duration)
         if _native_input_diagnostics.detailed_enabled():
             _native_input_diagnostics.battle_review_record(
-                runtime, 'worker_spotting_config', key, float(getattr(runtime, '_contact_now', 0.0) or 0.0),
+                runtime, 'worker_spotting_config', key, float(runtime._contact_now or 0.0),
                 lambda: dict(actor=key, designated_active=bool(designated),
                     last_effort_active=bool(last_effort),
                     last_effort_duration=last_effort_duration,

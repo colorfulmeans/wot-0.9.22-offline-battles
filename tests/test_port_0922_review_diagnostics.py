@@ -90,7 +90,7 @@ class ReviewEvidenceTests(unittest.TestCase):
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), namespace)
         observe = namespace['_review_stalled_control']
         owner = types.SimpleNamespace(round_id=7, _server_orders={17:dict(route_id='wall_pass',route_index=3)},
-            _decision_cache={}, navigator=types.SimpleNamespace(searches={}))
+            _decision_cache={}, navigator=types.SimpleNamespace(searches={}, search_times={}))
         state = dict(id=17, x=404., y=0., z=-154.1, yaw=3.14, speed=0.)
         command = dict(combat_mode='route', movement_intent=True, move_position=[408,0,-186])
         original = dict(state)

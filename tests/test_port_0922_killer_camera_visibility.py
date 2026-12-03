@@ -5,6 +5,7 @@ from unittest import mock
 
 from test_port_0922_battle_runtime import (
     BattleRuntime, _runtime, _Vehicle, _Descriptor, _Vector)
+from runtime_bundle_fixture import with_runtime
 
 
 class StockDelayFixture:
@@ -34,7 +35,7 @@ class StockDelayFixture:
 class KillerCameraVisibilityTests(unittest.TestCase):
     def setUp(self):
         runtime = _runtime()
-        self.battle = BattleRuntime(runtime)
+        self.battle = with_runtime(BattleRuntime(), runtime)
         self.battle._avatar = runtime.bigworld.avatar
         self.vehicle = _Vehicle(11, _Descriptor(), _Vector(), (0, 0, 0),
                                 {'health': 500})

@@ -6,8 +6,21 @@ collision or frame-timing acceptance.
 """
 import unittest
 
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import (
+    TerrainNavigator, baked_flat_graph, review_all_cells)
 from test_port_0922_bot_runtime import _flat_open_graph
+
+
+def reviewed_navigator(obstacle, points=((0.0, 0.0, 0.0), (0.0, 0.0, 100.0))):
+    """A flat 4 m graph whose every corridor takes the native ``obstacle``."""
+    nav = TerrainNavigator(lambda *unused: 0.0, obstacle,
+                           baked_graph=baked_flat_graph(points, cell_size=4.0))
+    review_all_cells(nav.grid)
+    return nav
+
+
+def far_wall(start, end, unused_width):
+    return (start[2] - 50.0) * (end[2] - 50.0) <= 0.0
 
 
 class RetryOriginTests(unittest.TestCase):
@@ -15,11 +28,7 @@ class RetryOriginTests(unittest.TestCase):
     def retry_target(request):
         # The distant wall prevents a direct shortcut while allowing the
         # first few A* nodes on either side of the vehicle's current pose.
-        nav = TerrainNavigator(
-            lambda *unused: 0.0,
-            lambda start, end, unused_width:
-                (start[2] - 50.0) * (end[2] - 50.0) <= 0.0,
-            cell_size=4.0)
+        nav = reviewed_navigator(far_wall)
         anchor = (0.0, 0.0, 0.0)
         current = (0.0, 0.0, 20.0)
         goal = (0.0, 0.0, 100.0)
@@ -64,9 +73,7 @@ class RetryOriginTests(unittest.TestCase):
         self.assertEqual(current, target)
 
     def test_pending_private_tree_behind_the_hull_is_not_a_return_order(self):
-        nav = TerrainNavigator(lambda *unused: 0.0,
-            lambda start, end, unused_width:
-                (start[2] - 50.0) * (end[2] - 50.0) <= 0.0, cell_size=4.0)
+        nav = reviewed_navigator(far_wall)
         goal = (0.0, 0.0, 100.0)
         request = ('route_join', 22, 'moving_hull')
         nav.begin_frame(0.0)
@@ -90,7 +97,7 @@ class RetryProgressTests(unittest.TestCase):
             return any(abs(point[axis]) > 6.0
                        for point in (start, end) for axis in (0, 2))
 
-        nav = TerrainNavigator(lambda *unused: 0.0, closed_room, cell_size=4.0)
+        nav = reviewed_navigator(closed_room)
         current = (0.0, 0.0, 0.0)
         goal = (0.0, 0.0, 100.0)
         request = ('route_join', 27, 'closed_room')
@@ -114,7 +121,8 @@ class RetryProgressTests(unittest.TestCase):
         self.assertGreaterEqual(nav.bot_states[27]['macro_progress_replans'], 1)
 
     def test_temporary_history_counts_actual_new_cells_and_allows_retreat(self):
-        nav = TerrainNavigator(lambda *unused: 0.0, cell_size=4.0)
+        nav = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, -8.0), (4.0, 0.0, 100.0)), cell_size=4.0))
         goal = (0.0, 0.0, 100.0)
         state = {'request_key': ('route_join', 27), 'last_target': goal}
         nav._remember_local_fallback(goal, goal, state)
@@ -136,7 +144,8 @@ class RetryProgressTests(unittest.TestCase):
         self.assertFalse(state['temporary_stalled'])
 
     def test_temporary_history_is_bounded_and_retired_by_complete_path(self):
-        nav = TerrainNavigator(lambda *unused: 0.0, cell_size=4.0)
+        nav = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0), (8400.0, 0.0, 0.0)), cell_size=4.0))
         goal = (0.0, 0.0, 10000.0)
         state = {'request_key': ('route_join', 27), 'last_target': goal}
         nav.bot_states[27] = state
@@ -184,7 +193,7 @@ class DeferredCachedPathTests(unittest.TestCase):
                     state.update(path_key=key, index=1, last_target=path[1])
                 old_index, old_target = state['index'], state['last_target']
                 deferred[0] = True
-                nav.grid.invalidate_native_review()
+                nav.grid._native_review_cache.clear()
                 nav.begin_frame(0.0)
                 self.assertEqual(current, nav.next_target(
                     27, current, goal, request, 0.1))
@@ -211,7 +220,7 @@ class PlanningInterfaceTests(unittest.TestCase):
             calls.append((a, b, policy))
             evidence.update(reason='fixture_wall')
             return True
-        nav = TerrainNavigator(lambda *args: 0.0, blocked, cell_size=4.0)
+        nav = reviewed_navigator(blocked)
         start, goal = (0.0, 0.0, 12.0), (0.0, 0.0, 80.0)
         nav.begin_frame(0.0)
         key, unused = nav._path(('join', 22, 'proof'), start, goal, 0.0, None)
@@ -226,20 +235,19 @@ class PlanningInterfaceTests(unittest.TestCase):
         self.assertEqual('fixture_wall', receipt['reason'])
         self.assertTrue(calls)
         self.assertTrue(all(call[2] is STATIC_PLANNING_POLICY for call in calls))
-        nav.invalidate_native_planning()
-        self.assertFalse(nav.path_native_refusals)
 
     def test_body_type_error_does_not_retry_native_callback(self):
         calls = []
         def broken(a, b, width, policy, evidence):
             calls.append(a)
             raise TypeError('callback body failed')
-        nav = TerrainNavigator(lambda *args: 0.0, broken, cell_size=4.0)
+        nav = reviewed_navigator(broken)
         self.assertFalse(nav.grid.segment_clear((0, 0, 0), (0, 0, 4)))
         self.assertEqual(1, len(calls))
 
     def test_unsupported_kinetic_policy_is_explicitly_rejected(self):
-        nav = TerrainNavigator(lambda *args: 0.0)
+        nav = TerrainNavigator(lambda *args: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0), (0.0, 0.0, 4.0)), cell_size=4.0))
         kinetic = (('stock1513', 10000, 20), 10000, 20)
         for operation in (
                 lambda: nav.grid.begin_plan((0, 0, 0), (0, 0, 4), native_capability=kinetic),

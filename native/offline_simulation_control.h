@@ -123,68 +123,6 @@ public:
   const std::vector<Slot> &slots() const { return slots_; }
   void restore(const std::vector<Slot> &);
 };
-struct DriverBody {
-  std::int64_t id = 0;
-  int team = 0;
-  bool alive = true;
-  Point position = {}, velocity = {};
-  double yaw = 0., half_length = 3.5, half_width = 1.7;
-  bool has_shape = false;
-  double lower_y = 0., upper_y = 0.;
-};
-enum class RecoveryMode {
-  Drive,
-  Arrived,
-  Avoid,
-  Blocked,
-  ReverseTurn,
-  PivotRecovery
-};
-enum class TrafficMode { None, Yield, HeadOn, HeadOnBlocked };
-struct DriveCommand {
-  double throttle = 0., turn = 0., target_yaw = 0.;
-  RecoveryMode recovery = RecoveryMode::Drive;
-  TrafficMode traffic = TrafficMode::None;
-  bool has_reverse_blocker = false;
-  std::int64_t reverse_blocker = 0;
-};
-struct DriverInput {
-  std::int64_t id = 0;
-  int slot = 0;
-  Point position = {}, target = {};
-  double yaw = 0., speed = 0., dt = 0., half_length = 3.5, half_width = 1.7;
-  bool movement_intent = true, stop_at_target = true,
-       has_stopping_distance = false;
-  double stopping_distance = 0., decision_horizon = 0., turn_speed_limit = 0.;
-  std::array<double, 2> braking_key = {};
-};
-struct DriverState {
-  int slot = 0, recovery_count = 0;
-  Point last_position = {};
-  double stuck_time = 0., recovery_time = 0., recovery_side = 0.;
-  double steering_yaw = 0., steering_age = 999., plan_age = 999., clock = 0.;
-  bool has_steering = false, avoiding = false;
-  double escape_side = 0., escape_until = 0., desired_yaw = 0.,
-         progress_yaw = 0.;
-  double best_heading_error = 0., traffic_wait_time = 0., last_step = 0.,
-         last_clear_yaw = 0.;
-  bool has_desired = false, has_progress = false, has_last_clear = false,
-       traffic_waiting = false;
-  bool has_heading_error = false, has_traffic_wait = true;
-  bool braking = false, coasting = false;
-  std::array<double, 2> braking_target = {}, coast_target = {};
-  std::map<int, double> failed_yaws;
-};
-using DirectionProbe =
-    std::function<bool(double, double)>; // negative distance = unbounded
-using PoseProbe = std::function<bool(double)>;
-struct TrafficLease {
-  bool head_on = false;
-  std::array<double, 2> axis = {}, targets = {};
-  std::int64_t winner = 0;
-  double clear_after = 0., until = 0., blocked_until = 0.;
-  bool has_blocked_until = false;
-};
 struct RadioActor {
   ActorKey key;
   int team = 0;
@@ -220,9 +158,6 @@ class Store {
   bool asynchronous_ = false, frame_open_ = false;
   TickToken token_;
   std::vector<Observation> events_;
-  std::map<std::int64_t, DriverState> drivers_;
-  std::map<std::pair<std::int64_t, std::int64_t>, TrafficLease> traffic_;
-  std::map<std::int64_t, double> held_;
   void configure_radio();
   void backfill();
   void completed(const PairKey &);
@@ -259,31 +194,6 @@ public:
   std::vector<TeamContact> team_contacts() const;
   void finish();
   void forget(const ActorKey &);
-  void forget_driver(std::int64_t);
-  void forget_traffic(std::int64_t);
-  const std::map<std::pair<std::int64_t, std::int64_t>, TrafficLease> &
-  traffic() const {
-    return traffic_;
-  }
-  const std::map<std::int64_t, double> &held() const { return held_; }
-  void restore_traffic(const std::map<std::pair<std::int64_t, std::int64_t>,
-                                      TrafficLease> &pairs,
-                       const std::map<std::int64_t, double> &held) {
-    traffic_ = pairs;
-    held_ = held;
-  }
-  DriverState &driver(std::int64_t, int, const Point &);
-  const std::map<std::int64_t, DriverState> &drivers() const {
-    return drivers_;
-  }
-  void remember_failure(std::int64_t, double, double = 2.);
-  bool wait_for_traffic(std::int64_t, double);
-  DriveCommand drive(const DriverInput &, const std::vector<DriverBody> &,
-                     const DirectionProbe &, const PoseProbe &);
-  DriveCommand adjust_traffic(std::int64_t, const DriverBody &,
-                              const DriveCommand &,
-                              const std::vector<DriverBody> &, double, bool,
-                              const DirectionProbe &);
 };
 } // namespace control
 } // namespace offline_simulation

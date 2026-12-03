@@ -89,14 +89,12 @@ $ForbiddenEntries = @(
     Get-ChildItem -LiteralPath $AppRoot -Recurse -Force |
         Where-Object {
             $RelativePath = $_.FullName.Substring($AppRoot.Length)
-            $PathSegments = $RelativePath -split '[\\/]'
-            ($PathSegments -contains "0.8.2") -or
-                (($RelativePath -replace
-                    '[^A-Za-z0-9]', '').ToLowerInvariant()).Contains(
-                        "mapstudio")
+            (($RelativePath -replace
+                '[^A-Za-z0-9]', '').ToLowerInvariant()).Contains(
+                    "mapstudio")
         })
 if ($ForbiddenEntries.Count -ne 0) {
-    throw "0.8.2 and Map Studio must remain outside the launcher distribution"
+    throw "Map Studio must remain outside the launcher distribution"
 }
 
 Copy-Item -Force `

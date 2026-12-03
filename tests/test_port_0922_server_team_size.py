@@ -22,6 +22,7 @@ from lan_battle_server import (  # noqa: E402
     SIMULATION_WORKER_CAPABILITY,
 )
 from effective_params_fixture import effective_params
+import bot_tactics_fixture
 
 
 class _Connection(object):
@@ -45,8 +46,10 @@ def _hello(index, team=None):
         'name': 'Player-%d' % index,
         'vehicle': 'ussr:R11_MS-1',
         'max_health': 90,
+        'account_key': 'player-%d' % index,
         'vehicle_compact_descr': 'dGVzdA==',
         'effective_params': effective_params(),
+        'marks_on_gun': 0,
     }
     if team is not None:
         result['requested_team'] = team
@@ -77,7 +80,7 @@ def _attach_worker(state):
 
 class ServerTeamSizeTests(unittest.TestCase):
     def test_training_starts_a_room_without_matchmaking_or_forced_bots(self):
-        state = BattleState(team_size=15)
+        state = BattleState(team_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(_Connection(), ('127.0.0.1', 1001), _hello(1))
         self.assertIsNone(error)
@@ -86,11 +89,9 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual('training', start['battle_mode'])
         self.assertEqual([], start['bots'])
         self.assertEqual('loading', state.phase)
-        state.phase = 'battle'
-        self.assertEqual('training', state.current_battle_message()['battle_mode'])
 
     def test_training_can_fill_bots_and_regular_next_round_restores_rewards_mode(self):
-        state = BattleState(team_size=2)
+        state = BattleState(team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(_Connection(), ('127.0.0.1', 1001), _hello(1))
         start, error = state.request_start(player.player_id, battle_mode='training', training_bots=True)
@@ -104,7 +105,7 @@ class ServerTeamSizeTests(unittest.TestCase):
 
     def test_profile_bot_exclusions_survive_every_battle_start_delivery(self):
         excluded = ['ussr:R11_MS-1', 'germany:G12_Ltraktor']
-        state = BattleState(team_size=2, bot_excluded_vehicles=excluded)
+        state = BattleState(team_size=2, bot_excluded_vehicles=excluded, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH)
         worker = _attach_worker(state)
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1))
@@ -120,18 +121,15 @@ class ServerTeamSizeTests(unittest.TestCase):
         for offer in (visible_offer, worker_offer):
             self.assertEqual(sorted(excluded),
                              offer.call_args.args[0]['bot_excluded_vehicles'])
-        state.phase = 'battle'
-        self.assertEqual(sorted(excluded),
-                         state.current_battle_message()['bot_excluded_vehicles'])
         state._reset_round()
         self.assertEqual(sorted(excluded), state.bot_excluded_vehicles)
 
     def test_profile_bot_exclusions_accept_only_vehicle_names(self):
         for value in ('ussr:R11_MS-1', [True], ['R11_MS-1'], ['ussr:bad/name']):
             with self.assertRaises(ValueError):
-                BattleState(bot_excluded_vehicles=value)
+                BattleState(bot_excluded_vehicles=value, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH)
         self.assertEqual(['ussr:R11_MS-1'], BattleState(
-            bot_excluded_vehicles=['ussr:R11_MS-1', 'ussr:R11_MS-1']
+            bot_excluded_vehicles=['ussr:R11_MS-1', 'ussr:R11_MS-1'], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH
         ).bot_excluded_vehicles)
 
     def test_0922_bot_callsigns_use_period_appropriate_chinese_names(self):
@@ -141,7 +139,7 @@ class ServerTeamSizeTests(unittest.TestCase):
                             for name in BOT_CALLSIGNS_0922))
         self.assertTrue(all(len(name) <= 32 for name in BOT_CALLSIGNS_0922))
 
-        state = BattleState(team_size=15)
+        state = BattleState(team_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         roster = state._new_bot_roster()
 
@@ -157,7 +155,7 @@ class ServerTeamSizeTests(unittest.TestCase):
 
     def test_host_can_select_a_bot_tier_preset(self):
         self.assertIn('set_bot_tier_mode', MODERN_VISIBLE_MESSAGE_TYPES)
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1000), _hello(1))
         self.assertIsNone(error)
@@ -169,7 +167,7 @@ class ServerTeamSizeTests(unittest.TestCase):
             'minus1_plus1', state.lobby_message()['bot_tier_mode'])
 
     def test_guest_cannot_select_a_bot_tier_preset(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         unused_host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1000), _hello(1))
         self.assertIsNone(error)
@@ -183,7 +181,7 @@ class ServerTeamSizeTests(unittest.TestCase):
 
     def test_two_tier_offset_presets_survive_lobby_and_battle_delivery(self):
         for mode in ('0_plus2', 'minus2_0'):
-            state = BattleState(team_size=2, bot_tier_mode=mode)
+            state = BattleState(team_size=2, bot_tier_mode=mode, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             worker = _attach_worker(state)
             host, error = state.add_player(
                 _Connection(), ('10.0.0.1', 1000), _hello(1))
@@ -200,12 +198,10 @@ class ServerTeamSizeTests(unittest.TestCase):
                 self.assertTrue(state.broadcast_loading_transition(start))
             for offer in (visible_offer, worker_offer):
                 self.assertEqual(mode, offer.call_args.args[0]['bot_tier_mode'])
-            state.phase = 'battle'
-            self.assertEqual(mode, state.current_battle_message()['bot_tier_mode'])
 
     def test_host_can_select_a_bot_skill_preset(self):
         self.assertIn('set_bot_skill_mode', MODERN_VISIBLE_MESSAGE_TYPES)
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1000), _hello(1))
         self.assertIsNone(error)
@@ -218,7 +214,7 @@ class ServerTeamSizeTests(unittest.TestCase):
             'brutal', state.lobby_message()['bot_skill_mode'])
 
     def test_guest_cannot_select_a_bot_skill_preset(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         unused_host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1000), _hello(1))
         self.assertIsNone(error)
@@ -231,7 +227,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual('mixed', state.bot_skill_mode)
 
     def test_an_unsupported_bot_skill_preset_is_refused(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1000), _hello(1))
         self.assertIsNone(error)
@@ -246,7 +242,7 @@ class ServerTeamSizeTests(unittest.TestCase):
             {'team': 2, 'slot': 3, 'vehicle': 'germany:G12_Ltraktor',
              'skill': 'rookie'},
             {'team': 2, 'slot': 4, 'vehicle': 'germany:G12_Ltraktor'},
-        ])
+        ], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         self.assertEqual([
             {'team': 1, 'slot': 0, 'skill': 'elite'},
@@ -260,17 +256,17 @@ class ServerTeamSizeTests(unittest.TestCase):
             BattleState(bot_lineup=[{
                 'team': 2, 'slot': 3,
                 'vehicle': 'germany:G12_Ltraktor', 'skill': 'perfect',
-            }])
+            }], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
     def test_exact_lineup_rejects_a_slot_that_pins_nothing(self):
         with self.assertRaises(ValueError):
-            BattleState(bot_lineup=[{'team': 2, 'slot': 3}])
+            BattleState(bot_lineup=[{'team': 2, 'slot': 3}], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
     def test_exact_lineup_requires_unique_fully_qualified_slots(self):
         state = BattleState(bot_lineup=[{
             'team': 2, 'slot': 3,
             'vehicle': 'germany:G12_Ltraktor',
-        }])
+        }], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.assertEqual([{
             'team': 2, 'slot': 3,
             'vehicle': 'germany:G12_Ltraktor',
@@ -279,23 +275,23 @@ class ServerTeamSizeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'lineup vehicle'):
             BattleState(bot_lineup=[{
                 'team': 2, 'slot': 3, 'vehicle': 'G12_Ltraktor',
-            }])
+            }], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             BattleState(bot_lineup=[
                 {'team': 2, 'slot': 3,
                  'vehicle': 'germany:G12_Ltraktor'},
                 {'team': 2, 'slot': 3,
                  'vehicle': 'ussr:R11_MS-1'},
-            ])
+            ], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
     def test_default_roster_still_has_fifteen_tanks_per_team(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
-        self.assertEqual(15, state.team_size)
+        self.assertEqual({1: 15, 2: 15}, state.team_sizes)
         self.assertEqual(30, len(state.bot_roster))
 
     def test_configured_roster_uses_only_the_selected_team_slots(self):
-        state = BattleState(team_size=4)
+        state = BattleState(team_size=4, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         self.assertEqual(8, len(state.bot_roster))
         self.assertEqual(
@@ -303,7 +299,7 @@ class ServerTeamSizeTests(unittest.TestCase):
             {(bot['team'], bot['slot']) for bot in state.bot_roster})
 
     def test_humans_occupy_selected_slots_in_both_rounds(self):
-        state = BattleState(team_size=4)
+        state = BattleState(team_size=4, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         players = []
         for index in range(3):
@@ -316,7 +312,8 @@ class ServerTeamSizeTests(unittest.TestCase):
         start, error = state.request_start(players[0].player_id)
 
         self.assertIsNone(error)
-        self.assertEqual(4, start['team_size'])
+        self.assertEqual({'1': 4, '2': 4}, start['team_sizes'])
+        self.assertNotIn('team_size', start)
         occupied = {(player.team, player.slot) for player in players}
         self.assertFalse(occupied & {
             (bot['team'], bot['slot']) for bot in state.bot_roster})
@@ -327,7 +324,8 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertTrue(all(
             player.team == 0 and player.slot == -1 for player in players))
         self.assertEqual(8, len(state.bot_roster))
-        self.assertEqual(4, state.lobby_message()['team_size'])
+        self.assertEqual({'1': 4, '2': 4}, state.lobby_message()['team_sizes'])
+        self.assertNotIn('team_size', state.lobby_message())
 
         start, error = state.request_start(players[0].player_id)
 
@@ -338,7 +336,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(8 - len(players), len(bot_state_rows.bots(start)))
 
     def test_worker_drowning_proposal_is_committed_without_descriptors(self):
-        state = BattleState(team_size=1)
+        state = BattleState(team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1))
@@ -364,7 +362,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(0, player.health)
 
     def test_humans_cannot_expand_a_selected_four_tank_team(self):
-        state = BattleState(team_size=4)
+        state = BattleState(team_size=4, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         for index in range(8):
             player, error = state.add_player(
                 _Connection(), ('10.0.0.%d' % (index + 1), 1000 + index),
@@ -379,10 +377,9 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual('team_full', error)
 
     def test_asymmetric_capacities_build_the_exact_two_rosters(self):
-        state = BattleState(team1_size=2, team2_size=5)
+        state = BattleState(team1_size=2, team2_size=5, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         self.assertEqual({1: 2, 2: 5}, state.team_sizes)
-        self.assertEqual(5, state.team_size)
         self.assertEqual(
             {(1, 0), (1, 1)} |
             {(2, slot) for slot in range(5)},
@@ -391,7 +388,7 @@ class ServerTeamSizeTests(unittest.TestCase):
             {'1': 2, '2': 5}, state.lobby_message()['team_sizes'])
 
     def test_explicit_team_is_authoritative_and_reports_team_full(self):
-        state = BattleState(team1_size=1, team2_size=3)
+        state = BattleState(team1_size=1, team2_size=3, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         first, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
@@ -408,7 +405,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(2, other.team)
 
     def test_waiting_player_can_switch_only_when_target_has_capacity(self):
-        state = BattleState(team1_size=2, team2_size=1)
+        state = BattleState(team1_size=2, team2_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         one, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
@@ -427,7 +424,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(0, one.slot)
 
     def test_random_team_is_not_assigned_until_battle_start(self):
-        state = BattleState(team1_size=2, team2_size=2)
+        state = BattleState(team1_size=2, team2_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
 
         with mock.patch(
@@ -455,7 +452,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         choose.assert_called_once_with([1, 2])
 
     def test_waiting_player_can_restore_automatic_team_selection(self):
-        state = BattleState(team1_size=3, team2_size=3)
+        state = BattleState(team1_size=3, team2_size=3, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
@@ -492,7 +489,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         choose.assert_called_once_with([1, 2])
 
     def test_team_sizes_cannot_leave_random_players_without_slots(self):
-        state = BattleState(team1_size=2, team2_size=2)
+        state = BattleState(team1_size=2, team2_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1))
         self.assertIsNone(error)
@@ -513,7 +510,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual({1: 1, 2: 2}, state.team_sizes)
 
     def test_random_player_is_assigned_again_for_the_next_round(self):
-        state = BattleState(team1_size=2, team2_size=2)
+        state = BattleState(team1_size=2, team2_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
@@ -554,7 +551,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(1, len(bot_slots))
 
     def test_host_can_resize_each_waiting_team_without_restarting(self):
-        state = BattleState(team1_size=3, team2_size=4)
+        state = BattleState(team1_size=3, team2_size=4, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
@@ -568,7 +565,6 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertTrue(accepted)
         self.assertIsNone(error)
         self.assertEqual({1: 2, 2: 5}, state.team_sizes)
-        self.assertEqual(5, state.team_size)
         self.assertEqual(
             {'1': 2, '2': 5}, state.lobby_message()['team_sizes'])
         start, error = state.request_start(host.player_id)
@@ -577,7 +573,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(7 - 1, len(bot_state_rows.bots(start)))
 
     def test_non_host_cannot_resize_a_team(self):
-        state = BattleState(team_size=3)
+        state = BattleState(team_size=3, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
@@ -592,7 +588,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual({1: 3, 2: 3}, state.team_sizes)
 
     def test_team_cannot_shrink_below_its_connected_player_count(self):
-        state = BattleState(team_size=4)
+        state = BattleState(team_size=4, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
@@ -607,7 +603,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(4, state.team_sizes[1])
 
     def test_team_resize_rejects_non_integer_wire_values(self):
-        state = BattleState(team_size=2)
+        state = BattleState(team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
@@ -625,11 +621,11 @@ class ServerTeamSizeTests(unittest.TestCase):
     def test_invalid_team_sizes_are_rejected(self):
         for value in (0, 16, 'invalid', 1.5, True):
             with self.assertRaises((TypeError, ValueError), msg=value):
-                BattleState(team_size=value)
+                BattleState(team_size=value, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
     def test_random_start_chooses_from_the_active_client_map_pool(self):
         state = BattleState(
-            map_name='01_karelia', team_size=1)
+            map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
@@ -647,7 +643,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         choose.assert_any_call(tuple(state._active_map_pool()))
 
     def test_one_start_request_owns_the_round_length(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
@@ -664,7 +660,7 @@ class ServerTeamSizeTests(unittest.TestCase):
         self.assertEqual(1200000, timing['duration_ms'])
 
     def test_a_start_without_a_round_length_keeps_the_default_round(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
@@ -678,7 +674,7 @@ class ServerTeamSizeTests(unittest.TestCase):
                          state.battle_duration_seconds)
 
     def test_an_out_of_range_round_length_is_denied_before_the_round(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1, 1))
@@ -695,7 +691,7 @@ class ServerTeamSizeTests(unittest.TestCase):
 
     def test_unknown_start_map_remains_fail_closed(self):
         state = BattleState(
-            map_name='01_karelia', team_size=1)
+            map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         _attach_worker(state)
         player, error = state.add_player(
             _Connection(), ('10.0.0.1', 1001), _hello(1))

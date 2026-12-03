@@ -10,7 +10,6 @@ import json
 import math
 from pathlib import Path
 import sys
-import types
 import unittest
 from unittest import mock
 
@@ -20,6 +19,8 @@ from gui.mods.offline_lan_0922 import spg_positions as positions
 from server_bot_ai import BotPlanner
 from test_port_0922_server_bot_ai import _bot, _route, _state, _contact
 import test_port_0922_bot_runtime as harness
+import bot_descriptor_resolvers
+import bot_tactics_fixture
 
 
 def _graph(name='08_ruinberg'):
@@ -237,7 +238,7 @@ class InitialPositionIntegrationTests(unittest.TestCase):
             row=graph['spawn_formations'][str(team)][slot]
             return tuple(row[:3]),row[3]
         runtime=self.module.BotRuntime(
-            1,descriptor_resolver=harness._class_descriptor,
+            1,**bot_descriptor_resolvers.resolvers(harness._class_descriptor),
             ground_probe=lambda *args:0.,physics_ground_probe=lambda *args:0.,
             direction_probe=lambda *args:{'clear':True,'slope':0.},baked_graph=graph,spawn_resolver=spawn)
         return runtime
@@ -359,35 +360,29 @@ class InitialPositionIntegrationTests(unittest.TestCase):
         order={'combat_mode':'base_defense','move_position':(0.,0.,0.)}
         self.assertEqual(order,runtime._artillery_position_order(state,order,{},1.))
 
-    def test_worker_manifest_contains_plan_and_restore_does_not_reroll(self):
+    def test_worker_manifest_contains_plan(self):
         runtime=self._runtime()
         message={'round_id':7,'map':'08_ruinberg','battle_mode':'regular','bot_authority_id':1,
-                 'bots':[{'id':11,'team':1,'slot':0,'vehicle':'test:SPG','name':'SPG',
+                 'bots':[{'id':11,'team':1,'slot':0,'vehicle':bot_descriptor_resolvers.CLASS_VEHICLES['SPG'],'name':'SPG',
                           'profile':{'class_tag':'SPG','dominant_role':'artillery','speed':12.,'desired_range':650.,'fire_range':1250.,'shells':[]}}]}
         with contextlib.redirect_stdout(io.StringIO()):out=runtime.battle_start(message)[0]
         self.assertIn('spg_initial',out['bots'][0])
         plan=out['bots'][0]['spg_initial']
         self.assertEqual(plan,runtime.states[11]['_spg_initial'])
-        snapshot=copy.deepcopy(runtime.states[11])
-        message['bot_manifest']=json.loads(json.dumps(out['bots']))
-        with mock.patch.object(self.module.spg_positions,'assign_initial_positions',side_effect=AssertionError('do not reroll')):
-            runtime._prepare_initial_spg_positions(message,True)
-        self.assertEqual('restored',runtime.states[11]['_spg_initial_status'])
         self.assertEqual(plan,runtime._manifest_entry(runtime.states[11])['spg_initial'])
-        self.assertEqual([snapshot[k] for k in ('x','y','z','yaw')],[runtime.states[11][k] for k in ('x','y','z','yaw')])
 
     def test_real_server_admits_plan_into_canonical_manifest(self):
-        from lan_battle_server import BattleState
+        from lan_battle_server import BattleState, SIMULATION_WORKER_AUTHORITY_ID
         runtime=self._runtime()
         message={'round_id':1,'map':'08_ruinberg','bot_authority_id':1,'bots':[
-            {'id':11,'team':1,'slot':0,'vehicle':'test:SPG','name':'SPG',
+            {'id':11,'team':1,'slot':0,'vehicle':bot_descriptor_resolvers.CLASS_VEHICLES['SPG'],'name':'SPG',
              'profile':{'class_tag':'SPG','dominant_role':'artillery','speed':12.,'desired_range':650.,'fire_range':1250.,'shells':[]}}]}
         with contextlib.redirect_stdout(io.StringIO()):out=runtime.battle_start(message)[0]
-        server=BattleState(map_name='08_ruinberg')
-        server.phase='battle';server.bot_authority_id=1
+        server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster=[{'id':11,'team':1,'slot':0,'name':'SPG'}]
         out['round_id']=server.round_id
-        self.assertTrue(server.update_bot_manifest(1,out))
+        self.assertTrue(server.update_bot_manifest(SIMULATION_WORKER_AUTHORITY_ID,out))
         self.assertEqual(out['bots'][0]['spg_initial'],server.bot_manifest[0]['spg_initial'])
         order=server.bot_planner.build_orders(server.bot_manifest,list(server.bot_states.values()),[],1.)['orders'][0]
         self.assertEqual(out['bots'][0]['spg_initial']['point'],order['move_position'])
@@ -399,9 +394,11 @@ class InitialPositionIntegrationTests(unittest.TestCase):
         keys=[]
         def next_target(bot_id,position,goal,path_key,*args,**kwargs):
             keys.append(path_key);return goal
-        runtime.navigator=types.SimpleNamespace(
-            grid=types.SimpleNamespace(cell_size=4.,dry_segment_clear=lambda *args:False),
+        class Grid(harness._StaticGridLifecycle):
+            dry_segment_clear=staticmethod(lambda *args:False)
+        runtime.navigator=harness._NavigatorStandIn(grid=Grid(),
             next_target=next_target,target_is_terminal=lambda actor:True)
+        runtime.adapter=harness._installed_adapter(runtime)
         origin=tuple(state[k] for k in ('x','y','z'))
         goal=tuple(plan['point'][k] for k in ('x','y','z'))
         for target in (2,3,None):
@@ -414,8 +411,9 @@ class InitialPositionIntegrationTests(unittest.TestCase):
         runtime=self._runtime();plan,bot,state=self._fixture_bot(0.)
         state.update(z=plan['point']['z']-14.,_spg_initial=plan,profile={'class_tag':'SPG'})
         runtime.states={11:state}
-        runtime.navigator=types.SimpleNamespace(
-            grid=types.SimpleNamespace(cell_size=4.,dry_segment_clear=lambda *args:True),
+        class Grid(harness._StaticGridLifecycle):
+            dry_segment_clear=staticmethod(lambda *args:True)
+        runtime.navigator=harness._NavigatorStandIn(grid=Grid(),
             observe_direct_target=lambda bot_id,position,goal,*args:goal,
             target_is_terminal=lambda actor:True)
         runtime.adapter=self.module.BotAdapter('08_ruinberg',1,navigation_target=runtime._navigation_target)
@@ -431,40 +429,40 @@ class InitialPositionIntegrationTests(unittest.TestCase):
         self.assertTrue(projected['navigation_stop_at_target'])
 
     def test_malformed_optional_plan_is_contained_by_real_server(self):
-        from lan_battle_server import BattleState
+        from lan_battle_server import BattleState, SIMULATION_WORKER_AUTHORITY_ID
         runtime=self._runtime()
         message={'round_id':1,'map':'08_ruinberg','bot_authority_id':1,'bots':[
-            {'id':11,'team':1,'slot':0,'vehicle':'test:SPG','name':'SPG',
+            {'id':11,'team':1,'slot':0,'vehicle':bot_descriptor_resolvers.CLASS_VEHICLES['SPG'],'name':'SPG',
              'profile':{'class_tag':'SPG','dominant_role':'artillery','speed':12.,'desired_range':650.,'fire_range':1250.,'shells':[]}}]}
         with contextlib.redirect_stdout(io.StringIO()):out=runtime.battle_start(message)[0]
         for change in ('wrong_cell','wrong_side'):
             outgoing=copy.deepcopy(out)
-            server=BattleState(map_name='08_ruinberg')
-            server.phase='battle';server.bot_authority_id=1
+            server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID
             server.bot_roster=[{'id':11,'team':1,'slot':0,'name':'SPG'}]
             outgoing['round_id']=server.round_id
             if change=='wrong_cell':outgoing['bots'][0]['spg_initial']['point']['x']=999.
             else:outgoing['bots'][0]['spg_initial']['side']='south'
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertTrue(server.update_bot_manifest(1,outgoing))
+                self.assertTrue(server.update_bot_manifest(SIMULATION_WORKER_AUTHORITY_ID,outgoing))
             self.assertNotIn('spg_initial',server.bot_manifest[0])
             self.assertEqual(1,len(server.bot_states))
 
     def test_training_server_keeps_the_standard_spg_plan(self):
-        from lan_battle_server import BattleState
+        from lan_battle_server import BattleState, SIMULATION_WORKER_AUTHORITY_ID
         runtime=self._runtime()
         runtime._ensure_native_simulation=mock.Mock()
         message={'round_id':1,'map':'08_ruinberg','bot_authority_id':1,'battle_mode':'training','bots':[
-            {'id':11,'team':1,'slot':0,'vehicle':'test:SPG','name':'SPG',
+            {'id':11,'team':1,'slot':0,'vehicle':bot_descriptor_resolvers.CLASS_VEHICLES['SPG'],'name':'SPG',
              'profile':{'class_tag':'SPG','dominant_role':'artillery','speed':12.,'desired_range':650.,'fire_range':1250.,'shells':[]}}]}
         with contextlib.redirect_stdout(io.StringIO()):out=runtime.battle_start(message)[0]
         self.assertIn('spg_initial',out['bots'][0])
-        server=BattleState(map_name='08_ruinberg')
-        server.phase='battle';server.bot_authority_id=1;server.battle_mode='training'
+        server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID;server.battle_mode='training'
         server.bot_roster=[{'id':11,'team':1,'slot':0,'name':'SPG'}]
         out['round_id']=server.round_id
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertTrue(server.update_bot_manifest(1,out))
+            self.assertTrue(server.update_bot_manifest(SIMULATION_WORKER_AUTHORITY_ID,out))
         self.assertEqual(out['bots'][0]['spg_initial'],server.bot_manifest[0]['spg_initial'])
 
     def test_actual_driver_still_approaches_at_fourteen_metres_without_global_changes(self):

@@ -30,7 +30,6 @@ if __package__ in (None, ""):
     import gold_shop
     import save_ledger
     import save_services, reserves_ui
-    import save_personal_missions
     import personal_missions_ui
     import customizations_ui
     import crew_ui
@@ -44,7 +43,7 @@ else:
     from . import (
         activity_text, bot_lineup_profiles, bot_lineup_ui, bot_tactics_store, core, error_reports, gold_shop,
         i18n, save_ledger, save_slots, vehicle_editor_ui, vehicle_overlays,
-        save_personal_missions, personal_missions_ui, replay_launch)
+        personal_missions_ui, replay_launch)
 
 
 # The account balances a save carries, in the order the panel shows them.
@@ -514,10 +513,6 @@ _CHINESE = {
     "Permanently delete ALL project-owned saves, profiles, routes, lineups, settings, history, caches, replays, logs and reports. Remove old migration data, reinstall the files supplied by this launcher and rebuild defaults. Shared offline data affects other launcher packages too. Manually copied files, downloaded packages, stock game resources and other mods are kept. The launcher closes on success; reopen it to use fresh defaults.": "永久删除本项目管理的全部存档、方案、路线、阵容、设置、历史、缓存、录像、日志和错误报告，包括旧数据迁移残留；随后重新安装此启动器携带的模组并重建默认数据。共享离线数据的其他启动器也会受到影响。手动复制出去的文件、下载的安装包、原版游戏资源和其他模组保留。成功后启动器关闭，请重新打开使用初始设置。确定继续？",
     "Factory reset completed. Reopen the launcher to use fresh defaults.": "恢复出厂完成。请重新打开启动器，使用初始设置。",
     "Close the game, worker and LAN room before maintenance.": "维护前请先关闭游戏、后台 worker 和局域网房间。",
-    "Repair startup (keep saved data)": "修复启动问题（保留存档和方案）",
-    "Normal client stuck loading? Clean preferences...":
-        "备份并重置正式客户端设置…",
-    "Reset all offline data...": "重置离线存档与设置…",
     "Create error report...": "一键汇报错误…",
     "Collect full-memory crash dumps (very large files)":
         "疑难闪退：收集完整内存（文件很大）",
@@ -548,16 +543,6 @@ _CHINESE = {
     "Delete vehicle profile?": "删除车辆属性方案？",
     "Delete profile '%s' and all of its saved vehicle edits?":
         "删除方案“%s”及其中保存的全部车辆修改？",
-    "Reset all offline data?": "重置离线存档与设置？",
-    "Clean normal client preferences?": "备份并重置正式客户端设置？",
-    "This moves the normal World of Tanks preferences.xml aside as a backup. "
-    "Graphics, window, and input settings will reset the next time the normal "
-    "client starts. Offline saved data is not changed. Continue?":
-        "这会把正式客户端的 preferences.xml 移到备份文件。下次启动正式客户端时，画面、窗口和按键设置会恢复默认；离线 Mod 存档不会改变。是否继续？",
-    "This deletes this mod's saved address, account settings, garage fittings, "
-    "post-battle results, configuration, and isolated client graphics/input "
-    "preferences. Other mods and the normal World of Tanks profile are kept. "
-    "Continue?": "这会删除本 Mod 保存的地址、账号设置、车库配件、战后结果、配置，以及独立的客户端画面/输入偏好。自定义 BOT 战术、车辆属性方案、其他 Mod 和正式客户端配置会保留。是否继续？",
     "No launcher game session is available to report yet.":
         "还没有可汇报的启动器游戏场次。",
     "The latest game session has not produced any diagnostic logs yet. No "
@@ -808,7 +793,7 @@ class LauncherWindow(object):
         self._close_pending = False
         self._replay_tab = False
         self._active_replay_path = None
-        self._selected_client = None
+        self._client_supported = False
         self._profile_names = []
         self._bot_lineup_profile_names = []
         self._build()
@@ -897,12 +882,7 @@ class LauncherWindow(object):
         self.full_crash_dumps = tk.BooleanVar(value=saved_full_dumps)
         self.game_panel.grid_columnconfigure(1, weight=1)
 
-        saved_mode = settings.get("mode", core.MODE_SINGLE)
-        # Older launchers exposed Host and Join separately. Both now open the
-        # Online tab; hosting is an explicit server action inside that tab.
-        saved_mode = (core.MODE_SINGLE if saved_mode == core.MODE_SINGLE
-                      else core.MODE_JOIN)
-        self.mode = tk.StringVar(value=saved_mode)
+        self.mode = tk.StringVar(value=settings.get("mode", core.MODE_SINGLE))
         self.player_name = tk.StringVar(value=settings.get("name", ""))
         self.join_address = tk.StringVar(
             value=settings.get(
@@ -1245,7 +1225,7 @@ class LauncherWindow(object):
         self._refresh_client()
         self._refresh_mode()
         self._recover_stale_vehicle_profile()
-        identity = core.bundled_payload_identity(core.PORT_0_9_22)
+        identity = core.bundled_payload_identity()
         if identity is None:
             identity = {
                 "semanticVersion": LAUNCHER_VERSION,
@@ -1548,18 +1528,18 @@ class LauncherWindow(object):
         elif not status["has_executable"]:
             text = self._t("%s was not found in this folder.") % (
                 core.GAME_EXECUTABLE,)
-        elif status["client"] is None:
+        elif not status["supported"]:
             text = self._t("This client version is not supported.")
         elif not status["mod_installed"]:
             text = self._t(
                 "World of Tanks %s found. Starting the game installs the mod."
-            ) % (status["version"] or status["client"])
+            ) % (status["version"] or "0.9.22")
         else:
             text = self._t(
                 "World of Tanks %s ready. Starting the game updates the mod."
-            ) % (status["version"] or status["client"])
+            ) % (status["version"] or "0.9.22")
         self.client_label.config(text=text)
-        self._selected_client = status["client"]
+        self._client_supported = status["supported"]
         self._refresh_profiles(status)
         self._refresh_bot_lineup_profiles()
         self._refresh_save_slots(status)
@@ -1568,7 +1548,7 @@ class LauncherWindow(object):
         return status
 
     def _update_crash_controls(self):
-        enabled = (self._selected_client == core.PORT_0_9_22 and
+        enabled = (self._client_supported and
                    not self._busy and not self._maintenance_busy)
         self.crash_report_check.config(
             state="normal" if enabled else "disabled")
@@ -1637,13 +1617,13 @@ class LauncherWindow(object):
                 state=server_state, text=self._t("Stop LAN room"))
         else:
             server_state = (
-                "normal" if self._selected_client in core.SUPPORTED_PORTS and
+                "normal" if self._client_supported and
                 self.mode.get() == core.MODE_JOIN and not self._busy and
                 not self._maintenance_busy else "disabled")
             self.server_button.config(
                 state=server_state, text=self._t("Start LAN room"))
         maintenance_state = (
-            "normal" if self._selected_client == core.PORT_0_9_22 and
+            "normal" if self._client_supported and
             not self._busy and not self._maintenance_busy and
             not server_running else "disabled")
         self.initialize_save_button.config(state='disabled' if self._busy or self._maintenance_busy else 'normal')
@@ -1692,7 +1672,7 @@ class LauncherWindow(object):
     def _refresh_profiles(self, status=None):
         status = status or core.inspect_game_root(self.game_root.get())
         names = []
-        if status.get("client") == core.PORT_0_9_22:
+        if status.get("supported"):
             try:
                 names = vehicle_overlays.list_vehicle_profiles(status["path"])
             except vehicle_overlays.VehicleOverlayError as error:
@@ -2346,7 +2326,7 @@ class LauncherWindow(object):
 
     def _recover_stale_vehicle_profile(self):
         game_root = self.game_root.get().strip()
-        if self._selected_client != core.PORT_0_9_22:
+        if not self._client_supported:
             return 0
         try:
             manifest_exists = os.path.lexists(
@@ -2404,8 +2384,7 @@ class LauncherWindow(object):
 
     def _test_connection(self):
         mode = core.MODE_JOIN
-        client = self._refresh_client().get("client")
-        if client not in core.SUPPORTED_PORTS:
+        if not self._refresh_client().get("supported"):
             self._log("Select a supported game folder before testing.")
             return False
         try:
@@ -2418,7 +2397,7 @@ class LauncherWindow(object):
 
         def probe():
             try:
-                status = core.listener_status(client, host, port)
+                status = core.listener_status(host, port)
                 self._log(core.listener_report(mode, host, port, status))
             finally:
                 self.root.after(
@@ -2835,7 +2814,7 @@ class LauncherWindow(object):
         except core.LauncherError as error:
             self._log(error)
             return False
-        if self._refresh_client().get('client') != core.PORT_0_9_22:
+        if not self._refresh_client().get('supported'):
             self._log('Select the supported 0.9.22 game folder first.')
             return False
         return True
@@ -2844,7 +2823,7 @@ class LauncherWindow(object):
         if not self._maintenance_ready():
             return False
         status = self._refresh_client()
-        if status.get("client") != core.PORT_0_9_22:
+        if not status.get("supported"):
             self._log("Select the supported 0.9.22 game folder first.")
             return False
         self._remember_folder()
@@ -2904,7 +2883,7 @@ class LauncherWindow(object):
             'saves': 'Permanently delete ALL offline saves, including default, progress, crew, garage and battle history, and create a fresh fully unlocked default save. Profiles, routes and client settings are kept.',
             'factory': 'Permanently delete ALL project-owned saves, profiles, routes, lineups, settings, history, caches, replays, logs and reports. Remove old migration data, reinstall the files supplied by this launcher and rebuild defaults. Shared offline data affects other launcher packages too. Manually copied files, downloaded packages, stock game resources and other mods are kept. The launcher closes on success; reopen it to use fresh defaults.',
         }
-        identity = core.payload_identity_text(core.bundled_payload_identity(core.PORT_0_9_22))
+        identity = core.payload_identity_text(core.bundled_payload_identity())
         detail = self._t('Game folder: %s\nBundled mod: %s') % (self.game_root.get().strip(), identity)
         return messagebox.askyesno(self._t(titles[kind]),
             self._t(bodies[kind]) + '\n\n' + detail, icon='warning', default='no', parent=self.root)
@@ -2964,7 +2943,7 @@ class LauncherWindow(object):
             self._log("Wait for the current launcher operation to finish.")
             return False
         status = self._refresh_client()
-        if status.get("client") != core.PORT_0_9_22:
+        if not status.get("supported"):
             self._log("Select the supported 0.9.22 game folder first.")
             return False
         raw_name = self._ask_bot_lineup_profile_name()
@@ -3019,7 +2998,7 @@ class LauncherWindow(object):
             return False
         status = self._refresh_client()
         profile_name = self.bot_lineup_profile.get().strip()
-        if (status.get("client") != core.PORT_0_9_22 or
+        if (not status.get("supported") or
                 profile_name not in self._bot_lineup_profile_names):
             self._log("Create or select a Bot lineup profile before editing.")
             return False
@@ -3082,7 +3061,7 @@ class LauncherWindow(object):
             self._log("Wait for the current launcher operation to finish.")
             return False
         status = self._refresh_client()
-        if status.get("client") != core.PORT_0_9_22:
+        if not status.get("supported"):
             self._log(
                 "Vehicle profiles are available for the 0.9.22 client.")
             return False
@@ -3107,7 +3086,7 @@ class LauncherWindow(object):
             self._log("Wait for the current launcher operation to finish.")
             return False
         status = self._refresh_client()
-        if status.get("client") != core.PORT_0_9_22:
+        if not status.get("supported"):
             self._log("Select the supported 0.9.22 game folder first.")
             return False
         profile_name = self.vehicle_profile.get().strip()
@@ -3129,7 +3108,7 @@ class LauncherWindow(object):
             return False
         status = self._refresh_client()
         profile_name = self.vehicle_profile.get().strip()
-        if (status.get("client") != core.PORT_0_9_22 or
+        if (not status.get("supported") or
                 profile_name not in self._profile_names):
             self._log("Select a saved vehicle profile before deleting it.")
             return False
@@ -3155,7 +3134,7 @@ class LauncherWindow(object):
     def _reset_all_state(self):
         if not self._maintenance_ready():
             return False
-        if self._refresh_client().get("client") != core.PORT_0_9_22:
+        if not self._refresh_client().get("supported"):
             self._log("Select the supported 0.9.22 game folder first.")
             return False
         if core.game_is_running():
@@ -3182,7 +3161,7 @@ class LauncherWindow(object):
         if self._server is not None:
             self._stop_server(force=True)
         status = self._refresh_client()
-        if (status.get("client") not in core.SUPPORTED_PORTS or
+        if (not status.get("supported") or
                 self.mode.get() != core.MODE_JOIN):
             self._log(
                 "Select Online and a supported game folder first.")
@@ -3207,34 +3186,31 @@ class LauncherWindow(object):
 
         def run():
             try:
-                self._log("Installing the %s server data into %s..." %
-                          (status["client"], status["path"]))
-                for action in core.install_client_mod(
-                        status["path"], status["client"]):
+                self._log("Installing the 0.9.22 server data into %s..." %
+                          status["path"])
+                for action in core.install_client_mod(status["path"]):
                     self._log(action)
-                if status["client"] == core.PORT_0_9_22:
-                    # The room pins one vehicle-data overlay for its whole
-                    # lifetime: the hidden worker reads it at startup and the
-                    # server serves it to joiners.
-                    self._room_vehicle_overlay_root = status["path"]
-                    prepared = vehicle_overlays.prepare_vehicle_profile(
-                        status["path"], profile_name)
-                    if prepared["profile"] is None:
-                        self._log(
-                            "The LAN room runs original vehicle data; no "
-                            "vehicle profile is shared.")
-                    else:
-                        self._log(
-                            "The LAN room pins vehicle profile '%s' (%d "
-                            "package member%s); joiners receive it "
-                            "automatically." % (
-                                prepared["profile"],
-                                prepared["installedMembers"],
-                                "" if prepared["installedMembers"] == 1
-                                else "s"))
+                # The room pins one vehicle-data overlay for its whole
+                # lifetime: the hidden worker reads it at startup and the
+                # server serves it to joiners.
+                self._room_vehicle_overlay_root = status["path"]
+                prepared = vehicle_overlays.prepare_vehicle_profile(
+                    status["path"], profile_name)
+                if prepared["profile"] is None:
+                    self._log(
+                        "The LAN room runs original vehicle data; no "
+                        "vehicle profile is shared.")
+                else:
+                    self._log(
+                        "The LAN room pins vehicle profile '%s' (%d "
+                        "package member%s); joiners receive it "
+                        "automatically." % (
+                            prepared["profile"],
+                            prepared["installedMembers"],
+                            "" if prepared["installedMembers"] == 1
+                            else "s"))
                 start_options = {
                     "persistent": True,
-                    "require_owned": True,
                     "diagnostics": diagnostics,
                 }
                 if prepared.get("botExcludedVehicles"):
@@ -3242,8 +3218,7 @@ class LauncherWindow(object):
                         "botExcludedVehicles"]
                 if bot_lineup:
                     start_options["bot_lineup"] = bot_lineup
-                started = self._start_server(
-                    status["path"], status["client"], **start_options)
+                started = self._start_server(status["path"], **start_options)
                 if started and self._start_worker(
                         status["path"], core.LOCAL_HOST,
                         core.DEFAULT_SERVER_PORT, room_owned=True,
@@ -3327,11 +3302,8 @@ class LauncherWindow(object):
         port = session["tcp_port"]
         diagnostics = bool(session.get(SESSION_DIAGNOSTICS, False))
         needs_worker = (
-            not replay_path and session["client"] == core.PORT_0_9_22 and
-            session["mode"] == core.MODE_SINGLE)
-        server_loopback_only = (
-            session["client"] == core.PORT_0_9_22 and
-            session["mode"] == core.MODE_SINGLE)
+            not replay_path and session["mode"] == core.MODE_SINGLE)
+        server_loopback_only = session["mode"] == core.MODE_SINGLE
         report_session = None
         crash_roles = set()
         automatic_report_path = None
@@ -3352,7 +3324,6 @@ class LauncherWindow(object):
                 error)
         self._enable_crash_capture(
             report_session,
-            session["client"] == core.PORT_0_9_22 and
             bool(session.get(COLLECT_CRASH_REPORTS_SETTING, False)),
             full_memory=bool(session.get(FULL_CRASH_DUMPS_SETTING, False)))
         if report_session is not None and reused_server:
@@ -3371,48 +3342,43 @@ class LauncherWindow(object):
                                               cancelled=lambda: self._stop_requested)
                 self._log("REPLAY_ENTRY valid map=%s bots=%s records=%s duration=%.2fs; server=False worker=False" %
                           (info['map'], info['bots'], info['records'], info['duration']))
-            self._log("Installing the %s mod into %s..." %
-                      (session["client"], game_root))
-            for action in core.install_client_mod(game_root,
-                                                  session["client"]):
+            self._log("Installing the 0.9.22 mod into %s..." % game_root)
+            for action in core.install_client_mod(game_root):
                 self._log(action)
-            if session["client"] == core.PORT_0_9_22:
-                if owned_room:
-                    # The running room pinned its vehicle data at room start
-                    # and its hidden worker (a WorldOfTanks.exe) already
-                    # loaded it.  Touching the overlay now would both trip
-                    # the game-running guard and desync this client from the
-                    # room; only the digest check below may act, and cleanup
-                    # runs when the room stops.
-                    if session.get("vehicle_profile"):
-                        self._log(
-                            "The running LAN room keeps the vehicle data it "
-                            "pinned at room start; the selected profile "
-                            "applies when the room restarts.")
-                    else:
-                        self._log(
-                            "The running LAN room keeps the vehicle data it "
-                            "pinned at room start.")
+            if owned_room:
+                # The running room pinned its vehicle data at room start and
+                # its hidden worker (a WorldOfTanks.exe) already loaded it.
+                # Touching the overlay now would both trip the game-running
+                # guard and desync this client from the room; only the digest
+                # check below may act, and cleanup runs when the room stops.
+                if session.get("vehicle_profile"):
+                    self._log(
+                        "The running LAN room keeps the vehicle data it "
+                        "pinned at room start; the selected profile "
+                        "applies when the room restarts.")
                 else:
-                    prepared = vehicle_overlays.prepare_vehicle_profile(
-                        game_root, session.get("vehicle_profile"))
-                    session["bot_excluded_vehicles"] = prepared.get(
-                        "botExcludedVehicles", [])
-                    if prepared["profile"] is None:
-                        self._log(
-                            "No launcher-owned vehicle profile is active; "
-                            "other installed mods are unchanged.")
-                    else:
-                        self._log(
-                            "Activated single-player vehicle profile '%s' "
-                            "(%d package member%s)." % (
-                            prepared["profile"],
-                            prepared["installedMembers"],
-                            "" if prepared["installedMembers"] == 1 else "s"))
-                self._log(core.ensure_0_9_22_preferences_isolation(game_root))
+                    self._log(
+                        "The running LAN room keeps the vehicle data it "
+                        "pinned at room start.")
+            else:
+                prepared = vehicle_overlays.prepare_vehicle_profile(
+                    game_root, session.get("vehicle_profile"))
+                session["bot_excluded_vehicles"] = prepared.get(
+                    "botExcludedVehicles", [])
+                if prepared["profile"] is None:
+                    self._log(
+                        "No launcher-owned vehicle profile is active; "
+                        "other installed mods are unchanged.")
+                else:
+                    self._log(
+                        "Activated single-player vehicle profile '%s' "
+                        "(%d package member%s)." % (
+                        prepared["profile"],
+                        prepared["installedMembers"],
+                        "" if prepared["installedMembers"] == 1 else "s"))
+            self._log(core.ensure_0_9_22_preferences_isolation(game_root))
             for path in core.write_settings(
-                    game_root, session["client"], session["mode"], host, port,
-                    name, self._save_slot_id):
+                    game_root, host, port, name, self._save_slot_id):
                 self._log("Wrote %s" % path)
             if session["needs_server"]:
                 start_options = {
@@ -3424,8 +3390,7 @@ class LauncherWindow(object):
                 if session.get("bot_excluded_vehicles"):
                     start_options["bot_excluded_vehicles"] = session[
                         "bot_excluded_vehicles"]
-                started = self._start_server(
-                    game_root, session["client"], **start_options)
+                started = self._start_server(game_root, **start_options)
                 if not started:
                     return
             elif session["mode"] == core.MODE_JOIN:
@@ -3434,14 +3399,12 @@ class LauncherWindow(object):
                         "The selected exact Bot lineup applies only to a "
                         "server started by this Launcher; this external "
                         "server keeps its own lineup.")
-                status = core.listener_status(
-                    session["client"], host, port)
+                status = core.listener_status(host, port)
                 if status == core.LISTENER_COMPATIBLE:
                     self._log("The compatible server at %s:%d answered." %
                               (host, port))
-                    if (session["client"] == core.PORT_0_9_22 and
-                            not self._sync_vehicle_overlay(
-                                game_root, host, port, reused_server)):
+                    if not self._sync_vehicle_overlay(
+                            game_root, host, port, reused_server):
                         return
                 elif status == core.LISTENER_OCCUPIED:
                     self._log("Something at %s:%d answered, but it is not "
@@ -3449,15 +3412,11 @@ class LauncherWindow(object):
                               "started." % (host, port))
                     return
                 else:
-                    if session["client"] == core.PORT_0_9_22:
-                        self._log(
-                            "%s:%d did not answer the compatible 0.9.22 "
-                            "protocol. The game was not started." %
-                            (host, port))
-                        return
-                    self._log("Warning: %s:%d did not answer. Start the game "
-                              "anyway and click the battle button when the "
-                              "host is ready." % (host, port))
+                    self._log(
+                        "%s:%d did not answer the compatible 0.9.22 "
+                        "protocol. The game was not started." %
+                        (host, port))
+                    return
             if self._stop_requested:
                 return
             if needs_worker:
@@ -3467,22 +3426,15 @@ class LauncherWindow(object):
                     return
             if self._stop_requested:
                 return
-            preferred_team = session.get(
-                "preferred_team", core.DEFAULT_PREFERRED_TEAM)
             if replay_path:
                 game_crashed = self._run_game(
-                    game_root, session["client"], host, port,
+                    game_root, host, port,
                     paired_worker=False, replay_path=replay_path,
                     diagnostics=diagnostics)
-            elif preferred_team == core.DEFAULT_PREFERRED_TEAM:
-                game_crashed = self._run_game(
-                    game_root, session["client"], host, port,
-                    paired_worker=needs_worker, diagnostics=diagnostics)
             else:
                 game_crashed = self._run_game(
-                    game_root, session["client"], host, port,
-                    paired_worker=needs_worker,
-                    preferred_team=preferred_team, diagnostics=diagnostics)
+                    game_root, host, port,
+                    paired_worker=needs_worker, diagnostics=diagnostics)
             if game_crashed:
                 crash_roles.add(error_reports.ROLE_VISIBLE_CLIENT)
         except core.LauncherError as error:
@@ -3500,9 +3452,8 @@ class LauncherWindow(object):
                 crash_roles.add(error_reports.ROLE_HIDDEN_WORKER)
             crash_roles.update(self._observed_crash_roles)
             self._stop_server()
-            if session.get("client") == core.PORT_0_9_22:
-                if not owned_room:
-                    self._restore_original_vehicle_data(game_root)
+            if not owned_room:
+                self._restore_original_vehicle_data(game_root)
             report_finalized = False
             if report_session is not None and self._crash_capture_enabled:
                 try:
@@ -3654,72 +3605,34 @@ class LauncherWindow(object):
                 "" if installed == 1 else "s"))
         return True
 
-    def _start_server(self, game_root, port_version,
+    def _start_server(self, game_root,
                       loopback_only=False, persistent=False,
-                      bot_lineup=None, require_owned=False,
-                      bot_excluded_vehicles=None, diagnostics=False):
-        requested_context = {
-            "game_root": os.path.normcase(os.path.realpath(
-                os.path.abspath(game_root))),
-            "port_version": port_version,
-            "loopback_only": bool(loopback_only),
-            "bot_lineup": list(bot_lineup or ()),
-            "bot_excluded_vehicles": sorted(set(bot_excluded_vehicles or ())),
-        }
+                      bot_lineup=None, bot_excluded_vehicles=None,
+                      diagnostics=False):
         if self._server_is_running():
-            current_context = dict(self._server_context or {})
-            current_context.setdefault("bot_lineup", [])
-            current_context.setdefault("bot_excluded_vehicles", [])
-            if current_context != requested_context:
-                self._log(
-                    "The launcher-owned LAN server uses a different game "
-                    "or visibility setting, or different Bot roster rules. "
-                    "Stop it before starting this session.")
-                return False
-            self._log("Reusing the launcher-owned %s LAN server." %
-                      port_version)
-            return True
+            self._log(
+                "The launcher-owned LAN server uses a different game "
+                "or visibility setting, or different Bot roster rules. "
+                "Stop it before starting this session.")
+            return False
         if self._server is not None:
             self._stop_server(force=True)
         status = core.listener_status(
-            port_version, core.LOCAL_HOST, core.DEFAULT_SERVER_PORT)
+            core.LOCAL_HOST, core.DEFAULT_SERVER_PORT)
         if status == core.LISTENER_COMPATIBLE:
-            if loopback_only or require_owned:
-                self._log(
-                    "This mode needs a fresh launcher-owned server, but a "
-                    "compatible server already uses port %d. Close it "
-                    "first." % core.DEFAULT_SERVER_PORT)
-                return False
-            custom_tactics = False
-            try:
-                store = bot_tactics_store.Store()
-                if store.active_path.exists():
-                    active = store.active()
-                    custom_tactics = bool(active['behavior'] or active['maps'])
-            except Exception as error:
-                self._log("Bot tactics: %s" % error)
-                return False
-            if custom_tactics:
-                self._log("Custom Bot tactics require a launcher-owned server; stop the external server first.")
-                return False
-            if bot_lineup or bot_excluded_vehicles:
-                self._log(
-                    "The exact Bot lineup or vehicle exclusions need a "
-                    "fresh launcher-owned "
-                    "server. Stop the compatible server already using port "
-                    "%d first." % core.DEFAULT_SERVER_PORT)
-                return False
-            self._log("A compatible %s LAN server is already running; "
-                      "using it." % port_version)
-            return True
+            self._log(
+                "This mode needs a fresh launcher-owned server, but a "
+                "compatible server already uses port %d. Close it "
+                "first." % core.DEFAULT_SERVER_PORT)
+            return False
         if status == core.LISTENER_OCCUPIED:
             self._log("Another program uses port %d and does not speak the "
-                      "%s LAN protocol. Close it before starting the game." %
-                      (core.DEFAULT_SERVER_PORT, port_version))
+                      "0.9.22 LAN protocol. Close it before starting the "
+                      "game." % core.DEFAULT_SERVER_PORT)
             return False
-        command = core.server_child_command(port_version)
+        command = core.server_child_command()
         environment = core.server_environment(
-            port_version, game_root, loopback_only=loopback_only,
+            game_root, loopback_only=loopback_only,
             bot_lineup=bot_lineup,
             bot_excluded_vehicles=bot_excluded_vehicles,
             diagnostics=diagnostics)
@@ -3742,25 +3655,28 @@ class LauncherWindow(object):
                 self._log(
                     "This session's server log could not be isolated: %s" %
                     error)
-        self._log("Starting the %s LAN server..." % port_version)
+        self._log("Starting the 0.9.22 LAN server...")
         self._log("Server log: %s" % server_log_path)
         self._server = subprocess.Popen(
             command, env=environment, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, creationflags=_no_console_flags())
         self._server_persistent = bool(persistent)
-        self._server_context = requested_context
+        self._server_context = {
+            "game_root": os.path.normcase(os.path.realpath(
+                os.path.abspath(game_root))),
+        }
         pump = threading.Thread(
             target=self._pump_server_output, args=(self._server,))
         pump.daemon = True
         pump.start()
         if not core.wait_for_server(
-                port_version, core.LOCAL_HOST, core.DEFAULT_SERVER_PORT,
+                core.LOCAL_HOST, core.DEFAULT_SERVER_PORT,
                 cancelled=(None if persistent else
                            lambda: self._stop_requested)):
             if not self._stop_requested:
                 self._log(
-                    "The LAN server did not answer the %s protocol on port "
-                    "%d." % (port_version, core.DEFAULT_SERVER_PORT))
+                    "The LAN server did not answer the 0.9.22 protocol on "
+                    "port %d." % core.DEFAULT_SERVER_PORT)
             self._stop_server(force=True)
             return False
         self._log("The LAN server listens on port %d." %
@@ -3944,47 +3860,29 @@ class LauncherWindow(object):
             return exit_code
         return None
 
-    def _stop_visible_starter(self, process, game_root, forced):
-        if self._request_starter_stop(process, game_root):
-            return
-        if process.poll() is not None:
-            return
-        forced[0] = True
-        self._forced_stop_roles.add(error_reports.ROLE_VISIBLE_CLIENT)
-        try:
-            process.terminate()
-        except OSError:
-            pass
-
-    def _run_game(self, game_root, port_version, host, port,
-                  paired_worker=False,
-                  preferred_team=core.DEFAULT_PREFERRED_TEAM, replay_path=None,
-                  diagnostics=False):
+    def _run_game(self, game_root, host, port,
+                  paired_worker=False, replay_path=None, diagnostics=False):
         self._log("Starting %s..." % core.GAME_EXECUTABLE)
         command = core.visible_client_command(
-            game_root, port_version, paired_worker=paired_worker)
+            game_root, paired_worker=paired_worker)
         environment = core.visible_client_environment(
-            port_version, host, port, paired_worker=paired_worker,
-            preferred_team=preferred_team, language=self.language,
-            diagnostics=diagnostics)
-        if port_version == core.PORT_0_9_22:
-            environment = self._crash_capture_environment(
-                environment, error_reports.ROLE_VISIBLE_CLIENT)
+            host, port, paired_worker=paired_worker,
+            language=self.language, diagnostics=diagnostics)
+        environment = self._crash_capture_environment(
+            environment, error_reports.ROLE_VISIBLE_CLIENT)
         environment = replay_launch.child_environment(environment, replay_path)
         if replay_path:
             self._log("REPLAY_ENTRY launch visible-only; automatic replay after garage load.")
         game_process = subprocess.Popen(
             command, cwd=game_root, env=environment)
         self._game = game_process
-        self._game_starter_root = (
-            game_root if port_version == core.PORT_0_9_22 else None)
+        self._game_starter_root = game_root
         closed_for_required_process = False
         try:
             if paired_worker:
                 exit_code, closed_for_required_process = (
                     core.wait_for_paired_player_exit(
-                        game_process, game_root,
-                        required_process=self._worker))
+                        game_process, required_process=self._worker))
             else:
                 exit_code = game_process.wait()
         finally:
@@ -4047,17 +3945,6 @@ class LauncherWindow(object):
                     self._log(
                         "The hidden simulation worker exited normally with "
                         "code %s." % worker_exit)
-            self._log("The game closed.")
-            return crashed
-        if port_version == core.PORT_0_9_22:
-            self._log("The game closed.")
-            return crashed
-        self._log("Waiting %d seconds in case the game restarts itself..." %
-                  int(core.GAME_RESTART_GRACE_SECONDS))
-        core.wait_for_game_exit(
-            core.game_is_running,
-            on_restart=lambda: self._log(
-                "The game started another process; the server stays up."))
         self._log("The game closed.")
         return crashed
 
@@ -4179,25 +4066,22 @@ def _serve(argv):
     if index + 1 >= len(argv):
         print("--serve needs a client version.")
         return 2
-    port_version = argv[index + 1]
-    if port_version not in core.SUPPORTED_PORTS:
-        print("Unsupported client version: %s" % port_version)
+    if argv[index + 1] != core.SERVE_CLIENT_VERSION:
+        print("Unsupported client version: %s" % argv[index + 1])
         return 2
     _open_server_log(error_reports.server_log_for_environment())
     print("Server session: version=%s build=%s role=server" % (
         os.environ.get(core.BUILD_SEMANTIC_VERSION_ENV, "unknown"),
         os.environ.get(core.BUILD_IDENTITY_ENV, "unknown")))
-    print("Starting the %s LAN server from %s" %
-          (port_version, core.server_root()))
+    print("Starting the 0.9.22 LAN server from %s" % core.server_root())
     try:
-        core.run_server_payload(port_version)
+        core.run_server_payload()
     except Exception:
         # A windowed build turns an unhandled exception into a dialog that
         # waits for a user who is not there. Report it and exit instead.
         import traceback
 
-        print("The %s LAN server stopped: %s" %
-              (port_version, traceback.format_exc()))
+        print("The 0.9.22 LAN server stopped: %s" % traceback.format_exc())
         return 1
     return 0
 
@@ -4209,16 +4093,6 @@ def main(argv=None):
     # to its server, worker and game. A normal entry ignores a stale shell value.
     if core.SERVE_FLAG not in argv:
         os.environ[core.DIAGNOSTICS_ENV] = ('1' if '--diagnostics' in argv else '0')
-    if '--verify-style-editor' in argv:
-        index = argv.index('--verify-style-editor')
-        if index + 2 >= len(argv):
-            return 2
-        if __package__ in (None, ''):
-            import styles_smoke
-        else:
-            from . import styles_smoke
-        return styles_smoke.run(argv[index + 1], argv[index + 2],
-                                lambda text: _CHINESE.get(text, text))
     if core.SERVE_FLAG in argv:
         return _serve(argv)
     if '--verify-bot-editor' in argv:
@@ -4234,13 +4108,6 @@ def main(argv=None):
     from tkinter import filedialog, ttk
 
     window = LauncherWindow(tkinter, ttk, filedialog)
-    replay_path = os.environ.get(replay_launch.FILE_ENV, '')
-    if '--replay' in argv:
-        index = argv.index('--replay')
-        if index + 1 < len(argv):
-            replay_path = argv[index + 1]
-    if replay_path:
-        window.select_replay(replay_path)
     window.run()
     return 0
 

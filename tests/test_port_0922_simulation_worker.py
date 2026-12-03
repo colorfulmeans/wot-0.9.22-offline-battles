@@ -9,6 +9,7 @@ import time
 import unittest
 
 import bot_state_rows
+import bot_descriptor_resolvers
 from unittest import mock
 
 
@@ -19,8 +20,7 @@ import lan_battle_server as server_module  # noqa: E402
 from lan_battle_server import (  # noqa: E402
     BattleState, BOT_MANIFEST_REFRESH_TICKS, CLIENT_BUILD_0922, ClientHandler,
     DESTRUCTIBLE_CATALOG_V5_CAPABILITY, PROJECTILE_CAPABILITY,
-    HUMAN_RAM_TIMELINE_CAPABILITY,
-    LEAN_SNAPSHOT_MANIFEST_CAPABILITY, MAX_LINE_BYTES, Player,
+    HUMAN_RAM_TIMELINE_CAPABILITY, Player,
     PREBATTLE_SECONDS,
     PLAYER_ENVIRONMENT_CAPABILITY, PLAYER_PROJECTILE_OWNER_CAPABILITY,
     EFFECTIVE_PARAMS_CAPABILITY,
@@ -32,14 +32,19 @@ from lan_battle_server import (  # noqa: E402
     SIMULATION_WORKER_ROLE, TICK_HZ, ThreadedTCPServer,
 )
 from effective_params_fixture import effective_params
+from gui.mods.offline_lan_0922 import state_transfer  # noqa: E402
+from gui.mods.offline_lan_0922.lan_client import (  # noqa: E402
+    CLIENT_CAPABILITIES)
+import bot_tactics_fixture
 
 
 class _Connection(object):
     def __init__(self):
         self.messages = []
+        self._decoder = state_transfer.StreamDecoder()
 
     def sendall(self, payload):
-        self.messages.append(json.loads(payload.decode('utf-8')))
+        self.messages.extend(self._decoder.feed(payload, 0.0))
 
 
 class _BlockingConnection(object):
@@ -136,8 +141,10 @@ def _player_hello(name='Human'):
             EFFECTIVE_PARAMS_CAPABILITY,
             RICOCHET_CONTINUATION_CAPABILITY],
         'name': name, 'vehicle': 'ussr:R11_MS-1', 'max_health': 90,
+        'account_key': 'account-%s' % name,
         'vehicle_compact_descr': 'dGVzdA==',
         'effective_params': effective_params(),
+        'marks_on_gun': 0,
     }
 
 
@@ -156,6 +163,8 @@ def _manifest(roster):
             'world_pose': True, 'profile': {},
             'reload_time': 3.0, 'reload_duration': 3.0,
             'route': {'id': 'worker-test', 'waypoints': []},
+            'skill': 'elite', 'skill_rating': 1.0,
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1', 'elite'),
         })
     return result
 
@@ -383,7 +392,8 @@ class OutboundFailureDiagnosticsTests(unittest.TestCase):
                 self.assertFalse(player.offer_reliable(message))
             finally:
                 release.set()
-                player.disconnect()
+                player._mark_disconnected()
+                player._shutdown_transport()
         failure = self._failure(log)
         self.assertEqual('socket_error', failure['reason'])
         self.assertEqual(errno.ECONNRESET, failure['errno'])
@@ -429,7 +439,8 @@ class OutboundFailureDiagnosticsTests(unittest.TestCase):
                 self.assertFalse(player._outbox_thread.is_alive())
             finally:
                 release.set()
-                player.disconnect()
+                player._mark_disconnected()
+                player._shutdown_transport()
         self.assertEqual('sync_timeout', self._failure(log)['reason'])
 
     def test_partial_write_stall_is_distinct_from_socket_error(self):
@@ -451,7 +462,8 @@ class OutboundFailureDiagnosticsTests(unittest.TestCase):
         player = Player(3, _ShortStallConnection(), ('127.0.0.1', 1))
         with mock.patch.object(server_module, '_server_log') as log:
             self.assertTrue(player.send(self._message()))
-            player.disconnect()
+            player._mark_disconnected()
+            player._shutdown_transport()
             player._outbox_loop()
             self.assertFalse(player.offer_reliable(self._message()))
         log.assert_not_called()
@@ -524,7 +536,7 @@ class OutboundFailureDiagnosticsTests(unittest.TestCase):
         self.assertTrue(player.connected)
 
     def test_worker_failure_log_uses_round_and_reason_before_empty_room_reset(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         worker = SimulationWorker(_Connection(), ('127.0.0.1', 1))
@@ -546,7 +558,7 @@ class OutboundFailureDiagnosticsTests(unittest.TestCase):
 class SimulationWorkerStateTests(unittest.TestCase):
     @staticmethod
     def _oversized_manifest_state(lineage_current):
-        state = BattleState(map_name='11_murovanka')
+        state = BattleState(map_name='11_murovanka', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.tick = BOT_MANIFEST_REFRESH_TICKS
@@ -554,14 +566,14 @@ class SimulationWorkerStateTests(unittest.TestCase):
         connection = _Connection()
         player = Player(
             1, connection, ('127.0.0.1', 1000), team=1, slot=0,
-            capabilities=(LEAN_SNAPSHOT_MANIFEST_CAPABILITY,))
+            capabilities=CLIENT_CAPABILITIES)
         state.players = {player.player_id: player}
-        state.bot_authority_id = player.player_id
+        state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_manifest = [{
             'id': 2, 'team': 2, 'slot': 0,
             'name': 'oversized-periodic-replay',
             'vehicle': 'ussr:R11_MS-1',
-            'synthetic_padding': 'x' * MAX_LINE_BYTES,
+            'synthetic_padding': 'x' * state_transfer.MAX_STATE_BYTES,
         }]
         state.bot_manifest_revision = 1
         if lineage_current:
@@ -596,17 +608,17 @@ class SimulationWorkerStateTests(unittest.TestCase):
         log.assert_called_once()
 
     def test_unsent_periodic_sections_survive_latest_snapshot_replacement(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.tick = 1000
         state._next_bot_planner_tick = state.tick + 10000
         player = Player(
             1, _Connection(), ('127.0.0.1', 1000), team=1, slot=0,
-            capabilities=(LEAN_SNAPSHOT_MANIFEST_CAPABILITY,))
+            capabilities=CLIENT_CAPABILITIES)
         player._force_async_outbox = True
         state.players = {player.player_id: player}
-        state.bot_authority_id = player.player_id
+        state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
 
         player.bot_manifest_round_id_sent = state.round_id
         player.bot_manifest_revision_sent = state.bot_manifest_revision
@@ -634,7 +646,9 @@ class SimulationWorkerStateTests(unittest.TestCase):
             self.assertEqual(
                 destructible_tick, player.destructible_tick_sent)
 
-            state.tick_once(1.0 / TICK_HZ)
+            # The next 15 Hz replica frame replaces the unsent first offer.
+            for unused in range(REPLICA_SNAPSHOT_TICKS):
+                state.tick_once(1.0 / TICK_HZ)
             second = dict(player._outbox_snapshot['message'])
             self.assertGreater(second['server_tick'], first['server_tick'])
             self.assertIn('bot_orders', second)
@@ -648,36 +662,8 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertEqual(
             second['server_tick'], player.destructible_tick_sent)
 
-    def test_late_join_barrier_defers_the_cumulative_destructible_ledger(self):
-        state = BattleState(map_name='11_murovanka')
-        state.client_build = CLIENT_BUILD_0922
-        state.phase = 'battle'
-        for revision in range(1, 1801):
-            event = {
-                'kind': 'destructible',
-                'destructible_kind': 'fragile',
-                'chunk_id': 32384 + revision // 256,
-                'item_index': revision,
-                'x': float(revision % 100), 'y': 0.0,
-                'z': float(-(revision % 100)),
-                'fall_yaw': 0.0, 'speed': 12.0,
-                'is_shot': False, 'revision': revision,
-                'reported_by': -1,
-            }
-            state.destructibles[
-                ('fragile', event['chunk_id'], revision, None)] = event
-        state.destructible_revision = 1800
-
-        message = state.current_battle_message()
-        payload = (json.dumps(message, separators=(',', ':')) +
-                   '\n').encode('utf-8')
-
-        self.assertNotIn('destructibles', message)
-        self.assertEqual(1800, message['destructible_revision'])
-        self.assertLessEqual(len(payload), MAX_LINE_BYTES)
-
     def test_large_destructible_ledger_is_paged_under_the_wire_limit(self):
-        state = BattleState(map_name='11_murovanka')
+        state = BattleState(map_name='11_murovanka', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.tick = 5250
@@ -685,9 +671,9 @@ class SimulationWorkerStateTests(unittest.TestCase):
         connection = _Connection()
         player = Player(
             1, connection, ('127.0.0.1', 1000), team=1, slot=0,
-            capabilities=(LEAN_SNAPSHOT_MANIFEST_CAPABILITY,))
+            capabilities=CLIENT_CAPABILITIES)
         state.players = {player.player_id: player}
-        state.bot_authority_id = player.player_id
+        state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_manifest = [{
             'id': bot_id, 'team': 1 if bot_id <= 15 else 2,
             'slot': (bot_id - 1) % 15,
@@ -717,7 +703,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
                     'x': 0.0, 'y': 1.0, 'z': -100.0},
             } for entry in state.bot_manifest],
         }
-        event_count = 1800
+        event_count = 14000
         for revision in range(1, event_count + 1):
             event = {
                 'kind': 'destructible',
@@ -733,6 +719,10 @@ class SimulationWorkerStateTests(unittest.TestCase):
             state.destructibles[
                 ('fragile', event['chunk_id'], revision, None)] = event
         state.destructible_revision = event_count
+        # The ledger alone exceeds one state transfer, so it must be paged.
+        self.assertGreater(
+            len(json.dumps(list(state.destructibles.values()))),
+            state_transfer.MAX_STATE_BYTES)
         # Reproduce the report's tick 5251 cadence collision exactly: the
         # manifest, orders and cumulative scenery replay all become due on
         # 1 + 35 * 150 while one large destruction ledger already exists.
@@ -771,9 +761,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
             list(range(1, event_count + 1)),
             [event['revision'] for page in pages for event in page])
         for message in snapshots:
-            payload = (json.dumps(message, separators=(',', ':')) +
-                       '\n').encode('utf-8')
-            self.assertLessEqual(len(payload), MAX_LINE_BYTES)
+            self.assertTrue(state_transfer.can_frame(message))
         self.assertTrue(player.connected)
         self.assertEqual(event_count, player.destructible_revision_sent)
 
@@ -788,7 +776,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertFalse(server_module._peer_closed_socket(OSError(13, 'x')))
 
     def test_worker_join_requires_ricochet_capability(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         hello = _worker_hello()
         hello['capabilities'].remove(RICOCHET_CONTINUATION_CAPABILITY)
 
@@ -799,7 +787,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertEqual('unsupported_capabilities', error)
 
     def test_unknown_build_labels_are_rejected_before_mutation(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker_hello = _worker_hello()
         worker_hello['client_build'] = 'launcher-local-worker'
 
@@ -826,7 +814,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         )
         for name, value in invalid_values:
             with self.subTest(name=name):
-                state = BattleState(map_name='01_karelia')
+                state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
                 hello = _player_hello()
                 if name == 'missing':
                     hello.pop('max_health')
@@ -845,7 +833,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
                 self.assertEqual(revision, state.state_revision)
 
     def test_retired_client_build_is_rejected_before_mutation(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 1000), {
@@ -865,7 +853,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
             player = Player(1, connection, ('127.0.0.1', 1000))
             player._force_async_outbox = True
             player.participating = True
-            state = BattleState(map_name='01_karelia', team_size=1)
+            state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             state.client_build = CLIENT_BUILD_0922
             state.phase = 'loading'
             state.players = {player.player_id: player}
@@ -889,7 +877,8 @@ class SimulationWorkerStateTests(unittest.TestCase):
             finally:
                 connection.release.set()
                 thread.join(2.0)
-                player.disconnect()
+                player._mark_disconnected()
+                player._shutdown_transport()
             self.assertFalse(thread.is_alive())
             self.assertEqual([], errors)
 
@@ -918,7 +907,8 @@ class SimulationWorkerStateTests(unittest.TestCase):
             {'type': 'events', 'round_id': 1, 'server_tick': 1,
              'events': []},
             json.loads(connection.payload.decode('utf-8')))
-        player.disconnect()
+        player._mark_disconnected()
+        player._shutdown_transport()
 
     def test_outbox_rechecks_disconnect_after_waiting_for_queue_lock(self):
         for method_name in ('offer_reliable', 'offer_snapshot'):
@@ -959,7 +949,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
             self.assertIsNone(player._outbox_snapshot)
 
     def test_stale_player_endpoint_cannot_remove_reused_identity(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         stale = Player(1, _Connection(), ('127.0.0.1', 1000))
         current = Player(1, _Connection(), ('127.0.0.1', 1001))
         state.players = {1: current}
@@ -988,7 +978,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         return entered, release, pause
 
     def test_worker_failure_roster_fences_captured_old_epoch_events(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         worker = SimulationWorker(
@@ -1027,7 +1017,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
             for message in player_connection.messages[roster_index + 1:]))
 
     def test_membership_roster_fences_captured_old_player_snapshot(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         worker = SimulationWorker(
@@ -1114,11 +1104,12 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertEqual(
             ['snapshot', 'roster'],
             [message['type'] for message in connection.messages])
-        player.disconnect()
+        player._mark_disconnected()
+        player._shutdown_transport()
 
     def test_replicas_are_15_hz_and_worker_loss_terminates_round(self):
         self.assertEqual(2, REPLICA_SNAPSHOT_TICKS)
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         worker_connection = _Connection()
@@ -1129,10 +1120,10 @@ class SimulationWorkerStateTests(unittest.TestCase):
         second_connection = _Connection()
         first = Player(
             1, first_connection, ('127.0.0.1', 1001),
-            capabilities=(LEAN_SNAPSHOT_MANIFEST_CAPABILITY,))
+            capabilities=CLIENT_CAPABILITIES)
         second = Player(
             2, second_connection, ('127.0.0.1', 1002), team=2,
-            capabilities=(LEAN_SNAPSHOT_MANIFEST_CAPABILITY,))
+            capabilities=CLIENT_CAPABILITIES)
         state.players = {1: first, 2: second}
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_roster = []
@@ -1171,26 +1162,6 @@ class SimulationWorkerStateTests(unittest.TestCase):
             message.get('type') == 'snapshot'
             for message in second_connection.messages))
 
-    def test_legacy_v5_replica_keeps_manifest_in_every_snapshot(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
-        state.client_build = CLIENT_BUILD_0922
-        state.phase = 'battle'
-        connection = _Connection()
-        legacy = Player(1, connection, ('127.0.0.1', 1000))
-        state.players = {1: legacy}
-        state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
-        state.bot_roster = []
-
-        for _unused in range(3):
-            state.tick_once(1.0 / TICK_HZ)
-
-        snapshots = [
-            message for message in connection.messages
-            if message.get('type') == 'snapshot']
-        self.assertEqual(2, len(snapshots))
-        self.assertTrue(all(
-            'bot_manifest' in message for message in snapshots))
-
     def test_endpoint_send_clamps_server_time_within_each_round(self):
         player_connection = _Connection()
         worker_connection = _Connection()
@@ -1219,7 +1190,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
 
     def test_worker_is_not_a_player_and_survives_round_reset(self):
         state = BattleState(
-            map_name='01_karelia', max_players=1, team_size=1)
+            map_name='01_karelia', max_players=1, team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker, error = state.add_simulation_worker(
             _Connection(), ('127.0.0.1', 1000), _worker_hello())
 
@@ -1258,7 +1229,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertFalse(state.result_receipts)
 
     def test_worker_ready_is_a_separate_loading_barrier(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker, error = state.add_simulation_worker(
             _Connection(), ('127.0.0.1', 1000), _worker_hello())
         self.assertIsNone(error)
@@ -1290,7 +1261,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
                          list(state.round_participants))
 
     def test_loading_worker_disconnect_terminates_without_player_takeover(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker, error = state.add_simulation_worker(
             _Connection(), ('127.0.0.1', 1000), _worker_hello())
         self.assertIsNone(error)
@@ -1326,7 +1297,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertFalse(state.result_receipts)
 
     def test_tick_never_delivers_player_receipts_to_worker(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker_connection = _Connection()
         worker, error = state.add_simulation_worker(
             worker_connection, ('127.0.0.1', 1000), _worker_hello())
@@ -1352,7 +1323,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertIs(worker, state.simulation_worker)
 
     def test_closed_worker_preserves_an_already_finished_battle(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker = SimulationWorker(_Connection(), ('127.0.0.1', 1000))
         state.simulation_worker = worker
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
@@ -1368,7 +1339,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertEqual('', state.worker_failure_reason)
 
     def test_worker_loss_cancels_pending_live_and_publishes_failure(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker_connection = _Connection()
         worker, error = state.add_simulation_worker(
             worker_connection, ('127.0.0.1', 1000), _worker_hello())
@@ -1422,7 +1393,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
             for message in worker_connection.messages))
 
     def test_dead_human_leave_adjudicates_and_notifies_worker_once(self):
-        state = BattleState(map_name='01_karelia', team_size=2)
+        state = BattleState(map_name='01_karelia', team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker_connection = _Connection()
         worker, error = state.add_simulation_worker(
             worker_connection, ('127.0.0.1', 1000), _worker_hello())
@@ -1496,7 +1467,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
             for event in message.get('events', ())))
 
     def test_live_human_disconnect_adjudicates_remaining_bots(self):
-        state = BattleState(map_name='01_karelia', team_size=2)
+        state = BattleState(map_name='01_karelia', team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker, error = state.add_simulation_worker(
             _Connection(), ('127.0.0.1', 1000), _worker_hello())
         self.assertIsNone(error)
@@ -1534,7 +1505,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertEqual(1, receipt['finish_reason'])
 
     def test_live_graceful_leave_adjudicates_remaining_bots(self):
-        state = BattleState(map_name='01_karelia', team_size=2)
+        state = BattleState(map_name='01_karelia', team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker, error = state.add_simulation_worker(
             _Connection(), ('127.0.0.1', 1000), _worker_hello())
         self.assertIsNone(error)
@@ -1580,7 +1551,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         self.assertEqual(2, state.battle_result['winner'])
 
     def test_remaining_bot_adjudication_is_deterministic(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         def forces(team_1, team_2):
             state.bot_manifest = []
@@ -1609,7 +1580,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
         state.round_id = 2
         self.assertEqual(1, state._remaining_bot_winner())
 
-        capture_state = BattleState(map_name='01_karelia')
+        capture_state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         capture_state.phase = 'battle'
         capture_state.simulation_worker = SimulationWorker(
             _Connection(), ('127.0.0.1', 1000))
@@ -1624,7 +1595,7 @@ class SimulationWorkerStateTests(unittest.TestCase):
 class SimulationWorkerSocketTests(unittest.TestCase):
     def setUp(self):
         self.state = BattleState(
-            map_name='01_karelia', max_players=1, team_size=1)
+            map_name='01_karelia', max_players=1, team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.server = ThreadedTCPServer(
             ('127.0.0.1', 0), ClientHandler)
         self.server.game_server = type(
@@ -2290,7 +2261,7 @@ class SimulationWorkerSocketTests(unittest.TestCase):
                 'type', 'protocol', 'client_build', 'player_id', 'name',
                 'vehicle', 'outfits', 'team', 'slot', 'max_health', 'map',
                 'map_pool', 'host_player_id', 'phase', 'round_id',
-                'state_revision', 'spawn', 'bot_authority_id', 'team_size',
+                'state_revision', 'spawn', 'bot_authority_id',
                 'authority_epoch', 'capabilities', 'server_capabilities',
                 'team_sizes', 'lineup_locked', 'team_classes', 'team_class_notice', 'requested_team', 'bot_tier_mode',
                 'bot_skill_mode',

@@ -1,15 +1,15 @@
 """Report 211816: a supported high shoulder is not a vertical obstacle."""
-import math
 import types
 import unittest
 import test_port_0922_battle_runtime as fixtures
 from test_port_0922_world_collision import _Vector
+from runtime_bundle_fixture import with_runtime
 
 
 class NavigationSlopeLaneTests(unittest.TestCase):
     def scene(self, sx=1., sz=1., obstacle=None):
         runtime=fixtures._runtime();runtime.math=types.SimpleNamespace(Vector3=_Vector)
-        battle=fixtures.BattleRuntime(runtime);battle._avatar=runtime.bigworld.avatar
+        battle=with_runtime(fixtures.BattleRuntime(), runtime);battle._avatar=runtime.bigworld.avatar
         calls=[]
         grade=.6 if obstacle=='steep' else .15
         def ground(x,z):return grade*z+(.25+.05*sz*z)*sx*x

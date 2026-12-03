@@ -9,6 +9,7 @@ import test_port_0922_contact_support_navigation as fixtures
 import test_port_0922_bot_runtime as bots
 import test_port_0922_battle_runtime as battle_fixture
 from gui.mods.offline_lan_0922 import vehicle_physics as vp
+from runtime_bundle_fixture import with_runtime
 
 
 class LedgeRecoveryTests(unittest.TestCase):
@@ -112,7 +113,7 @@ class SupportHandbackTests(unittest.TestCase):
 
 class SlopeRotationTests(unittest.TestCase):
     def test_native_rotation_slices_preserve_the_world_support_plane(self):
-        runtime=battle_fixture._runtime();battle=battle_fixture.BattleRuntime(runtime)
+        runtime=battle_fixture._runtime();battle=with_runtime(battle_fixture.BattleRuntime(), runtime)
         battle._avatar=runtime.bigworld.avatar
         battle._destructibles=types.SimpleNamespace(_vehicle_body_bbox=lambda unused:
             ((-1.7,-.4,-3.5),(1.7,1.8,3.2),None))

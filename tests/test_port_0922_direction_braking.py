@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as bt
+import bot_descriptor_resolvers
 from test_port_0922_siege_braking import local_battle
 from test_port_0922_bot_state_codec import _bot_state, STATIC
 from test_port_0922_server_projectiles import lan_server_module as server
@@ -134,7 +135,8 @@ class BotDirectionBrakeTests(unittest.TestCase):
 
 class BrakePublicationTests(unittest.TestCase):
     def test_codec_server_containment_and_contact_prediction_keep_brake_intent(self):
-        identity = dict(id=17, team=1, slot=0, name='test', max_health=1500)
+        identity = dict(id=17, team=1, slot=0, name='test', max_health=1500,
+                        fitting=bot_descriptor_resolvers.wire('ussr:R11_MS-1'))
         for active in (False, True):
             raw = _bot_state(service_brake=active, speed=10., movement_dir=-1., burst_next_index=1)
             decoded = bot_state_codec.decode_row(bot_state_codec.encode_row(raw), STATIC)

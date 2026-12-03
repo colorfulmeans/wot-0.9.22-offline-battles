@@ -11,6 +11,7 @@ from test_port_0922_bot_state_codec import _bot_state, STATIC
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
 from gui.mods.offline_lan_0922 import bot_state_codec
+import bot_descriptor_resolvers
 
 
 class FlankArrivalTests(unittest.TestCase):
@@ -62,7 +63,7 @@ class FlankArrivalTests(unittest.TestCase):
 class FriendlyManoeuvreTests(unittest.TestCase):
     def setUp(self):
         self.module = _load()
-        self.runtime = self.module.BotRuntime(1)
+        self.runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         self.state = dict(id=8, team=1, x=0., y=0., z=0., yaw=0.,
             half_length=3., half_width=1.5, shell_index=0, fire_seq=2)
         self.runtime.states[8] = self.state
@@ -157,7 +158,7 @@ class FriendlyManoeuvreTests(unittest.TestCase):
 class LocalActionFeedbackTests(unittest.TestCase):
 
     def setUp(self):
-        self.runtime = _load().BotRuntime(1)
+        self.runtime = _load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         graph = json.loads((Path(__file__).resolve().parents[1] /
             'navgraphs/86_himmelsdorf_winter.json').read_text())
         self.nav = TerrainNavigator(lambda *unused: 1.1, baked_graph=graph)

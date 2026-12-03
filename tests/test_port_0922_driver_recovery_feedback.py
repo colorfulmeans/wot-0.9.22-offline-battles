@@ -15,6 +15,7 @@ from test_port_0922_bot_runtime import (
     _combat_descriptor, _flat_open_graph, _load,
     _plain_attribute_factors, _spawn_resolver)
 from test_port_0922_world_collision import _Vector, _miss_mat_info_1513
+import bot_descriptor_resolvers
 
 
 class RecoveryAlley:
@@ -116,7 +117,7 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
             return status
 
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=scene.probe, motion_resolver=motion,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,

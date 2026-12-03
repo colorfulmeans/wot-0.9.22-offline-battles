@@ -14,7 +14,17 @@ from gui.mods.offline_lan_0922 import battle_feedback
 from gui.mods.offline_lan_0922.battle_feedback import (
     OBSERVATION_SECONDS, SHELLS_XML_PATH, SIXTH_SENSE_DELAY_SECONDS,
     SixthSenseController, VehicleStatePresenter, gold_shell_names,
-    is_gold_shell, reset_shell_price_cache)
+    is_gold_shell)
+
+
+def _isolate_shell_prices(test):
+    """Give one test an empty process-wide shell price cache."""
+    for patch in (
+            mock.patch.dict(battle_feedback._gold_shell_names, clear=True),
+            mock.patch.object(
+                battle_feedback, '_reported_shell_price_failures', set())):
+        patch.start()
+        test.addCleanup(patch.stop)
 
 
 class _Scheduler(object):
@@ -251,8 +261,7 @@ class ShellPriceTests(unittest.TestCase):
     """``Shell.isGold`` is cell-app only, so the flag comes from item defs."""
 
     def setUp(self):
-        reset_shell_price_cache()
-        self.addCleanup(reset_shell_price_cache)
+        _isolate_shell_prices(self)
 
     def test_gold_priced_shells_come_from_the_exact_resource(self):
         res_mgr = _ResMgr({'_37mm_UBR-160P': 'gold', '_37mm_UBR-167': None})

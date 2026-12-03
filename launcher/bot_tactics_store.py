@@ -27,14 +27,6 @@ for path in (_source, _bundled):
 from gui.mods.offline_lan_0922 import bot_tactics as contract
 from gui.mods.offline_lan_0922 import bot_tactics_runtime as runtime
 
-try:
-    from . import bot_tactics_labels as labels
-except ImportError:
-    import bot_tactics_labels as labels
-
-# Backward-compatible Chinese display lookup; runtime keys stay unchanged.
-MAP_LABELS = {key: labels.map_label(key, 'zh') for key in contract.MAPS}
-
 
 
 def root_path():
@@ -201,19 +193,6 @@ class Store:
                     continue  # not deleted; importing it still reports the error
         return ['Default'] + sorted(set(n for n in result if n.casefold() != 'default'))
 
-    def unique_name(self, name):
-        name = contract._text(name, 48)
-        occupied = {n.casefold() for n in self.names()}
-        if name.casefold() not in occupied:
-            return name
-        index = 1
-        while True:
-            suffix = str(index)
-            candidate = name[:48-len(suffix)] + suffix
-            if candidate.casefold() not in occupied:
-                return candidate
-            index += 1
-
     def profile_path(self, name):
         # Labels need not be safe path components; never use a label as a path.
         name = contract._text(name, 48)
@@ -328,7 +307,7 @@ def graph_data(name):
     if source.is_file() and not getattr(sys, 'frozen', False):
         data = source.read_bytes()
     else:
-        archive = core.client_archive('0.9.22')
+        archive = core.client_archive()
         with zipfile.ZipFile(archive) as pack:
             member = 'mods/configs/offline_lan_0922/navgraphs/' + filename
             info = pack.getinfo(member)

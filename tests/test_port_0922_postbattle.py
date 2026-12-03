@@ -11,6 +11,7 @@ from pathlib import Path
 import unittest
 
 import bot_state_rows
+import bot_descriptor_resolvers
 from unittest import mock
 import zlib
 
@@ -34,6 +35,8 @@ from offline_rewards import compute_offline_rewards
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922 import lan_client as lan_client_module
 from gui.mods.offline_lan_0922.lan_client import LANClient
+import bot_tactics_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class _Socket(object):
@@ -181,6 +184,20 @@ def _receipt(account_key='account-key-123456'):
     return receipt
 
 
+def _wire_receipt(account_key='account-key-123456'):
+    """Return the receipt as the server sends it, with every recorded field."""
+    receipt = _receipt(account_key)
+    receipt.update({'type': 'battle_receipt', 'protocol': 5})
+    rows = receipt['public_results']
+    for stats in [receipt['stats']] + [row['stats'] for row in rows]:
+        for name in lan_client_module.RECEIPT_STAT_NAMES:
+            if name not in lan_client_module.OPTIONAL_RECEIPT_STATS:
+                stats.setdefault(name, 0)
+    for row in rows:
+        row.setdefault('achievements', [])
+    return receipt
+
+
 def _packed_vehicle(receipt):
     """Return the per-vehicle fields #1513's results screen is given."""
     packers = _Packers()
@@ -247,7 +264,7 @@ class PostBattleContractTests(unittest.TestCase):
                 self.assertIn('appliedPremiumXPFactor10', vehicle['xpReplay'].decode())
 
     def test_training_receipt_has_no_rewards_medals_or_lifetime_progress(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.battle_mode = 'training'
@@ -436,26 +453,6 @@ class PostBattleContractTests(unittest.TestCase):
         vehicle = store.progress()['vehicles'][receipt['vehicle']]
         self.assertEqual(0, vehicle['survivedBattles'])
 
-    def test_only_a_battle_watched_to_the_end_opens_results_immediately(self):
-        watched = postbattle_store.PostBattleStore(path=None)
-        watched_receipt = _receipt(watched.account_key)
-        watched_receipt['premature_leave'] = False
-        self.assertTrue(watched.accept(watched_receipt))
-        self.assertTrue(watched.should_show_immediately(
-            watched_receipt['arena_unique_id']))
-        self.assertTrue(watched.acknowledge(
-            watched_receipt['arena_unique_id']))
-        self.assertTrue(watched.should_show_immediately(
-            watched_receipt['arena_unique_id']))
-
-        departed = postbattle_store.PostBattleStore(path=None)
-        departed_receipt = _receipt(departed.account_key)
-        departed_receipt['premature_leave'] = True
-        self.assertTrue(departed.accept(departed_receipt))
-        self.assertFalse(departed.should_show_immediately(
-            departed_receipt['arena_unique_id']))
-        self.assertFalse(departed.should_show_immediately(-1))
-
     def test_offline_reward_is_monotone_and_has_documented_boundaries(self):
         base = compute_offline_rewards({}, False, True)
         damage = compute_offline_rewards({'damage_dealt': 1000}, False, True)
@@ -603,8 +600,6 @@ class PostBattleContractTests(unittest.TestCase):
             self.assertIsNone(restarted.latest_archived_arena())
             self.assertIsNone(restarted.result(receipt['arena_unique_id']))
             self.assertIsNone(restarted.service_message_data(
-                receipt['arena_unique_id']))
-            self.assertFalse(restarted.should_show_immediately(
                 receipt['arena_unique_id']))
 
     def test_the_terminal_write_does_not_carry_the_archived_bodies(self):
@@ -1022,7 +1017,7 @@ class PostBattleContractTests(unittest.TestCase):
             1200, progress['vehicles']['ussr:R11_MS-1']['xp'])
 
     def test_blocked_damage_reaches_the_native_result_and_dossier(self):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         first = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -1139,9 +1134,17 @@ class PostBattleContractTests(unittest.TestCase):
         self.assertEqual([123], store.acked)
 
     def test_wire_receipt_requires_complete_consistent_public_roster(self):
-        receipt = _receipt()
-        receipt.update({'type': 'battle_receipt', 'protocol': 5})
+        receipt = _wire_receipt()
         self.assertTrue(lan_client_module._valid_battle_receipt(receipt))
+        for field in ('stats', 'achievements'):
+            incomplete = json.loads(json.dumps(receipt))
+            if field == 'stats':
+                incomplete['stats'].pop('damage')
+                incomplete['public_results'][0]['stats'].pop('damage')
+            else:
+                incomplete['public_results'][0].pop('achievements')
+            self.assertFalse(
+                lan_client_module._valid_battle_receipt(incomplete), field)
 
         large_arena = json.loads(json.dumps(receipt))
         large_arena['arena_unique_id'] = (
@@ -1165,6 +1168,7 @@ class PostBattleContractTests(unittest.TestCase):
             'health': 100, 'death_reason': -1,
             'killer_kind': '', 'killer_id': 0,
             'is_team_killer': False, 'xp': 0, 'stats': enemy_stats,
+            'achievements': [],
         })
         detailed['interactions'] = [_interaction(
             direct_hits=1, damage=240)]
@@ -1243,7 +1247,7 @@ class PostBattleContractTests(unittest.TestCase):
         self.assertEqual((60002, b'Atlas-17'), bot_state_rows.bots(common)[3])
 
     def test_server_receipt_survives_graceful_early_leave_and_is_idempotent(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.round_id = 7
@@ -1263,8 +1267,6 @@ class PostBattleContractTests(unittest.TestCase):
         self.assertEqual(receipt, _latest_receipt(state, player.account_key))
 
     def test_exit_warning_and_watching_are_separate_receipt_facts(self):
-        from gui.mods.offline_lan_0922 import offline_services
-
         for action, alive, abandoned, watched in (
                 ('leave', True, True, False),
                 ('leave', False, False, False),
@@ -1276,7 +1278,7 @@ class PostBattleContractTests(unittest.TestCase):
                 ('finish', True, False, True),
                 ('finish', False, False, True)):
             with self.subTest(action=action, alive=alive):
-                state = BattleState(map_name='01_karelia')
+                state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
                 state.client_build = CLIENT_BUILD_0922
                 state.phase = 'battle'
                 player = Player(1, _Socket(), ('127.0.0.1', 1),
@@ -1341,8 +1343,6 @@ class PostBattleContractTests(unittest.TestCase):
                 self.assertEqual(1 if abandoned else 2,
                     snapshot['dailyMissions']['progress']['participate3']['battles'])
                 self.assertEqual([], snapshot['dailyMissions']['claimed'])
-                self.assertEqual(watched, store.should_show_immediately(
-                    receipt['arena_unique_id']))
                 stats = store.progress()['vehicles'][player.vehicle]
                 self.assertEqual(int(alive and watched), stats['survivedBattles'])
                 packed = _packed_vehicle(receipt)
@@ -1350,7 +1350,7 @@ class PostBattleContractTests(unittest.TestCase):
                 self.assertEqual(watched, packed['watchedBattleToTheEnd'])
 
     def test_server_receipt_reuses_complete_round_roster_and_statistics(self):
-        state = BattleState(map_name='01_karelia', team_size=2)
+        state = BattleState(map_name='01_karelia', team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         first = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -1408,7 +1408,7 @@ class PostBattleContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = str(Path(folder) / 'server_receipts.json')
             state = BattleState(
-                map_name='01_karelia', receipt_state_path=path)
+                map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             state.client_build = CLIENT_BUILD_0922
             state.phase = 'battle'
             first = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -1430,7 +1430,7 @@ class PostBattleContractTests(unittest.TestCase):
                 state, second.account_key)['receipt_id']
 
             restarted = BattleState(
-                map_name='01_karelia', receipt_state_path=path)
+                map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             first_receipt = _latest_receipt(
                 restarted, first.account_key)
             self.assertEqual(1, len(first_receipt['interactions']))
@@ -1464,7 +1464,7 @@ class PostBattleContractTests(unittest.TestCase):
                 10, {'receipt_id': first_id}))
 
             after_first_ack = BattleState(
-                map_name='01_karelia', receipt_state_path=path)
+                map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             self.assertEqual(
                 [second.account_key],
                 [receipt['account_key']
@@ -1473,11 +1473,11 @@ class PostBattleContractTests(unittest.TestCase):
             self.assertTrue(after_first_ack.acknowledge_result_receipt(
                 11, {'receipt_id': second_id}))
             fully_acked = BattleState(
-                map_name='01_karelia', receipt_state_path=path)
+                map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             self.assertEqual([], list(fully_acked.result_receipts))
 
     def _ledger_battle(self, path, account_key):
-        state = BattleState(map_name='01_karelia', receipt_state_path=path)
+        state = BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.players = {1: Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
                                    team=1, account_key=account_key)}
         state.client_build = CLIENT_BUILD_0922
@@ -1516,7 +1516,7 @@ class PostBattleContractTests(unittest.TestCase):
                              sleep.call_args_list)
             receipt_id = _latest_receipt(state, account_key)['receipt_id']
             restarted = BattleState(
-                map_name='01_karelia', receipt_state_path=path)
+                map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             self.assertEqual([receipt_id], [
                 receipt['receipt_id']
                 for receipt in _account_receipts(restarted, account_key)])
@@ -1552,7 +1552,7 @@ class PostBattleContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = str(Path(folder) / 'server_receipts.json')
             state = BattleState(
-                map_name='01_karelia', receipt_state_path=path)
+                map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             account_key = 'a' * 32
             player = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
                             team=1, account_key=account_key)
@@ -1571,7 +1571,7 @@ class PostBattleContractTests(unittest.TestCase):
                 state, account_key)['receipt_id']
 
             restarted = BattleState(
-                map_name='01_karelia', receipt_state_path=path)
+                map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             self.assertEqual(
                 [first_id, second_id],
                 [receipt['receipt_id'] for receipt in
@@ -1589,7 +1589,7 @@ class PostBattleContractTests(unittest.TestCase):
                 rejoined.conn.payloads[-1].decode('utf-8'))['receipt_id'])
 
     def test_dead_player_and_native_finish_reason_reach_receipt(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         player = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -1603,7 +1603,7 @@ class PostBattleContractTests(unittest.TestCase):
         self.assertEqual(2, receipt['death_reason'])
 
     def test_disconnected_participant_keeps_receipt_for_waiting_reconnect(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         first = Player(1, _Socket(), ('127.0.0.1', 1), name='A', team=1,
@@ -1636,6 +1636,7 @@ class PostBattleContractTests(unittest.TestCase):
                 'max_health': first.max_health, 'outfits': {},
                 'vehicle_compact_descr': 'dGVzdA==',
                 'effective_params': effective_params(),
+                'marks_on_gun': 0,
             })
         self.assertIsNone(error)
         self.assertEqual(original,
@@ -1656,7 +1657,7 @@ class PostBattleContractTests(unittest.TestCase):
             account_key = 'a' * 32
 
             state = BattleState(map_name='01_karelia', team_size=1,
-                                receipt_state_path=ledger)
+                                receipt_state_path=ledger, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             state.client_build = CLIENT_BUILD_0922
             state.phase = 'battle'
             player = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -1685,7 +1686,7 @@ class PostBattleContractTests(unittest.TestCase):
             # Next launch: a fresh server process recovers the ledger and the
             # welcome path hands the receipt to the reconnecting account.
             relaunched = BattleState(map_name='01_karelia', team_size=1,
-                                     receipt_state_path=ledger)
+                                     receipt_state_path=ledger, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             self.assertEqual(
                 minted['receipt_id'],
                 _latest_receipt(relaunched, account_key)['receipt_id'])
@@ -1705,9 +1706,6 @@ class PostBattleContractTests(unittest.TestCase):
             self.assertEqual(1, client.progress()['battles'])
             self.assertEqual([minted['arena_unique_id']],
                              client.pending_arenas())
-            # A premature leave never steals focus with the results window.
-            self.assertFalse(client.should_show_immediately(
-                minted['arena_unique_id']))
             self.assertTrue(relaunched.acknowledge_result_receipt(
                 rejoined.player_id, {'receipt_id': minted['receipt_id']}))
             self.assertEqual([], _account_receipts(relaunched, account_key))
@@ -1753,17 +1751,11 @@ class PostBattleContractTests(unittest.TestCase):
             self.assertEqual(postbattle_store.MAX_HISTORY, sum(
                 'account_key' in row for row in store._history))
             self.assertEqual(arenas[-1], store.latest_archived_arena())
-            # ``should_show_immediately`` answers from the archived body, so
-            # it is true only while the result can still be served.
-            for arena in arenas[-postbattle_store.MAX_HISTORY:]:
-                self.assertTrue(store.should_show_immediately(arena))
-            for arena in arenas[:-postbattle_store.MAX_HISTORY]:
-                self.assertFalse(store.should_show_immediately(arena))
             # Every battle still counted exactly once towards progress.
             self.assertEqual(len(arenas), store.progress()['battles'])
 
     def test_two_live_players_cannot_share_one_receipt_identity(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         account_key = 'a' * 32
         hello = {
             'client_build': CLIENT_BUILD_0922,
@@ -1781,6 +1773,7 @@ class PostBattleContractTests(unittest.TestCase):
             'max_health': 100, 'outfits': {},
             'vehicle_compact_descr': 'dGVzdA==',
             'effective_params': effective_params(),
+            'marks_on_gun': 0,
         }
         first, error = state.add_player(
             _Socket(), ('127.0.0.1', 1), hello)
@@ -1799,7 +1792,7 @@ class PostBattleContractTests(unittest.TestCase):
         self.assertIsNone(error)
 
     def test_arena_id_is_shared_by_round_time_based_and_unique_next_round(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         first = Player(1, _Socket(), ('127.0.0.1', 1), name='A', team=1,
@@ -1827,7 +1820,7 @@ class PostBattleContractTests(unittest.TestCase):
             state, second.account_key)))
 
     def test_two_humans_keep_distinct_season_outfits_and_bots_are_empty(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         first_raw = b'first-winter-outfit'
         second_raw = b'second-winter-outfit'
         first = Player(1, _Socket(), ('127.0.0.1', 1), name='A',
@@ -1840,20 +1833,25 @@ class PostBattleContractTests(unittest.TestCase):
         second_public = state._public_player(second)
         self.assertNotEqual(first_public['outfits'], second_public['outfits'])
 
-        battle = BattleRuntime(object())
+        battle = with_runtime(BattleRuntime(), object())
         battle._arena_outfit_season = lambda: 2
         self.assertEqual(first_raw,
                          battle._remote_outfit(first_public, 'player'))
         self.assertEqual(second_raw,
                          battle._remote_outfit(second_public, 'player'))
-        self.assertEqual('', battle._remote_outfit(first_public, 'bot'))
+        # A Bot presents its fitting's outfit, never a published human row.
+        bot = dict(first_public)
+        bot_descriptor_resolvers.present(battle, bot)
+        self.assertEqual('', battle._remote_outfit(bot, 'bot'))
         self.assertEqual('', battle._remote_outfit({}, 'player'))
 
         lean = state._public_player(first, include_outfits=False)
         self.assertNotIn('outfits', lean)
         client = LANClient('127.0.0.1', 28782, 'A', first.vehicle)
-        client._remember_player_outfits((first_public, second_public))
-        inherited = client._remember_player_outfits((lean,))[0]
+        client._commit_player_static_inputs(client._prepare_player_static_inputs(
+            (first_public, second_public), allow_lean=True))
+        inherited = client._commit_player_static_inputs(
+            client._prepare_player_static_inputs((lean,), allow_lean=True))[0]
         self.assertEqual(first_public['outfits'], inherited['outfits'])
 
         state.client_build = CLIENT_BUILD_0922
@@ -1866,7 +1864,7 @@ class PostBattleContractTests(unittest.TestCase):
         self.assertNotIn('outfits', snapshot['players'][0])
 
     def test_result_receipt_is_sent_once_per_connection_and_on_reconnect(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         account_key = 'a' * 32
         receipt = _receipt(account_key)
         receipt['type'] = 'battle_receipt'
@@ -1902,7 +1900,7 @@ class PostBattleContractTests(unittest.TestCase):
         self.assertEqual(1, len(socket_two.payloads))
 
     def test_terminal_tick_queues_current_receipt_before_result_state(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         account_key = 'a' * 32
@@ -1947,7 +1945,7 @@ class PostBattleContractTests(unittest.TestCase):
             reconnect.conn.payloads[-1].decode('utf-8'))['receipt_id'])
 
     def test_server_receipt_history_is_bounded_across_account_churn(self):
-        state = BattleState(map_name='01_karelia')
+        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         for index in range(MAX_RESULT_RECEIPTS + 1):

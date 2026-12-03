@@ -20,6 +20,7 @@ sys.path.insert(0, str(CLIENT_SCRIPTS))
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.entities.remote_vehicle import \
     collide_vehicle_at_matrix
+import bot_descriptor_resolvers
 
 
 EPSILON = 1.0e-8
@@ -399,10 +400,8 @@ class SolidCollisionOracleTests(unittest.TestCase):
             {'parent': name, 'entity': name}
             for name in ('chassis', 'hull', 'turret', 'gun')]}
 
-        for mode, local in (('ap', False), ('ap', True),
-                            ('he_direct', False), ('he_direct', True),
-                            ('he_splash', False)):
-            with self.subTest(mode=mode, local=local):
+        for mode in ('ap', 'he_direct'):
+            with self.subTest(mode=mode):
                 battle, unused_bigworld = _battle()
                 battle._worker_mode = True
                 battle._runtime.math.Matrix = Matrix
@@ -423,18 +422,14 @@ class SolidCollisionOracleTests(unittest.TestCase):
                     (getattr(descriptor, name), Matrix(), True)
                     for name in ('chassis', 'hull', 'turret', 'gun'))
                 record = {'engine_id': 55, 'network_id': 17, 'kind': 'bot',
-                          'native_remote': not local, 'local': local,
-                          'ready': True,
+                          'local': True, 'ready': True,
                           'state': {'health': 1000, 'alive': True}}
+                bot_descriptor_resolvers.present(battle, record['state'])
                 battle._records = {'bot:17': record}
                 battle._server_entity = lambda entity_id: (
                     target if entity_id == 55 else source)
-                battle._remote_factory = types.SimpleNamespace(
-                    projectile_collision_matrices=lambda *unused: (
-                        self._matrix(*body_pose), self._matrix(*chassis_pose)))
-                if local:
-                    battle._local_matrix = self._matrix(*chassis_pose)
-                    battle._local_body_pose = lambda: self._matrix(*body_pose)
+                battle._local_matrix = self._matrix(*chassis_pose)
+                battle._local_body_pose = lambda: self._matrix(*body_pose)
                 event = _event()
                 if mode != 'ap':
                     event['source_shot']['shell'].update(
@@ -491,18 +486,9 @@ class SolidCollisionOracleTests(unittest.TestCase):
                         mock.patch.object(combat_rules, 'damage', return_value=390), \
                         mock.patch.object(critical_damage, 'propose_direct', side_effect=critical), \
                         mock.patch.object(critical_damage, 'propose_explosion', side_effect=critical):
-                    if mode == 'he_splash':
-                        battle._projectile_historic_pose = lambda *unused: {'x': 11., 'y': -4.7, 'z': 7.5}
-                        battle._projectile_he_blast_contact = lambda *args, **kwargs: {
-                            'damage': 390, 'collisions': [collision],
-                            'point': START, 'direction': _oracle_subtract(END, START)}
-                        effects = battle._projectile_splash_effects(
-                            meta, START, None, state={'cursor_time': 0.})
-                        self.assertEqual(1, len(effects))
-                    else:
-                        effect = battle._projectile_direct_effect(
-                            meta, {'start': START, 'distance': 5.}, terminal)
-                        self.assertEqual(390, effect['damage'])
+                    effect = battle._projectile_direct_effect(
+                        meta, {'start': START, 'distance': 5.}, terminal)
+                    self.assertEqual(390, effect['damage'])
 
     def test_missing_live_critical_body_does_not_invent_interior_geometry(self):
         from test_port_0922_battle_projectiles import _battle, _Vector
@@ -517,7 +503,7 @@ class SolidCollisionOracleTests(unittest.TestCase):
             typeDescriptor=types.SimpleNamespace(),
             getComponents=mock.Mock(side_effect=AssertionError('stale native frame')))
         layout = {'valid': True, 'targets': [{'parent': 'hull'}]}
-        for record in ({'native_remote': True}, {'local': True}):
+        for record in ({'local': False}, {'local': True}):
             with self.subTest(record=record):
                 proxy = battle._projectile_live_critical_target(record, target)
                 shadow = critical_damage._CriticalProposalVehicle(proxy)

@@ -269,7 +269,7 @@ class NavigationSoftObstacleTests(unittest.TestCase):
             path = nav.paths[key]
             original_index = state['index']
             original_target = state['last_target']
-            nav.grid.invalidate_native_review()
+            nav.grid._native_review_cache.clear()
             # Recheck while the admitted command is still current. Holding the
             # same pose for many seconds would legitimately trigger recovery.
             for now in (0.2, 0.3, 0.4):
@@ -291,6 +291,6 @@ class NavigationSoftObstacleTests(unittest.TestCase):
                 value['modules'][73]['health'] = 1000000.0
                 return value
             with mock.patch.object(cache, 'getDescByFilename', side_effect=hardened):
-                nav.grid.invalidate_native_review()
+                nav.grid._native_review_cache.clear()
                 self.assertEqual(goal, target(0.6, 24))
                 self.assertIs(path, nav.paths.get(key))

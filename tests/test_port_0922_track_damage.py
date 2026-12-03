@@ -282,11 +282,11 @@ class LocalContactTests(unittest.TestCase):
 class BulkHealthFactorTests(unittest.TestCase):
 
     def setUp(self):
-        track_damage.reset_caches()
+        track_damage._bulk_health_cache.clear()
         track_damage.reset_diagnostics()
 
     def tearDown(self):
-        track_damage.reset_caches()
+        track_damage._bulk_health_cache.clear()
         track_damage.reset_diagnostics()
 
     def test_a_descriptor_that_already_carries_the_factor_wins(self):
@@ -364,7 +364,7 @@ class BulkHealthFactorTests(unittest.TestCase):
 
     def test_an_absent_or_impossible_factor_stays_unresolved(self):
         for value in (0.0, -3.0, float('nan')):
-            track_damage.reset_caches()
+            track_damage._bulk_health_cache.clear()
             self.assertIsNone(track_damage.bulk_health_factor(
                 _descriptor(), _t110e4_res_mgr(factor=value)))
 

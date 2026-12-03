@@ -88,7 +88,6 @@ class RecoveryCommitTests(unittest.TestCase):
         self.assertEqual(16., state['z'])
         self.assertNotIn(11, runtime._decision_cache)
         self.assertNotIn(11, runtime._motion_probe_cache)
-        self.assertTrue(state['_committed_corridor']['retry_feedback'])
         driver = runtime.adapter.driver
         memory = driver.states[11]
         receipt = memory['failure_receipts'][-1]

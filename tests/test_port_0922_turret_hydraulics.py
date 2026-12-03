@@ -8,6 +8,7 @@ from test_port_0922_battle_runtime import (
 from test_port_0922_turret_obstacles import BoxTester, descriptor, row
 from gui.mods.offline_lan_0922 import shot_geometry
 from gui.mods.offline_lan_0922.entities.detached_turret import DetachedTurretObstacles
+from runtime_bundle_fixture import with_runtime
 
 
 class RigidMatrix:
@@ -61,7 +62,7 @@ class LocalTurretHydraulicTests(unittest.TestCase):
     def battle(self):
         runtime = _runtime()
         runtime.math.Matrix = RigidMatrix
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._local_position = (0, 3.2, 0)
         battle._local_yaw = 0.4
         battle._local_pitch = 0.0
@@ -73,7 +74,7 @@ class LocalTurretHydraulicTests(unittest.TestCase):
         relative.translation = _Vector(0, 0.3, 0.15)
         battle._local_siege_body_matrix = types.SimpleNamespace(a=relative)
         battle._local_pose_matrix = types.SimpleNamespace(a=battle._local_siege_body_matrix)
-        battle._sender = types.SimpleNamespace(aim_pitch=0.6, gun_pitch=0.0)
+        battle._sender = types.SimpleNamespace(aim_pitch=0.6, gun_pitch=0.0, aim_point=None)
         battle._turret_server_time_ms = lambda: 4000
         battle._detached_turret_obstacles = DetachedTurretObstacles(runtime.math)
         distant = row(rest=(100, 1, 100))

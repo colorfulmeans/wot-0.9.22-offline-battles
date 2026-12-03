@@ -38,8 +38,9 @@ reaches for it at all.  That is what turns one probability into a ladder, so
 a stronger roster does not merely hesitate less often, it has strictly more
 tactics available.  An onset of zero is the original behaviour exactly.
 
-Every draw is seeded from stable round, Bot and target identity, so authority
-takeover reproduces the same gunner rather than re-rolling one mid-engagement.
+Every draw is seeded from stable round, Bot and target identity, so a
+recomputed draw reproduces the same gunner rather than re-rolling one
+mid-engagement.
 The radius law matches ``bot_runtime._dispersed_barrel_angles`` so the project
 keeps one truncated-half-normal idiom instead of two.
 """
@@ -400,11 +401,6 @@ def resolve_rating(mode, round_id, team, slot):
     return _interpolate(_MODE_RATING_POINTS[mode], roll)
 
 
-def resolve_skill(mode, round_id, team, slot):
-    """Return the tier name labelling one roster slot's drawn rating."""
-    return skill_for_rating(resolve_rating(mode, round_id, team, slot))
-
-
 def capability_onset(capability):
     """Return the rating at which one capability starts to appear at all."""
     return normalize_rating(CAPABILITY_ONSETS.get(capability, 0.0))
@@ -439,7 +435,7 @@ def capability_allowed(rating, capability, *occasion):
     an aiming epoch or a cover-manoeuvre instance gives a Bot that hesitates;
     seeding it with the round and slot latches the answer for the battle.
     Nothing is stored either way, so the planner may recompute an order every
-    tick and an authority takeover cannot make a Bot change its mind.
+    tick without making a Bot change its mind.
 
     A rating of 0 never succeeds and a rating of 1 always does, so the ends
     of a preset stay honest.  In between, a capability with an onset above 0

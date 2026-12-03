@@ -146,7 +146,6 @@ class Checker(object):
         assert [row[0] for row in rows] == owner_ids, (label, 'Owner order changed')
         old_active, new_active = set(prior), set(prior)
         old_current, new_current = set(), set()
-        old_cooldowns, new_cooldowns = {}, {}
         old_trace, new_trace = [], []
         frame_events = 0
         old_probe, new_probe = self.probe(old_trace, mode), self.probe(new_trace, mode)
@@ -162,13 +161,12 @@ class Checker(object):
                 peer['vz'] or peer.get('push_yaw') for peer in peers), name+'.active_peer')
             alive = own.get('alive', True)
             common = dict(now=1. if alive else None, dt=dt)
-            old = source.resolve_tank(own, peers, ram_cooldowns=old_cooldowns,
-                active_ram_contacts=old_active, contact_armor_probe=old_probe, **common)
+            old = source.resolve_tank(own, peers, active_ram_contacts=old_active,
+                contact_armor_probe=old_probe, **common)
             old.update(physical[own['id']])
             old.pop('responses', None)
             new = source.finalize_contact_row(own, by_id, row, now=common['now'],
-                ram_cooldowns=new_cooldowns, active_ram_contacts=new_active,
-                contact_armor_probe=new_probe)
+                active_ram_contacts=new_active, contact_armor_probe=new_probe)
             if not alive:
                 # Worker wreck consumer uses physical response only and never
                 # feeds resolve_tank's compatibility contact set back to state.
@@ -176,7 +174,6 @@ class Checker(object):
                 new.pop('contacts', None)
             self.equal(new, old, name+'.settlement')
             if alive:
-                old_cooldowns, new_cooldowns = old['cooldowns'], new['cooldowns']
                 old_current.update(old['contacts'])
                 new_current.update(new['contacts'])
                 old_active = set(prior) | old_current
@@ -186,7 +183,6 @@ class Checker(object):
             frame_events += len(new['ram_events'])
         self.equal(new_trace, old_trace, label+'.ordered_armor')
         self.equal(new_current, old_current, label+'.frame_contacts')
-        self.equal(new_cooldowns, old_cooldowns, label+'.cooldowns')
         assert inputs == before, (label, 'Settlement mutated frozen inputs')
         self.armor_queries += len(new_trace)
         self.cases += 1

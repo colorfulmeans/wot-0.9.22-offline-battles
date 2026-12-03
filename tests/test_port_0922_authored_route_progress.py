@@ -40,18 +40,6 @@ class AuthoredRouteProgressTests(unittest.TestCase):
                 self.assertTrue(search.result)
                 self.assertTrue(all(point[2] == 24.0 for point in search.result))
 
-    def test_live_ground_planning_does_not_zigzag_across_a_legal_plane(self):
-        navigator = TerrainNavigator(lambda x, z, hint: x * 0.30,
-            bounds=(0.0, 0.0, 44.0, 8.0), cell_size=4.0)
-        navigator.grid._smooth = lambda path, *args: path
-        for start, goal in [((0.0, 0.0, 4.0), (44.0, 13.2, 4.0)),
-                            ((44.0, 13.2, 4.0), (0.0, 0.0, 4.0))]:
-            search = navigator.grid.begin_plan(start, goal)
-            while not search.done:
-                search.step(256)
-            self.assertTrue(search.result)
-            self.assertTrue(all(point[2] == 4.0 for point in search.result))
-
     def test_reported_centurion_pose_selects_a_forward_supported_descent(self):
         navigator = TerrainNavigator(lambda *unused: None,
             baked_graph=load_graph('29_el_hallouf', str(fixtures.ROOT)))

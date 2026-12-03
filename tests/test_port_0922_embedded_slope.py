@@ -3,6 +3,7 @@ import math
 import unittest
 from unittest import mock
 import test_port_0922_bot_runtime as harness
+import bot_descriptor_resolvers
 
 class EmbeddedSlopeTests(unittest.TestCase):
     def setUp(self):
@@ -10,7 +11,8 @@ class EmbeddedSlopeTests(unittest.TestCase):
         self.fixture.setUp()
         self.module = self.fixture.module
         self.calls = []
-        self.runtime = self.module.BotRuntime(1, physics_ground_probe=self.ground)
+        self.runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=self.ground)
+        self.runtime.adapter = harness._installed_adapter(self.runtime)
         self.runtime._suspension_params[22] = None
         self.runtime._detail_tier = lambda state: 2
         self.runtime._turret_motion_probe = mock.Mock(return_value=True)
@@ -105,7 +107,7 @@ class EmbeddedSlopeTests(unittest.TestCase):
     def test_rejected_full_roster_pose_samples_still_respect_frame_budget(self):
         calls = []
         runtime = self.module.BotRuntime(1,
-            descriptor_resolver=lambda unused: harness._combat_descriptor(),
+            **bot_descriptor_resolvers.resolvers(lambda unused: harness._combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: harness._FixedAdapter(
                 self.fixture._stationary_command()),
             direction_probe=lambda *args: {'clear': True, 'slope': 0.},

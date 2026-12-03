@@ -15,6 +15,7 @@ class RicochetEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.battle=BattleRuntime.__new__(BattleRuntime)
         self.battle._start_message={'round_id':2}
+        self.battle._ricochet_evidence_budget=None
         self.material=types.SimpleNamespace(kind=17,armor=100.,vehicleDamageFactor=1.)
         self.contact=dict(component='vehicleHull',distance=.4,material=self.material,
             result=0,layer='structural',angle_cos=.1,effective_armor=1000.,piercing=200.)

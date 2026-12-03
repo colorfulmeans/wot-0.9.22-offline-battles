@@ -6,7 +6,6 @@ or Windows engine execution is claimed.
 """
 import contextlib
 import json
-import math
 from pathlib import Path
 import sys
 import types
@@ -17,6 +16,7 @@ import test_port_0922_battle_runtime as runtime_fixture
 import test_port_0922_destructibles as destructible_fixture
 from test_port_0922_destructibles import _Vector, _ItemMatrix, _Manager, _catalog
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
+from runtime_bundle_fixture import with_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 HOUSE = 'content/Buildings/bldAF_001_vhouse/normal/lod0/bldAF_001_vhouse1.model'
@@ -92,7 +92,7 @@ class BotDestructibleApproachTests(unittest.TestCase):
             wg_getDestructibleMatrix=mock.Mock(return_value=matrix),
             wg_getDestructibleEffectCategory=mock.Mock(return_value=4),
             time=lambda: 10.0)
-        battle = runtime_fixture.BattleRuntime(runtime_fixture._runtime())
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime_fixture._runtime())
         battle._runtime.bigworld = bigworld
         battle._runtime.math = math_module
         battle._avatar = types.SimpleNamespace(spaceID=1)
@@ -260,18 +260,6 @@ class BotDestructibleApproachTests(unittest.TestCase):
             self.assertFalse(result['clear'], result)
             self.assertGreater(result['slope'], 0.48)
             self.assertNotIn((22, 0), getattr(sensor, 'g_offh_destr_instances', {}))
-
-    def test_reachable_roof_deck_is_not_removed_from_the_approach_sample(self):
-        with self.scene(registered=True) as f:
-            top = max(box[4] for box in
-                sensor._destructible_catalog['resources'][HOUSE.lower()]['boxes'])
-            start, end = _Vector(0, top+3, 4), _Vector(0, top-5, 4)
-            hit = f.bigworld.wg_collideSegment(1, start, end, 0)
-            before = len(f.rays)
-            self.assertIs(hit, sensor.planning_support_below_soft_roof(
-                1, start, end, hit, top+0.1, 0.0, f.descriptor,
-                kinetic_speed=20.0, recast_budget=[24]))
-            self.assertEqual(before, len(f.rays))
 
     def test_reverse_and_forward_planning_ignore_the_same_confirmed_structure(self):
         with self.scene(health=30.0, speed_cap=10.0) as f:

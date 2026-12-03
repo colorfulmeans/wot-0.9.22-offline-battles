@@ -529,7 +529,7 @@ def _require_target(game_root, require_closed=False, is_running=None):
     if not status.get("has_executable"):
         raise VehicleOverlayError(
             "Select the folder that contains %s." % core.GAME_EXECUTABLE)
-    if status.get("client") != core.PORT_0_9_22:
+    if not status.get("supported"):
         raise VehicleOverlayError(
             "Vehicle data editing requires the exact supported 0.9.22 client.")
     package_path = os.path.join(
@@ -746,23 +746,6 @@ def _validate_original(value, rule):
             value.value_type != packed_xml.TYPE_INTEGER):
         raise VehicleOverlayError(
             "This field does not use the required Packed integer type.")
-
-
-def list_vehicle_members(game_root):
-    """List source package members that the editor can safely address."""
-    unused_status, package_path = _require_target(game_root)
-    try:
-        with zipfile.ZipFile(package_path, "r") as archive:
-            counts = {}
-            for info in archive.infolist():
-                name = info.filename
-                if (_COMPONENT_MEMBER.fullmatch(name) is not None or
-                        _VEHICLE_MEMBER.fullmatch(name) is not None):
-                    counts[name] = counts.get(name, 0) + 1
-    except (IOError, OSError, ValueError, zipfile.BadZipFile) as error:
-        raise VehicleOverlayError(
-            "The original scripts.pkg member list is unreadable: %s" % error)
-    return sorted(name for name, count in counts.items() if count == 1)
 
 
 def list_vehicle_choices(game_root):
@@ -1547,13 +1530,6 @@ def list_vehicle_field_choices(game_root, vehicle_member):
         0 if record['fieldPath'].endswith('/clip/rate') else 1 if record['fieldPath'].endswith('/burst/count') else 2,
         record['fieldLabel'],
         record["member"], record["fieldPath"]))
-
-
-def list_editable_fields(game_root, member):
-    """List existing allowlisted fields and their original contracts."""
-    unused_status, package_path = _require_target(game_root)
-    unused_data, root = _read_source_member(package_path, member)
-    return _editable_fields_from_root(member, root)
 
 
 def _manifest_scalar(value):
@@ -3309,39 +3285,6 @@ def vehicle_overlay_digest(game_root, is_running=None):
     except (IOError, OSError) as error:
         raise VehicleOverlayError(
             "vehicle_overlays.json is unreadable: %s" % error)
-
-
-def active_vehicle_overlay(game_root, is_running=None):
-    """Return ``(manifest, {member: bytes}, digest)`` of the installed overlay.
-
-    ``(None, {}, '')`` means no launcher-owned overlay is installed.  Every
-    member is re-read and checked against the manifest checksum, so the caller
-    can safely hand the payload to the room server.
-    """
-    status, unused_package = _require_target(game_root, is_running=is_running)
-    manifest, exists = _load_manifest(status["path"])
-    if not exists or not manifest["members"]:
-        return None, {}, ""
-    root = os.path.join(status["path"], *OVERLAY_ROOT.split("/"))
-    payload = {}
-    for entry in manifest["members"]:
-        member = entry["sourceMember"]
-        path = os.path.join(root, *member.split("/"))
-        if os.path.islink(path) or not os.path.isfile(path):
-            raise VehicleOverlayError(
-                "The installed overlay member is missing: %s" % member)
-        try:
-            data = _read_file(path)
-        except (IOError, OSError) as error:
-            raise VehicleOverlayError(
-                "The installed overlay member is unreadable: %s (%s)" %
-                (member, error))
-        if _sha256(data) != entry["overlaySha256"]:
-            raise VehicleOverlayError(
-                "The installed overlay member was changed: %s" % member)
-        payload[member] = data
-    digest = _sha256(_read_file(manifest_path(status["path"])))
-    return manifest, payload, digest
 
 
 def install_vehicle_overlay(game_root, manifest, members, is_running=None):

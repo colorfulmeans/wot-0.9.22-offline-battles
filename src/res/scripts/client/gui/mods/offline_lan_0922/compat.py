@@ -189,7 +189,7 @@ def _run_model_pose_step(compatibility, appearance, phase, original, args, kwarg
 def sample_pending_battle_models(compatibility):
     """Use the existing battle frame after corpse effects LOD stops ticking."""
     from gui.mods.offline_lan_0922.native_input_diagnostics import detailed_enabled
-    if not detailed_enabled() or compatibility is None:
+    if not detailed_enabled():
         return
     try:
         pending = getattr(compatibility, '_battle_model_pose_pending', {})
@@ -2486,19 +2486,18 @@ class OfflineCompatibility(object):
                 avatar, get_instantaneous)
 
         def avatar_auto_aim(avatar, target):
-            """Admit the private remote Vehicle to the stock lock lifecycle.
+            """Lock the outlined remote Vehicle through the stock lifecycle.
 
-            ``BigWorld.target()`` cannot return our Python gameplay adapter:
-            its rendered owner is an ``OfflineEntity``.  The battle runtime
+            A native remote Vehicle has empty ``targetCaps``, so
+            ``BigWorld.target()`` never returns one.  The battle runtime
             therefore publishes the vehicle selected by the same precise ray
-            that owns the outline.  Once admitted, keep #1513's native state,
+            that owns the outline, and a lock-target key without a stock
+            target locks that candidate.  #1513 keeps its native state,
             aiming mode, gun-rotator mode and sound notification sequence.
             """
             if not compatibility._battle_active:
                 return compatibility._original_avatar_auto_aim(
                     avatar, target)
-            current_id = compatibility._original_avatar_getattribute(
-                avatar, '_PlayerAvatar__autoAimVehID')
             candidate = compatibility._target_lock_candidate
             caller_code = sys._getframe(1).f_code
             is_lock_input = (
@@ -2512,45 +2511,7 @@ class OfflineCompatibility(object):
                 compatibility._target_lock_input_avatar = None
                 if target is None and candidate is not None:
                     target = candidate
-            # Map a native selection back to the gameplay adapter that owns
-            # it.  ``target`` must be a live entity: a native remote candidate
-            # has no ``bw_entity``, so without the explicit None test stock's
-            # own ``autoAim(None)`` unlock would match that missing attribute
-            # and silently lock whatever the crosshair last outlined.
-            if (candidate is not None and target is not None and
-                    target is getattr(candidate, 'bw_entity', None)):
-                target = candidate
-            if not bool(getattr(
-                    target, '_offlineLANPresentation', False)):
-                return compatibility._original_avatar_auto_aim(
-                    avatar, target)
-
-            alive = getattr(target, 'isAlive')
-            alive = alive() if callable(alive) else bool(alive)
-            rejected = (
-                int(getattr(target, 'id')) == int(current_id) or
-                int(getattr(target, 'team')) == int(getattr(avatar, 'team')) or
-                not alive)
-            if rejected:
-                if current_id:
-                    # Let stock #1513 own the full unlock transition,
-                    # including its aimingInfo convergence timestamp/factor.
-                    return compatibility._original_avatar_auto_aim(
-                        avatar, None)
-                return None
-
-            vehicle_id = int(target.id)
-            setattr(avatar, '_PlayerAvatar__autoAimVehID', vehicle_id)
-            avatar.cell.autoAim(vehicle_id)
-            aiming_mode = runtime.constants.AIMING_MODE.TARGET_LOCK
-            avatar.inputHandler.setAimingMode(True, aiming_mode)
-            avatar.gunRotator.clientMode = False
-            aim_sound = runtime.avatar_module.AimSound
-            avatar.onLockTarget(aim_sound.TARGET_LOCKED, True)
-            runtime.avatar_module.TriggersManager.g_manager.activateTrigger(
-                runtime.avatar_module.TRIGGER_TYPE.AUTO_AIM_AT_VEHICLE,
-                vehicleId=vehicle_id)
-            return None
+            return compatibility._original_avatar_auto_aim(avatar, target)
 
         def ammo_change_setting(controller, int_cd, avatar=None):
             """Let one offline CURRENT transaction own its native edge order.
@@ -4050,25 +4011,18 @@ class OfflineCompatibility(object):
             return None
         if not bool(getattr(vehicle, '_spot_visible', True)):
             return None
-        entity = getattr(vehicle, 'bw_entity', None) or vehicle
-        if (getattr(entity, 'model', None) is None or
-                not bool(getattr(entity, 'inWorld', False))):
+        if (getattr(vehicle, 'model', None) is None or
+                not bool(getattr(vehicle, 'inWorld', False))):
             return None
-        return entity
+        return vehicle
 
     def set_target_lock_candidate(self, vehicle):
         """Publish the exact synthetic Vehicle under the native crosshair."""
         if vehicle is not None:
             if not self._battle_active:
                 raise RuntimeError('target-lock candidate requires a battle')
-            if not bool(getattr(
-                    vehicle, '_offlineLANPresentation', False) or getattr(
-                        vehicle, '_offlineNativeRemote', False)):
+            if not bool(getattr(vehicle, '_offlineNativeRemote', False)):
                 raise TypeError('target-lock candidate is not a remote Vehicle')
-            if (bool(getattr(vehicle, '_offlineLANPresentation', False)) and
-                    getattr(vehicle, 'bw_entity', None) is None):
-                raise ValueError(
-                    'target-lock candidate has no visual entity')
         self._target_lock_candidate = vehicle
         return True
 
@@ -4104,21 +4058,14 @@ class OfflineCompatibility(object):
         """Say whether the locked target is still safe to hand to native code.
 
         A wreck stays rendered after death, so presence in the world is not
-        enough: the entity must resolve, be alive, be spotted, and still own
-        its visual.
+        enough: the entity must resolve, be alive and be spotted.
         """
         target = self._runtime.bigworld.entity(current_id)
         if target is None:
             return False
         alive = getattr(target, 'isAlive', None)
         alive = alive() if callable(alive) else bool(alive)
-        if not alive or not bool(getattr(target, '_spot_visible', True)):
-            return False
-        if not bool(getattr(target, '_offlineLANPresentation', False)):
-            return True
-        return (getattr(target, 'bw_entity', None) is not None and
-                getattr(target, 'model', None) is not None and
-                bool(getattr(target, 'inWorld', False)))
+        return bool(alive and getattr(target, '_spot_visible', True))
 
     def validate_target_lock(self, avatar):
         """Release a stock lock when its private remote target leaves AOI."""

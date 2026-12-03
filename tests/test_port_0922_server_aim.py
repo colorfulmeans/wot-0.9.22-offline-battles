@@ -8,12 +8,13 @@ import unittest
 from unittest import mock
 
 import test_port_0922_battle_runtime as fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class LocalAimTests(unittest.TestCase):
     def battle(self):
         runtime = fixture._runtime()
-        battle = fixture.BattleRuntime(runtime)
+        battle = with_runtime(fixture.BattleRuntime(), runtime)
         battle.state = 'running'
         battle._battle_live = True
         battle._avatar = runtime.bigworld.avatar
@@ -147,7 +148,6 @@ class LocalAimTests(unittest.TestCase):
 
     def test_launch_freezes_the_real_ray_and_mounted_shell_before_newer_pose(self):
         battle, unused_gun, unused_settings, client, unused_record = self.firing_battle()
-        battle._config = {'perfect_accuracy': True}
         shot = client.effective_params['gun']['shots'][0]['source_shot']
         shot['speed'] = 625.0
         start = fixture._Vector(4.0, 2.0, 8.0)

@@ -186,55 +186,6 @@ SLIDE_KINETIC = 0.45
 OVERSPEED_MAX_FACTOR = 1.10
 
 
-# ---- Live tuning: config.json "physics_tuning" can override these WITHOUT a
-# recompile (only a client restart). Key -> module global. Values you would
-# dial to match original WoT feel. See apply_tuning(). ----
-_TUNABLE = {
-	'gravity_factor':      'GRAVITY_FACTOR',
-	'cohesion':            'COHESION',
-	'drive_traction':      'DRIVE_TRACTION',
-	'slip_drag':           'SLIP_DRAG',
-	'slip_threshold_tan':  'SLIP_THRESHOLD_TAN',
-	'power_factor':        'POWER_FACTOR',
-	'bkwd_power_fraction': 'BKWD_POWER_FRACTION',
-	'traverse_accel_time': 'ANG_ACCELERATION_TIME',
-	'traverse_speed_cost': 'SPEED_AFFECT_ROT_DECREASE',
-	'steer_resist_mult':   'STEER_RESIST_MULT',
-	'coast_brake_share':   'COAST_BRAKE_SHARE',
-	'slide_max':           'SLIDE_MAX',
-	'slide_drag':          'SLIDE_DRAG',
-	'slide_hold_tan':      'SLIDE_HOLD_TAN',
-	'slide_kinetic':       'SLIDE_KINETIC',
-	'overspeed_max_factor': 'OVERSPEED_MAX_FACTOR',
-	'slope_coh_decay':     'SLOPE_COH_DECAY',
-	'slope_coh_decay_y':   'SLOPE_COH_DECAY_Y',
-	'coh_decay_bound':     'COH_DECAY_BOUND',
-	'fall_safe_speed':     'FALL_SAFE_SPEED',
-	'fall_dmg_per_ms':     'FALL_DMG_PER_MS',
-}
-
-
-def apply_tuning(overrides):
-	'''Overlay config.json "physics_tuning" onto the module constants. Returns
-	the list of applied "key=value" strings (for logging). GRAVITY is derived
-	from G*GRAVITY_FACTOR, so it is recomputed after any override.'''
-	applied = []
-	g = globals()
-	if isinstance(overrides, dict):
-		for k, gname in _TUNABLE.items():
-			if k in overrides:
-				try:
-					g[gname] = float(overrides[k])
-					applied.append('%s=%s' % (k, overrides[k]))
-				except (TypeError, ValueError):
-					pass
-	g['GRAVITY'] = G * GRAVITY_FACTOR
-	# brakeDecel default is COHESION*GRAVITY, frozen at load - refresh it so a
-	# cohesion/gravity override reaches the no-brakeForce fallback too.
-	_DEFAULTS['brakeDecel'] = COHESION * GRAVITY
-	return applied
-
-
 def hard_contact_candidate_yaws(yaw, speed=1.0, normal=None):
 	'''Keep deflection rays on the outside of the primary blocking plane.
 
@@ -426,14 +377,6 @@ def descriptor_mass(td):
 	except Exception:
 		pass
 	return _DEFAULTS['mass']
-
-
-def descriptor_contact_params(td):
-	'''Read just the mounted mass and track resistance needed by contacts.'''
-	physics = getattr(td, 'physics', None) or {}
-	return {'mass': descriptor_mass(td),
-		'specificFriction': float(physics.get('specificFriction', _DEFAULTS['specificFriction'])),
-		'terrainResist': tuple(physics.get('terrainResistance', _DEFAULTS['terrainResist']))}
 
 
 def destructible_drive_speed_cap(descriptor, physics, speed,
@@ -1736,21 +1679,6 @@ def _rigid_point_height_gradients(state, point, rotation=None):
 	return (-sp * (sr * x + cr * y) - cp * z, cp * (cr * x - sr * y))
 
 
-def _rigid_point_velocity(state, point):
-	pitch_gradient, roll_gradient = _rigid_point_height_gradients(state, point)
-	return (float(state.get('vertical_velocity', 0.0)) +
-		pitch_gradient * float(state.get('pitch_velocity', 0.0)) +
-		roll_gradient * float(state.get('roll_velocity', 0.0)))
-
-
-def _spring_height(state, spring):
-	return _rigid_point_height(state, spring)
-
-
-def _spring_point_velocity(state, spring):
-	return _rigid_point_velocity(state, spring)
-
-
 def _suspension_contact_keys(params, state, ground_heights,
 		pseudo_ground_heights):
 	'''Return final geometric contacts, separated from within-step impacts.'''
@@ -2723,16 +2651,6 @@ def _reference_contact_push_step(p, push_x, push_z, yaw, dt, rolling=False,
 		forward * cosine - right * sine)
 
 
-def contact_push_is_held(p, push_x, push_z, yaw, dt, rolling=False,
-                         terrainIdx=0, normal_y=1.0):
-	'''Return whether the tracks absorb this whole push within one slice.
-
-	The static Coulomb test, expressed through the same budget contact_push_step
-	spends, so the predicate and the integration can never disagree.'''
-	return contact_push_step(
-		p, push_x, push_z, yaw, dt, rolling, terrainIdx, normal_y) == (0.0, 0.0)
-
-
 def wreck_contact_step(p, vx, vz, omega, yaw, shape, dt,
                        normal_y=1.0, airborne=False):
     if airborne or dt <= 0.0:
@@ -2986,7 +2904,7 @@ def _reference_longitudinal_step(p, v, throttle, steering, slope_pitch, dt,
 		if _tan > SLIP_THRESHOLD_TAN:
 			_slip = SLIP_DRAG * (_tan - SLIP_THRESHOLD_TAN) * GRAVITY
 			accel -= _slip if v > 0.0 else -_slip
-	
+
 	nv = v + accel * dt
 
 	# Coast/brake must not yank the hull backwards through zero into a reverse

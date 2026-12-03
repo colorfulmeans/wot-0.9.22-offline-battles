@@ -10,8 +10,7 @@ class NativeSimulation(object):
     """Share one native lifetime across perception and weapons.
 
     Python retains descriptors and main-thread engine adapters. The native
-    context retains only typed values. Navigation and motion retain the release
-    rules and use the independent native computation frontiers. It is retired before those adapters
+    context retains only typed values. It is retired before those adapters
     can belong to another round or authority.
     """
 
@@ -20,9 +19,7 @@ class NativeSimulation(object):
         self.round_id = int(runtime.round_id)
         self.generation = int(generation)
         self.handle = None
-        self.navigation = None
         self.control = None
-        self.motion = None
         self.weapons = None
         self._diagnostic_owner = None
         handle = backend.sim_open(self.round_id, self.generation)
@@ -36,10 +33,6 @@ class NativeSimulation(object):
             from gui.mods.offline_lan_0922.native_control_core import (
                 NativeControl)
             from gui.mods.offline_lan_0922.native_weapons import NativeWeapons
-            # Keep the 0.10.0 navigation, recovery and support owners. Their
-            # expensive searches, world geometry and contact roster already
-            # cross the native primitive frontiers; installing the older
-            # persistent navigation/motion laws would replace newer behavior.
             self.control = NativeControl(runtime, backend, self.handle)
             self.weapons = NativeWeapons(runtime, backend, self.handle)
             self.weapons.install_all()
@@ -69,8 +62,7 @@ class NativeSimulation(object):
         self.handle = None
         failure = None
         try:
-            for stage in (self.weapons, self.motion, self.control,
-                          self.navigation):
+            for stage in (self.weapons, self.control):
                 detach = getattr(stage, 'detach', None)
                 if not callable(detach):
                     continue

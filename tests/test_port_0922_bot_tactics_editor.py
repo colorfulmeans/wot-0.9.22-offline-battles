@@ -3,7 +3,6 @@ import copy
 import io
 import json
 import math
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +15,8 @@ sys.path[:0] = [str(ROOT/'launcher'),str(ROOT/'server'),str(ROOT/'src/res/script
 from gui.mods.offline_lan_0922 import bot_tactics as cfg, bot_tactics_runtime as planning, bot_gunnery, spg_positions
 from bot_tactics_store import Store, ViewTransform, graph_data
 from test_port_0922_spg_initial_positions import _graph, _states
+import bot_descriptor_resolvers
+import bot_tactics_fixture
 
 
 def profile():
@@ -232,15 +233,6 @@ class TacticsContractTests(unittest.TestCase):
         plans,status=planning.assign_manual_positions(raw,'08_ruinberg',graph,states)
         self.assertFalse(plans);self.assertTrue(all(s=='manual_no_reachable_parking_space' for s in status.values()))
 
-    def test_route_selection_consumes_classes_slots_capacity_and_fixed_policy(self):
-        raw=profile();graph=_graph();states=_states(graph,2)
-        for s in states:s['profile']={'class_tag':'heavyTank'}
-        raw['maps']['08_ruinberg']['routes'][0]['capacity']=1
-        routes,status=planning.assign_routes(raw,'08_ruinberg',graph,states,7)
-        self.assertEqual(1,len(routes));self.assertEqual('user_west',next(iter(routes.values()))['id'])
-        self.assertEqual('fixed',next(v for k,v in status.items() if k in routes))
-        self.assertTrue(all(k<20 for k in routes));self.assertEqual((routes,status),planning.assign_routes(raw,'08_ruinberg',graph,states,7))
-
     def test_invalid_waypoint_is_not_silently_snapped_through_a_wall(self):
         raw=profile();g=_graph();grid=planning.graph_view('08_ruinberg',g)
         route=raw['maps']['08_ruinberg']['routes'][0]
@@ -267,12 +259,12 @@ class RoundFreezeTests(unittest.TestCase):
         from test_port_0922_server_team_size import _attach_worker,_Connection,_hello
         with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(io.StringIO()):
             store=Store(tmp);store.save(profile(),apply=True)
-            state=BattleState(map_name='08_ruinberg',team_size=2,bot_tactics_path=store.ensure_active())
+            state=BattleState(map_name='08_ruinberg',team_size=2,bot_tactics_path=store.ensure_active(), bot_excluded_vehicles=[])
             worker=_attach_worker(state);player,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1));self.assertIsNone(error)
             start,error=state.request_start(player.player_id);self.assertIsNone(error)
             first=copy.deepcopy(start['bot_tactics']);self.assertEqual(first,state.bot_tactics)
             new=profile();new['behavior'][0]['values']['reaction_seconds']=4;store.save(new,apply=True)
-            state.phase='battle';self.assertEqual(first,state.current_battle_message()['bot_tactics'])
+            self.assertEqual(first,state.bot_tactics)
             state._reset_round();start,error=state.request_start(player.player_id);self.assertIsNone(error)
             self.assertEqual(4,start['bot_tactics']['behavior'][0]['values']['reaction_seconds'])
             stale=dict(start,bot_tactics=first)
@@ -285,7 +277,7 @@ class RoundFreezeTests(unittest.TestCase):
         from test_port_0922_server_team_size import _attach_worker,_Connection,_hello
         with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(io.StringIO()):
             store=Store(tmp);path=store.ensure_active();Path(path).write_text('bad')
-            state=BattleState(map_name='08_ruinberg',team_size=2,bot_tactics_path=path)
+            state=BattleState(map_name='08_ruinberg',team_size=2,bot_tactics_path=path, bot_excluded_vehicles=[])
             _attach_worker(state);player,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1))
             out,error=state.request_start(player.player_id)
             self.assertIsNone(out);self.assertEqual('invalid_bot_tactics',error);self.assertEqual('waiting',state.phase)
@@ -308,15 +300,15 @@ class RealRuntimeIntegrationTests(unittest.TestCase):
         graph=_graph()
         def spawn(team,slot):
             row=graph['spawn_formations'][str(team)][slot];return tuple(row[:3]),row[3]
-        return self.module.BotRuntime(1,descriptor_resolver=self.harness._class_descriptor,
+        return self.module.BotRuntime(1,**bot_descriptor_resolvers.resolvers(self.harness._class_descriptor),
             ground_probe=lambda *args:0.,physics_ground_probe=lambda *args:0.,
             direction_probe=lambda *args:{'clear':True,'slope':0.},baked_graph=graph,spawn_resolver=spawn)
 
     def message(self):
         raw=profile();raw['behavior'][0]['values'].update(crew_level=75,skill='elite')
         return {'round_id':1,'map':'08_ruinberg','bot_authority_id':1,'bot_tactics':raw,
-            'bots':[dict(id=11,team=1,slot=0,name='SPG',vehicle='test:SPG',profile=dict(class_tag='SPG',dominant_role='artillery',speed=12.,desired_range=650.,fire_range=1250.,shells=[])),
-                    dict(id=12,team=1,slot=1,name='Heavy',vehicle='test:HT',profile=dict(class_tag='heavyTank',dominant_role='brawler',speed=12.,desired_range=100.,fire_range=600.,shells=[]))]}
+            'bots':[dict(id=11,team=1,slot=0,name='SPG',vehicle=bot_descriptor_resolvers.CLASS_VEHICLES['SPG'],profile=dict(class_tag='SPG',dominant_role='artillery',speed=12.,desired_range=650.,fire_range=1250.,shells=[])),
+                    dict(id=12,team=1,slot=1,name='Heavy',vehicle=bot_descriptor_resolvers.CLASS_VEHICLES['heavyTank'],profile=dict(class_tag='heavyTank',dominant_role='brawler',speed=12.,desired_range=100.,fire_range=600.,shells=[]))]}
 
     def test_full_worker_manifest_contains_authored_plan_route_skill_and_crew(self):
         rt=self.runtime();message=self.message()
@@ -352,27 +344,22 @@ class RealRuntimeIntegrationTests(unittest.TestCase):
         self.assertEqual(tuple(float(state[axis]) for axis in 'xyz'), tuple(result['move_position']))
 
     def test_manifest_server_orders_and_navigation_share_same_manual_goal(self):
-        from lan_battle_server import BattleState
+        from lan_battle_server import BattleState, SIMULATION_WORKER_AUTHORITY_ID
         rt=self.runtime();message=self.message()
         with contextlib.redirect_stdout(io.StringIO()):out=rt.battle_start(message)[0]
-        server=BattleState(map_name='08_ruinberg');server.phase='battle';server.bot_authority_id=1
+        server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID
         server.bot_tactics=copy.deepcopy(message['bot_tactics']);server.bot_planner.tactics=server.bot_tactics;server.bot_planner.tactics_map='08_ruinberg'
         server.bot_roster=[{k:b[k] for k in ('id','team','slot','name')} for b in message['bots']]
         out['round_id']=server.round_id
-        self.assertTrue(server.update_bot_manifest(1,out))
+        self.assertTrue(server.update_bot_manifest(SIMULATION_WORKER_AUTHORITY_ID,out))
         orders=server.bot_planner.build_orders(server.bot_manifest,list(server.bot_states.values()),[],1.)['orders']
         plan=rt.states[11]['_spg_initial'];art=next(o for o in orders if o['id']==11)
         self.assertEqual(plan['point'],art['move_position'])
         heavy=next(o for o in orders if o['id']==12);self.assertEqual('user_west',heavy['route_id'])
-        # Reconnect restores the published plan, never choosing a new one.
-        restored=dict(message,bot_manifest=out['bots'])
-        rt._prepare_initial_spg_positions(restored,True);rt._prepare_user_routes(restored,True)
-        self.assertEqual(plan,rt.states[11]['_spg_initial'])
-        self.assertEqual('user_west',rt.states[12]['route']['id'])
 
     def test_fixed_routes_are_not_rebalanced_to_a_different_lane(self):
         from server_bot_ai import BotPlanner
-        from test_port_0922_server_bot_ai import _bot,_route,_state,_contact
+        from test_port_0922_server_bot_ai import _bot,_route,_state
         planner=BotPlanner();planner.tactics=profile();planner.tactics_map='08_ruinberg'
         west=_route('user_west',[(-100,300,False),(-100,-250,False)])
         east=_route('other',[(200,300,False),(200,-250,False)])

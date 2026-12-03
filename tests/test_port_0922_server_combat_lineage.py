@@ -15,9 +15,12 @@ PACKAGE_ROOT = (PORT_ROOT / 'src' / 'res' / 'scripts' / 'client' /
                 'gui' / 'mods' / 'offline_lan_0922')
 sys.path.insert(0, str(PORT_ROOT / 'server'))
 
-from lan_battle_server import BattleState, CLIENT_BUILD_0922, Player  # noqa: E402
+from lan_battle_server import (  # noqa: E402
+    BattleState, CLIENT_BUILD_0922, Player, SIMULATION_WORKER_AUTHORITY_ID)
 from effective_params_fixture import (  # noqa: E402
     bot_default_crew_factors, effective_params)
+import bot_descriptor_resolvers
+import bot_tactics_fixture
 
 
 def _load_bot_runtime():
@@ -119,7 +122,11 @@ def _human():
 
 class _FixedAdapter(object):
     def __init__(self, command):
+        from gui.mods.offline_lan_0922.ai.driver import LocalDriver
         self.command = dict(command)
+        # Like BotAdapter, a fixed-command fake owns the real driver whose
+        # retry ledger and traffic lease BotRuntime feeds.
+        self.driver = LocalDriver()
 
     def decide(self, state, clear):
         clear(state['yaw'])
@@ -160,12 +167,10 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             'name': 'Lineage-%d' % index,
         } for index in range(29)]
 
-    def _runtime_and_server(self, worker_authority=False):
-        from test_port_0922_server_projectiles import (
-            _attach_worker_authority, SIMULATION_WORKER_AUTHORITY_ID,
-        )
+    def _runtime_and_server(self):
+        from test_port_0922_server_projectiles import _attach_worker_authority
 
-        authority_id = SIMULATION_WORKER_AUTHORITY_ID if worker_authority else 1
+        authority_id = SIMULATION_WORKER_AUTHORITY_ID
         command = {
             'target_yaw': 0.0, 'throttle': 0.0, 'turn': 0.0,
             'shell_index': 0, 'fire_allowed': True,
@@ -177,7 +182,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
         runtime = self.bot_runtime.BotRuntime(
-            authority_id, descriptor_resolver=lambda unused: _descriptor(),
+            authority_id, **bot_descriptor_resolvers.resolvers(lambda unused: _descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             visibility_probe=lambda *unused: True,
@@ -194,27 +199,23 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             state.update(x=0.0, y=0.0, z=0.0,
                          yaw=0.0, aim_yaw=0.0)
 
-        server = BattleState(map_name='04_himmelsdorf')
+        server = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 100000
         server.players[1] = Player(
             1, object(), ('127.0.0.1', 1), team=1, slot=0)
-        if worker_authority:
-            _attach_worker_authority(server)
-        else:
-            server.bot_authority_id = authority_id
+        _attach_worker_authority(server)
         server.bot_roster = list(roster)
+        params = effective_params()
         message = {
-            'round_id': server.round_id, 'bots': bot_state_rows.bots(manifest)}
-        if worker_authority:
-            params = effective_params()
-            message['player_collision_profiles'] = [{
+            'round_id': server.round_id, 'bots': bot_state_rows.bots(manifest),
+            'player_collision_profiles': [{
                 'id': 1, 'vehicle': server.players[1].vehicle,
                 'mass': params['physics']['mass'],
                 'shape': [3.4, 7.0, -0.8, 2.0],
                 'ram_profile': dict(params['ramming']),
-            }]
+            }]}
         self.assertTrue(server.update_bot_manifest(authority_id, message))
         return runtime, server, roster
 
@@ -258,7 +259,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         # One slow worker callback can expose its first physical edge before
         # the callback's final source horizon. The later publication belongs
         # to the same callback even though almost no server wall time elapsed.
-        self.assertTrue(server.update_bot_states(1, bot_state_rows.publication({
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
             'round_id': server.round_id,
             'bots': publication(1, 44, 2, True, 1, 0.1),
             'sample_time_us': 200000,
@@ -266,7 +267,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         })), server.last_bot_state_reject)
         first_mapped_time_us = server.bot_state_time_us
 
-        self.assertTrue(server.update_bot_states(1, bot_state_rows.publication({
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
             'round_id': server.round_id,
             'bots': publication(3, 42, 0, False, 3, 0.0),
             'sample_time_us': 1000000,
@@ -298,14 +299,14 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
     def test_friendly_push_fall_publication_attributes_once_without_ram_damage(self):
         runtime, server, unused_roster = self._runtime_and_server()
         publication = runtime.update(0.1, 1.0)[0]
-        self.assertTrue(server.update_bot_states(1, dict(publication, round_id=server.round_id)))
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(publication, round_id=server.round_id)))
         victim = runtime.states[11]
         before = int(server.bot_states[11]['health'])
         runtime._environment_push_proofs = {('bot', 11): dict(
             seq=1, attacker_kind='player', attacker_id=1, target_kind='bot', target_id=11)}
         runtime._apply_bot_fall_damage(victim, 15.0)
         publication = runtime.update(0.1, 1.1)[0]
-        self.assertTrue(server.update_bot_states(1, dict(publication, round_id=server.round_id)), server.last_bot_state_reject)
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(publication, round_id=server.round_id)), server.last_bot_state_reject)
         applied = before - int(server.bot_states[11]['health'])
         self.assertGreater(applied, 0)
         self.assertEqual(applied, server._statistics_row('player', 1)['team_damage'])
@@ -315,7 +316,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         self.assertEqual((1, 11, 3), (events[0]['attacker'], events[0]['target_bot'], events[0]['attack_reason']))
         # The publication clock can reject a repeated frame; neither that
         # rejection nor repeated cumulative totals may replay its damage.
-        server.update_bot_states(1, dict(publication, round_id=server.round_id))
+        server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(publication, round_id=server.round_id))
         self.assertEqual(applied, server._statistics_row('player', 1)['team_damage'])
         server.players[1].offer_reliable = mock.Mock(return_value=True)
         server.players[1].offer_snapshot = mock.Mock(return_value=True)
@@ -393,7 +394,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
     def test_unavailable_projection_preserves_actor_and_recovers(self):
         runtime, server, unused_roster = self._runtime_and_server()
         first = runtime.update(1.0 / 24.0, 1.0)[0]
-        self.assertTrue(server.update_bot_states(1, dict(
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(
             first, round_id=server.round_id)), server.last_bot_state_reject)
         previous = copy.deepcopy(server.bot_states[11])
         other_x = server.bot_states[12]['x']
@@ -415,7 +416,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             codec.encode_row = original
         self.assertIn([11], failed['rows'])
         self.assertEqual(29, len(failed['rows']))
-        self.assertTrue(server.update_bot_states(1, dict(
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(
             failed, round_id=server.round_id)), server.last_bot_state_reject)
         self.assertEqual(previous, server.bot_states[11])
         self.assertEqual(other_x + 3.0, server.bot_states[12]['x'])
@@ -423,7 +424,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         self.assertFalse(runtime.finished)
         recovered = runtime.update(1.0 / 24.0, 1.2)[0]
         self.assertTrue(all(len(row) > 1 for row in recovered['rows']))
-        self.assertTrue(server.update_bot_states(1, dict(
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(
             recovered, round_id=server.round_id)), server.last_bot_state_reject)
         self.assertNotIn('_wire_projection_failure', runtime.states[11])
 
@@ -488,9 +489,9 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         rows = [[bot_id] for bot_id in sorted(server.bot_states)]
         for invalid in (rows[:-1], rows[:-1] + [rows[0]],
                         rows[:-1] + [[99999]]):
-            self.assertFalse(server.update_bot_states(1, {
+            self.assertFalse(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, {
                 'round_id': server.round_id, 'rows': invalid}))
-        self.assertTrue(server.update_bot_states(1, {
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, {
             'round_id': server.round_id, 'rows': rows}),
             server.last_bot_state_reject)
         self.assertIsNone(server.battle_result)
@@ -502,7 +503,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         runtime, server, unused_roster = self._runtime_and_server()
         runtime._resolve_tank_contacts = lambda *unused: []
         first = runtime.update(1.0 / 24.0, 1.0)[0]
-        self.assertTrue(server.update_bot_states(1, dict(
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(
             first, round_id=server.round_id)))
         contact = self.bot_runtime.tank_collision.resolve_tank(
             _tank(11, 0.0, 0.0, mass=25000.0, vx=10.0, team=1),
@@ -525,11 +526,11 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             failed = runtime.update(1.0 / 24.0, 1.1)[0]
         finally:
             codec.encode_row = original
-        self.assertTrue(server.update_bot_states(1, dict(
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(
             failed, round_id=server.round_id)))
         runtime.states[11]['x'] = 100.0
         recovered = runtime.update(1.0 / 24.0, 1.2)
-        self.assertTrue(server.update_bot_states(1, dict(
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, dict(
             recovered[0], round_id=server.round_id)))
         recovered_report = next(message for message in recovered
                                 if message['type'] == 'bot_ram')
@@ -545,10 +546,10 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             contact_positions=recovered_report['contact_positions'])
         self.assertEqual('bot_ram_report', wire[0]['type'])
         before = server.bot_states[25]['health']
-        self.assertTrue(server.report_bot_ram(1, wire[0]))
+        self.assertTrue(server.report_bot_ram(SIMULATION_WORKER_AUTHORITY_ID, wire[0]))
         self.assertEqual(before - report['damage_to_target'],
                          server.bot_states[25]['health'])
-        self.assertTrue(server.report_bot_ram(1, wire[0]))
+        self.assertTrue(server.report_bot_ram(SIMULATION_WORKER_AUTHORITY_ID, wire[0]))
         self.assertEqual(before - report['damage_to_target'],
                          server.bot_states[25]['health'])
         self.assertEqual([], runtime._pending_ram_reports)
@@ -556,16 +557,15 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
                           [True, 0.0, 0.0, 0.0],
                           [float('nan'), 0.0, 0.0, 0.0],
                           [5001.0, 0.0, 5001.0, 0.0]):
-            self.assertFalse(server.report_bot_ram(1, dict(
+            self.assertFalse(server.report_bot_ram(SIMULATION_WORKER_AUTHORITY_ID, dict(
                 wire[0], ram_seq=2, contact_positions=positions)))
-        self.assertFalse(server.report_bot_ram(1, dict(
+        self.assertFalse(server.report_bot_ram(SIMULATION_WORKER_AUTHORITY_ID, dict(
             wire[0], contact_positions=[0.0, 0.0, 1.0, 0.0])))
 
     def test_unavailable_shot_recovers_after_reload_before_next_trigger(self):
         from test_port_0922_server_projectiles import _launch
 
-        runtime, server, unused_roster = self._runtime_and_server(
-            worker_authority=True)
+        runtime, server, unused_roster = self._runtime_and_server()
         authority_id = server.bot_authority_id
         runtime._resolve_tank_contacts = lambda *unused: []
         for index in range(12):
@@ -666,7 +666,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         human = _human()
         first = runtime.update(
             1.0 / 24.0, 1.0, players=[human])[0]
-        self.assertTrue(server.update_bot_states(1, bot_state_rows.publication({
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
             'round_id': server.round_id, 'bots': bot_state_rows.bots(first),
             'sample_time_us': first['sample_time_us'],
             'source_batch_horizon_us':
@@ -701,7 +701,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         self.assertEqual(['driver', 'gunner1'],
                          wire['critical']['crew_roster'])
         self.assertEqual(0, wire['combat_seq'])
-        self.assertTrue(server.update_bot_states(1, bot_state_rows.publication({
+        self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
             'round_id': server.round_id, 'bots': bot_state_rows.bots(repeated),
             'sample_time_us': repeated['sample_time_us'],
             'source_batch_horizon_us':
@@ -718,7 +718,7 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             publication = runtime.update(
                 1.0 / 24.0, 1.1 + frame / 24.0,
                 players=[human])[0]
-            self.assertTrue(server.update_bot_states(1, bot_state_rows.publication({
+            self.assertTrue(server.update_bot_states(SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
                 'round_id': server.round_id,
                 'bots': bot_state_rows.bots(publication),
                 'sample_time_us': publication['sample_time_us'],

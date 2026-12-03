@@ -246,9 +246,7 @@ jobs:
               native/navigation_query_stage.cpp \
               native/offline_simulation.cpp \
               native/offline_simulation_control.cpp \
-              native/offline_simulation_motion.cpp \
               native/offline_simulation_weapons.cpp \
-              native/offline_simulation_navigation.cpp \
               native/offline_math_batch_native.cpp \
               -o /tmp/offline_math_batch_native.so
             g++ -std=c++17 -O2 -fPIC -shared -msse2 -mfpmath=sse \
@@ -290,8 +288,6 @@ jobs:
             PYTHONDONTWRITEBYTECODE=1 python tools/check_native_simulation_control.py \
               --extension /tmp/offline_math_batch_native.so \
               --client-scripts /src/src/res/scripts/client
-            PYTHONDONTWRITEBYTECODE=1 python tools/check_native_simulation_navigation.py \
-              /tmp/offline_math_batch_native.so /src/src/res/scripts/client --water-only
             PYTHONDONTWRITEBYTECODE=1 python tools/check_native_railway_filter.py \
               /tmp/offline_math_batch_native.so
             PYTHONDONTWRITEBYTECODE=1 python tools/check_native_control_projection.py \
@@ -325,7 +321,6 @@ jobs:
           python3 -m unittest discover -s tests -p test_port_0922_battle_visibility.py
           python3 -m unittest discover -s tests -p test_native_payload_identity.py
   test:
-    needs: windows-server
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -360,10 +355,6 @@ jobs:
             build/client-test-results/
             build/launcher-test-results/
           if-no-files-found: error
-      - uses: actions/download-artifact@v4
-        with:
-          name: wot-0.9.22-lan-server-windows
-          path: dist
       # Never build into dist/: the client artifact below uploads dist/*,
       # and the launcher job unpacks that before it is packaged.
       - name: Build the native exception trail probe
@@ -429,190 +420,6 @@ jobs:
             build/windows-service-contracts/
           if-no-files-found: error
 
-  windows-server:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11.9"
-          architecture: "x64"
-      - name: Install pinned Windows server packager
-        run: >-
-          python -m pip install
-          -r server/requirements-windows-build.txt
-      - name: Build zero-configuration Windows LAN server
-        shell: pwsh
-        run: >-
-          pwsh -NoProfile -File
-          server/build_windows_server.ps1
-      - name: Verify x64 executable, fixed listener, and protocol welcome
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $serverRoot = Join-Path $PWD "dist\server"
-          $serverExe = Join-Path $serverRoot "WoT-0.9.22-LAN-Server.exe"
-          $stdout = Join-Path $env:RUNNER_TEMP "wot-server.stdout.log"
-          $stderr = Join-Path $env:RUNNER_TEMP "wot-server.stderr.log"
-          $normalizedExe = $serverExe.Replace("/", "\").ToLowerInvariant()
-          $identity = "$normalizedExe|28782|any"
-          $sha256 = [System.Security.Cryptography.SHA256]::Create()
-          try {
-              $digestBytes = $sha256.ComputeHash(
-                  [System.Text.Encoding]::UTF8.GetBytes($identity))
-          }
-          finally {
-              $sha256.Dispose()
-          }
-          $digest = ([System.BitConverter]::ToString($digestBytes) `
-              -replace "-", "").ToLowerInvariant().Substring(0, 12)
-          $firewallRuleName = "WoT 0.9.22 LAN Server TCP 28782 - $digest"
-
-          Get-NetFirewallRule `
-              -DisplayName $firewallRuleName `
-              -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-
-          @'
-          import struct
-          import sys
-
-          path = sys.argv[1]
-          with open(path, 'rb') as stream:
-              stream.seek(0x3c)
-              pe_offset = struct.unpack('<I', stream.read(4))[0]
-              stream.seek(pe_offset + 4)
-              machine = struct.unpack('<H', stream.read(2))[0]
-          if machine != 0x8664:
-              raise SystemExit('expected x64 PE machine, got 0x%04x' % machine)
-          '@ | python - $serverExe
-          if ($LASTEXITCODE -ne 0) {
-              throw "PE architecture check failed"
-          }
-
-          $ProtocolProbe = @'
-          import json
-          import socket
-
-          hello = {
-              'type': 'hello',
-              'role': 'probe',
-              'protocol': 5,
-              'client_build': 'wot-0.9.22.0.1-cn-1513',
-              'capabilities': ['projectile_ledger_v2',
-                               'destructible_catalog_v5',
-                               'lean_snapshot_manifest_v1',
-                               'ram_contact_ledger_v2',
-                               'human_ram_timeline_v1',
-                               'player_projectile_owner_v1',
-                               'player_environment_v2',
-                               'effective_params_v1',
-                               'ricochet_continuation_v1'],
-              'name': 'CI-Smoke',
-              'vehicle': 'ussr:R11_MS-1',
-              'vehicle_compact_descr': 'AA==',
-              'max_health': 90,
-          }
-          sock = socket.create_connection(('127.0.0.1', 28782), 5.0)
-          try:
-              wire = sock.makefile('rwb', buffering=0)
-              wire.write((json.dumps(hello) + '\n').encode('utf-8'))
-              reply = json.loads(wire.readline().decode('utf-8'))
-          finally:
-              sock.close()
-          assert reply['type'] == 'welcome', reply
-          assert reply['protocol'] == 5, reply
-          assert reply['client_build'] == hello['client_build'], reply
-          assert 'projectile_ledger_v2' in reply['capabilities'], reply
-          '@
-
-          $process = Start-Process `
-              -FilePath $serverExe `
-              -PassThru -WindowStyle Hidden `
-              -RedirectStandardOutput $stdout `
-              -RedirectStandardError $stderr
-          try {
-              $deadline = (Get-Date).AddSeconds(30)
-              $listening = $false
-              while ((Get-Date) -lt $deadline) {
-                  if ($process.HasExited) {
-                      throw "Windows server exited before opening port 28782"
-                  }
-                  $listeners = Get-NetTCPConnection `
-                      -LocalPort 28782 -State Listen -ErrorAction SilentlyContinue
-                  if ($listeners | Where-Object { $_.LocalAddress -eq "0.0.0.0" }) {
-                      $listening = $true
-                      break
-                  }
-                  Start-Sleep -Milliseconds 250
-              }
-              if (-not $listening) {
-                  throw "Windows server did not bind 0.0.0.0:28782"
-              }
-
-              $ProtocolProbe | python -
-              if ($LASTEXITCODE -ne 0) {
-                  throw "LAN protocol smoke failed"
-              }
-
-              $ruleDeadline = (Get-Date).AddSeconds(20)
-              $firewallRule = $null
-              while ((Get-Date) -lt $ruleDeadline) {
-                  $firewallRule = Get-NetFirewallRule `
-                      -DisplayName $firewallRuleName `
-                      -ErrorAction SilentlyContinue | Where-Object {
-                          $_.Direction -eq "Inbound" -and
-                          $_.Enabled -eq "True" -and
-                          $_.Action -eq "Allow"
-                      } | Select-Object -First 1
-                  if ($null -ne $firewallRule) {
-                      break
-                  }
-                  Start-Sleep -Milliseconds 250
-              }
-              if ($null -eq $firewallRule) {
-                  throw "Packaged server did not create its firewall rule"
-              }
-              $application = $firewallRule | Get-NetFirewallApplicationFilter
-              $portFilter = $firewallRule | Get-NetFirewallPortFilter
-              if ($application.Program -ne $serverExe) {
-                  throw "Firewall rule is not scoped to the packaged EXE"
-              }
-              if ($portFilter.Protocol -ne "TCP" -or
-                      $portFilter.LocalPort -ne "28782") {
-                  throw "Firewall rule is not scoped to TCP 28782"
-              }
-          }
-          finally {
-              if (-not $process.HasExited) {
-                  & taskkill.exe /PID $process.Id /T /F | Out-Null
-              }
-              if (Test-Path $stdout) {
-                  Write-Host "--- server stdout ---"
-                  Get-Content $stdout
-              }
-              if (Test-Path $stderr) {
-                  Write-Host "--- server stderr ---"
-                  Get-Content $stderr
-              }
-              Get-NetFirewallRule `
-                  -DisplayName $firewallRuleName `
-                  -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-          }
-      - name: Package Windows server download
-        shell: pwsh
-        run: |
-          Compress-Archive -Force `
-            -Path dist/server/WoT-0.9.22-LAN-Server.exe,dist/server/README.txt `
-            -DestinationPath dist/WoT-0.9.22-LAN-Server-Windows.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wot-0.9.22-lan-server-windows
-          path: |
-            dist/WoT-0.9.22-LAN-Server-Windows.zip
-            dist/server/WoT-0.9.22-LAN-Server.exe
-            dist/server/README.txt
-          if-no-files-found: error
-
   windows-native-exception-trail:
     # The recorder only exists because #1513 consumes its own unhandled
     # exceptions. Only Windows can show that the vectored handler observes a
@@ -672,8 +479,19 @@ jobs:
         with:
           name: wot-0.9.22-offline-battles-launcher
           path: ${{ runner.temp }}/launcher-download
-      - name: Verify that the bundled servers run from the launcher
+      - name: Verify that the bundled server runs and opens its firewall rule
         shell: pwsh
+        # launcher/core.py server_environment sets these for every server it
+        # starts, and wot_launcher.py _start_server adds the Bot tactics
+        # document that each round start reads; the server has no defaults
+        # for them.
+        env:
+          WOT_0922_TEAM1_SIZE: "15"
+          WOT_0922_TEAM2_SIZE: "15"
+          WOT_0922_BOT_LINEUP: "[]"
+          WOT_0922_BOT_EXCLUDED_VEHICLES: "[]"
+          WOT_0922_VEHICLE_OVERLAY_ROOT: ${{ runner.temp }}
+          WOT_0922_BOT_TACTICS_PATH: ${{ runner.temp }}/bot-tactics-active.json
         run: |
           $ErrorActionPreference = "Stop"
           $download = Join-Path $env:RUNNER_TEMP "launcher-download"
@@ -684,39 +502,87 @@ jobs:
               throw "Launcher download must run after one ZIP extraction"
           }
           Write-Host "Downloaded launcher is runnable after one ZIP extraction"
-          foreach ($port in @("0.9.22")) {
-              $process = Start-Process -FilePath $launcher `
-                  -ArgumentList "--serve", $port -PassThru -WindowStyle Hidden
-              try {
-                  $deadline = (Get-Date).AddSeconds(60)
-                  $listening = $false
-                  while ((Get-Date) -lt $deadline) {
-                      if ($process.HasExited) {
-                          throw "$port server exited before opening port 28782"
-                      }
-                      $listeners = Get-NetTCPConnection `
-                          -LocalPort 28782 -State Listen -ErrorAction SilentlyContinue
-                      if ($listeners | Where-Object { $_.LocalAddress -eq "0.0.0.0" }) {
-                          $listening = $true
-                          break
-                      }
-                      Start-Sleep -Milliseconds 250
+          # server/windows_server.py _windows_firewall_rule_name scopes the
+          # inbound rule to this executable, TCP 28782 and any remote address.
+          $normalizedLauncher = $launcher.Replace("/", "\").ToLowerInvariant()
+          $identity = "$normalizedLauncher|28782|any"
+          $sha256 = [System.Security.Cryptography.SHA256]::Create()
+          try {
+              $digestBytes = $sha256.ComputeHash(
+                  [System.Text.Encoding]::UTF8.GetBytes($identity))
+          }
+          finally {
+              $sha256.Dispose()
+          }
+          $digest = ([System.BitConverter]::ToString($digestBytes) `
+              -replace "-", "").ToLowerInvariant().Substring(0, 12)
+          $firewallRuleName = "WoT 0.9.22 LAN Server TCP 28782 - $digest"
+          Get-NetFirewallRule `
+              -DisplayName $firewallRuleName `
+              -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+          $process = Start-Process -FilePath $launcher `
+              -ArgumentList "--serve", "0.9.22" -PassThru -WindowStyle Hidden
+          try {
+              $deadline = (Get-Date).AddSeconds(60)
+              $listening = $false
+              while ((Get-Date) -lt $deadline) {
+                  if ($process.HasExited) {
+                      throw "0.9.22 server exited before opening port 28782"
                   }
-                  if (-not $listening) {
-                      throw "$port server did not bind 0.0.0.0:28782"
+                  $listeners = Get-NetTCPConnection `
+                      -LocalPort 28782 -State Listen -ErrorAction SilentlyContinue
+                  if ($listeners | Where-Object { $_.LocalAddress -eq "0.0.0.0" }) {
+                      $listening = $true
+                      break
                   }
-                  Write-Host "$port server listens through the launcher bundle"
+                  Start-Sleep -Milliseconds 250
               }
-              finally {
-                  if (-not $process.HasExited) {
-                      & taskkill.exe /PID $process.Id /T /F | Out-Null
-                  }
-                  $log = Join-Path $env:LOCALAPPDATA "WoTOfflineBattles\server.log"
-                  if (Test-Path $log) {
-                      Write-Host "--- launcher server log ---"
-                      Get-Content $log -Tail 60
-                      Remove-Item -LiteralPath $log -Force
-                  }
-                  Start-Sleep -Seconds 2
+              if (-not $listening) {
+                  throw "0.9.22 server did not bind 0.0.0.0:28782"
               }
+              Write-Host "0.9.22 server listens through the launcher bundle"
+
+              $ruleDeadline = (Get-Date).AddSeconds(20)
+              $firewallRule = $null
+              while ((Get-Date) -lt $ruleDeadline) {
+                  $firewallRule = Get-NetFirewallRule `
+                      -DisplayName $firewallRuleName `
+                      -ErrorAction SilentlyContinue | Where-Object {
+                          $_.Direction -eq "Inbound" -and
+                          $_.Enabled -eq "True" -and
+                          $_.Action -eq "Allow"
+                      } | Select-Object -First 1
+                  if ($null -ne $firewallRule) {
+                      break
+                  }
+                  Start-Sleep -Milliseconds 250
+              }
+              if ($null -eq $firewallRule) {
+                  throw "Launcher server did not create its firewall rule"
+              }
+              $application = $firewallRule | Get-NetFirewallApplicationFilter
+              $portFilter = $firewallRule | Get-NetFirewallPortFilter
+              if ($application.Program -ne $launcher) {
+                  throw "Firewall rule is not scoped to the launcher EXE"
+              }
+              if ($portFilter.Protocol -ne "TCP" -or
+                      $portFilter.LocalPort -ne "28782") {
+                  throw "Firewall rule is not scoped to TCP 28782"
+              }
+              Write-Host "Launcher server created its scoped firewall rule"
+          }
+          finally {
+              if (-not $process.HasExited) {
+                  & taskkill.exe /PID $process.Id /T /F | Out-Null
+              }
+              $log = Join-Path $env:LOCALAPPDATA "WoTOfflineBattles\server.log"
+              if (Test-Path $log) {
+                  Write-Host "--- launcher server log ---"
+                  Get-Content $log -Tail 60
+                  Remove-Item -LiteralPath $log -Force
+              }
+              Get-NetFirewallRule `
+                  -DisplayName $firewallRuleName `
+                  -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+              Start-Sleep -Seconds 2
           }

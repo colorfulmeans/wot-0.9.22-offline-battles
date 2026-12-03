@@ -90,7 +90,6 @@ class NavigationRetryMotionTests(unittest.TestCase):
                        for i in range(steps+1))
 
         nav.grid.obstacle_probe = native_corridor
-        nav.grid.invalidate_native_review()
 
         elapsed = 0.0
         exited = False

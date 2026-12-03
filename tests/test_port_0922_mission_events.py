@@ -12,6 +12,7 @@ from test_port_0922_postbattle import (
     lan_server_module as server, lan_client_module as client, postbattle_store)
 from gui.mods.offline_lan_0922 import personal_campaign_battle as policy
 from gui.mods.offline_lan_0922 import mission_events
+import bot_tactics_fixture
 
 
 class MissionEventConditionsTests(unittest.TestCase):
@@ -93,7 +94,7 @@ class MissionEventConditionsTests(unittest.TestCase):
 
 class MissionEventReceiptTests(unittest.TestCase):
     def state(self, path=None):
-        state = BattleState(map_name='01_karelia', receipt_state_path=path)
+        state = BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build, state.phase = CLIENT_BUILD_0922, 'battle'
         state.tick = int((server.PREBATTLE_SECONDS + 60) * server.TICK_HZ)
         first = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -127,7 +128,7 @@ class MissionEventReceiptTests(unittest.TestCase):
                 ['damage', 60000, 240, True, 100., True, None],
                 ['kill', 60000, 0, True, 100., True, True]], history)
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = BattleState(map_name='01_karelia', receipt_state_path=path)
+            restarted = BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, first.account_key)
             self.assertEqual(receipt, replay)
             self.assertEqual(1.125, replay['interactions'][0]['stun_duration'])

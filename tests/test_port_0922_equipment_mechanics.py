@@ -10,6 +10,7 @@ CLIENT_SCRIPTS = ROOT / 'src' / 'res' / 'scripts' / 'client'
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 
 from gui.mods.offline_lan_0922 import equipment_mechanics
+import bot_tactics_fixture
 
 
 def _equipment(name, item_id, compact_descr, **values):
@@ -95,7 +96,7 @@ class EquipmentStateTests(unittest.TestCase):
         from unittest import mock
         sys.path.insert(0, str(ROOT / 'server'))
         import lan_battle_server as server
-        battle = server.BattleState()
+        battle = server.BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player = server.Player(player_id=1, name='Review', conn=None, address=None)
         player.connected = player.participating = player.alive = True
         player.critical = {'fire': True}
@@ -353,29 +354,6 @@ class EquipmentStateTests(unittest.TestCase):
         self.assertNotEqual(pending, state.trusted_snapshot_edge(11.0))
         state.refresh_trusted_snapshot(wire, 11.0)
         self.assertIsNone(wire['aiPendingElapsed'])
-
-    def test_bot_wire_validator_reuses_one_canonical_parse(self):
-        contracts = [equipment_mechanics.project_equipment(value)
-                     for value in _defaults()]
-        states = [equipment_mechanics.EquipmentState(contract)
-                  for contract in contracts]
-        snapshots = [state.snapshot(0.0) for state in states]
-
-        canonical = equipment_mechanics.canonical_bot_equipment_states(
-            snapshots)
-
-        self.assertEqual(tuple(contracts), tuple(
-            row[0] for row in canonical))
-        self.assertEqual((-1, -1, -1), tuple(
-            row[1] for row in canonical))
-        self.assertTrue(
-            equipment_mechanics.validate_bot_equipment_states(snapshots))
-
-        malformed = [dict(snapshot) for snapshot in snapshots]
-        malformed[1] = dict(malformed[1])
-        malformed[1]['cooldownTimeLeft'] = 91.0
-        with self.assertRaisesRegex(ValueError, 'cooldown'):
-            equipment_mechanics.canonical_bot_equipment_states(malformed)
 
     def test_fuel_food_extinguisher_and_active_rpm_have_distinct_effects(self):
         extinguisher = equipment_mechanics.project_equipment(_defaults()[0])

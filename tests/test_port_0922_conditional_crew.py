@@ -11,6 +11,7 @@ from gui.mods.offline_lan_0922 import crew_battle, loadout, critical_damage
 from gui.mods.offline_lan_0922 import effective_params as wire
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.gun_mechanics import GunState
+from runtime_bundle_fixture import with_runtime
 
 
 def donated_snapshot():
@@ -38,7 +39,7 @@ def donated_snapshot():
 class ConditionalCrewTests(unittest.TestCase):
     def scene(self):
         runtime = _runtime()
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         entity = types.SimpleNamespace(id=10, typeDescriptor=_Descriptor(),
                                        health=500, maxHealth=500, _crew_ko=set())
         runtime.bigworld.entities[10] = entity

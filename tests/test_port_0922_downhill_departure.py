@@ -11,6 +11,8 @@ from unittest import mock
 from test_port_0922_world_collision import (
     _Vector, _Strict1513Component, _miss_mat_info_1513)
 from gui.mods.offline_lan_0922 import destructibles_sensor, world_collision
+from gui.mods.offline_lan_0922.collision_flags import VEHICLE_SKIP_FLAGS
+from runtime_bundle_fixture import with_runtime
 
 
 CAPTURED = (
@@ -161,7 +163,7 @@ class DownhillDepartureTests(unittest.TestCase):
         # All extra native proofs retain the same accepted-destruction filter
         # and vehicle collision mask as the original sweep.
         self.assertTrue(terrain.native_filters)
-        self.assertTrue(all(mask == world_collision.VEHICLE_SKIP_FLAGS
+        self.assertTrue(all(mask == VEHICLE_SKIP_FLAGS
                             for mask, unused_filter in terrain.native_filters))
         filters = [callback for unused_mask, callback in terrain.native_filters]
         self.assertIsNotNone(filters[0])
@@ -256,7 +258,7 @@ class DownhillDepartureTests(unittest.TestCase):
                     terrain = ReportedTerrain(captured)
                     runtime.bigworld.wg_collideSegment = terrain.collide
                     runtime.bigworld.wg_getMatInfoNearPoint = _miss_mat_info_1513
-                    battle = BattleRuntime(runtime)
+                    battle = with_runtime(BattleRuntime(), runtime)
                     battle._avatar = runtime.bigworld.avatar
                     battle._local_pitch, battle._local_roll = PITCH, ROLL
                     battle._local_airborne = captured['airborne']
@@ -274,7 +276,8 @@ class DownhillDepartureTests(unittest.TestCase):
                     battle._bots = types.SimpleNamespace(states={11: {
                         'pitch': PITCH, 'terrain_pitch': PITCH, 'roll': ROLL,
                         'airborne': captured['airborne'], 'siege_state': mode,
-                    }})
+                    }}, _turn_speeds={}, _descriptor_pairs={},
+                        motion_world_corridor_reusable=lambda *unused: False)
                     self.assertEqual('clear', battle._resolve_bot_motion(
                         11, captured['position'], captured['yaw'],
                         captured['speed'], descriptor, captured['dt'], 1.0))

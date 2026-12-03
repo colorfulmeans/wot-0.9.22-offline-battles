@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from tests import test_port_0922_bot_runtime as fixtures
+import bot_descriptor_resolvers
 
 
 class ControlBankTests(unittest.TestCase):
@@ -18,14 +19,16 @@ class ControlBankTests(unittest.TestCase):
         self.runtime = self.module.BotRuntime(
             1, control_seconds=self.module.WORKER_CONTROL_SECONDS,
             baked_graph=fixtures._graph(),
-            descriptor_resolver=lambda unused: fixtures._combat_descriptor(),
+            **bot_descriptor_resolvers.resolvers(lambda unused: fixtures._combat_descriptor()),
             adapter_factory=lambda *unused: fixtures._Adapter(),
             ground_probe=lambda *unused: 0.,
             physics_ground_probe=lambda *unused: 0.,
             direction_probe=lambda *unused: {"clear": True, "slope": 0.},
             spawn_resolver=fixtures._spawn_resolver)
-        self.runtime.authority_id = 1
-        self.runtime.adapter = object()
+        self.runtime.battle_start(self.fixture.start)
+        # Each scheduler case starts on a control-period boundary. Acquiring
+        # authority makes the first slice refresh; that has its own case.
+        self.runtime._control_refresh_accumulator = 0.
         self.calls = []
         self.edges = []
         self.after_step = None
@@ -198,22 +201,7 @@ class ControlBankTests(unittest.TestCase):
         self.assertEqual([1000000]*len(messages),
                          [m['source_batch_horizon_us'] for m in messages])
 
-    def test_close_retains_bank_and_new_round_resets_it(self):
-        self.runtime.update(.201, .201)
-        self.runtime.close()
-        self.assertAlmostEqual(.001, self.runtime._accumulator)
-        self.assertAlmostEqual(.001, self.runtime._control_refresh_accumulator)
-        self.runtime.battle_start(self.fixture.start)
-        self.assertEqual(0., self.runtime._accumulator)
-        self.assertEqual(0., self.runtime._control_refresh_accumulator)
-        self.assertEqual(0, self.runtime._sample_time_us)
-        self.runtime._control_refresh_accumulator = .09
-        self.runtime.authority_id = 2
-        self.runtime.battle_start(self.fixture.start)
-        self.assertEqual(.1, self.runtime._control_refresh_accumulator)
-
     def test_authority_change_refreshes_first_slice_with_carried_time_or_burst(self):
-        self.runtime.battle_start(self.fixture.start)
         self.runtime.update(.09, .09)
         self.assertEqual([], self.calls)
         self.runtime.authority_id = 2
@@ -226,8 +214,6 @@ class ControlBankTests(unittest.TestCase):
         self.arm(.02)
         self.runtime.update(.02, .12)
         self.assertTrue(self.calls[-1][2])
-        # Authority handoff starts a new source sample epoch.
-        self.assertEqual((20000, 1), self.edges[-1])
 
     def test_changed_order_refreshes_burst_slice_once_and_retains_phase(self):
         self.arm(.02, count=16)

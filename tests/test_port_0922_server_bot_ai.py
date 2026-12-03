@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -31,6 +30,7 @@ from gui.mods.offline_lan_0922 import bot_gunnery  # noqa: E402
 from gui.mods.offline_lan_0922.bot_runtime import (  # noqa: E402
     _overlay_live_target_pose,
 )
+import bot_tactics_fixture
 
 
 def _profile(class_tag='SPG', roles=None):
@@ -66,6 +66,7 @@ def _bot(bot_id, team, slot, route, class_tag='SPG', roles=None):
         'health': 1000,
         'profile': _profile(class_tag, roles),
         'route': route,
+        'skill_rating': 1.0,
     }
 
 
@@ -1738,7 +1739,7 @@ class ServerBotTacticsTests(unittest.TestCase):
 
     def test_server_damage_accounting_forwards_hostile_bot_threat(self):
         clock = lambda: 12.5
-        state = BattleState(clock=clock)
+        state = BattleState(clock=clock, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.players[1] = Player(
             1, None, ('test', 0), team=2, connected=True)
         state.bot_states[11] = {'id': 11, 'team': 1}
@@ -1752,7 +1753,7 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual([(11, 'player', 1, 175, 12.5)], received)
 
     def test_global_planning_runs_at_one_hz_while_worker_snapshots_stay_30_hz(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
@@ -1776,7 +1777,7 @@ class ServerBotTacticsTests(unittest.TestCase):
             [message['server_tick'] for message in snapshots])
 
     def test_first_live_tick_replans_immediately_after_round_reset(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         planner = _CountingPlanner(state)
@@ -1795,7 +1796,7 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual([1, 1], planner.build_ticks)
 
     def test_observation_and_damage_memory_survive_skipped_plan_ticks(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         prebattle_ticks = int(round(PREBATTLE_SECONDS * TICK_HZ))
@@ -1904,23 +1905,11 @@ class ServerBotCompetenceTests(unittest.TestCase):
             [_cover_report(11, 2)], known_bots, known_targets, 1.0))
         planner.report_damage(11, 'player', 2, 200, 1.1)
 
-    def test_an_unrated_manifest_entry_keeps_full_competence(self):
-        """A missing rating is a plumbing failure, not a weak Bot."""
-        planner = BotPlanner()
-        self.assertEqual(
-            1.0, planner._alive_bots(self.manifest, self.states)[0]['rating'])
-
     def test_a_published_rating_reaches_the_live_bot_row(self):
         planner = BotPlanner()
         self._rate(0.25)
         self.assertEqual(
             0.25, planner._alive_bots(self.manifest, self.states)[0]['rating'])
-
-    def test_a_tier_name_alone_is_read_at_its_own_anchor(self):
-        planner = BotPlanner()
-        self.manifest[0]['skill'] = 'rookie'
-        self.assertEqual(
-            0.0, planner._alive_bots(self.manifest, self.states)[0]['rating'])
 
     def test_a_complete_bot_still_works_its_way_through_cover(self):
         planner = BotPlanner()
@@ -2108,7 +2097,7 @@ class ServerBotCompetenceTests(unittest.TestCase):
                 'hull_angling'))
         self.assertEqual(set((True, False)), answers)
 
-    def test_a_failover_cannot_make_a_bot_change_its_mind(self):
+    def test_a_fresh_planner_derives_the_same_capability(self):
         """Capability is derived, never stored, so a fresh planner agrees."""
         first = BotPlanner()
         first.reset(9)
@@ -2790,7 +2779,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         }
 
     def test_worker_probe_freezes_first_impact_normal(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         request = state._queue_human_ram_probe(
             (1, 2), self._body(1, 0.0), self._body(2, 0.5),
@@ -2802,7 +2791,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                              'contact_normal'])
 
     def test_worker_probe_rejects_a_normal_facing_away_from_first_body(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         request = state._queue_human_ram_probe(
             (1, 2), self._body(1, 0.0), self._body(2, 0.5),
@@ -2811,7 +2800,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         self.assertIsNone(request)
 
     def test_player_receipt_preserves_frozen_first_impact_normal(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2846,7 +2835,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
             normalized['contact_normal_z']))
 
     def test_player_receipt_allows_one_frame_contact_point_pose_skew(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2883,7 +2872,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         self.assertEqual('contact_outside_player_body', reason)
 
     def test_player_receipt_rejects_flipped_or_perpendicular_normal(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000

@@ -5,12 +5,14 @@ from unittest import mock
 
 import test_port_0922_battle_runtime as local
 import test_port_0922_bot_runtime as bots
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class PlayerRotationContactTests(unittest.TestCase):
     def test_motor_contact_uses_full_descriptor_and_publishes_the_bot_response(self):
         runtime = local._runtime()
-        battle = local.BattleRuntime(runtime)
+        battle = with_runtime(local.BattleRuntime(), runtime)
         battle.client = local._Client()
         battle._avatar = runtime.bigworld.avatar
         own_descriptor, peer_descriptor = local._Descriptor(), local._Descriptor()
@@ -27,7 +29,7 @@ class PlayerRotationContactTests(unittest.TestCase):
         battle._sender = types.SimpleNamespace(forward=0.)
         battle._local_drive_turn = 1.
         battle._bots=types.SimpleNamespace(replica_contact_params=
-            lambda state,descriptor:local.vehicle_physics.derive_params(descriptor))
+            lambda state,descriptor:local.vehicle_physics.derive_params(descriptor), states={})
         battle._motion_is_clear = lambda *args, **kw: True
         battle._baked_pose_safe = lambda *args: True
         candidates = battle._contact_tanks((0., 0., 0.), shape, .04)
@@ -45,7 +47,7 @@ class PlayerRotationContactTests(unittest.TestCase):
         for direction in (-1., 1.):
             with self.subTest(direction=direction):
                 runtime = local._runtime()
-                battle = local.BattleRuntime(runtime)
+                battle = with_runtime(local.BattleRuntime(), runtime)
                 battle.client = local._Client()
                 battle._avatar = runtime.bigworld.avatar
                 entity = local._Vehicle(10, local._Descriptor(), local._Vector(),
@@ -83,7 +85,7 @@ class BotRotationContactTests(unittest.TestCase):
     tearDown = bots.BotRuntimeTests.tearDown
 
     def test_traffic_keeps_supplied_neighbour_coordinates_for_both_wire_shapes(self):
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         bodies, unused_index = runtime._traffic_snapshot([
             dict(id=1000001, position=(20., 3., -12.), team=2),
             dict(id=1000002, x=-18., y=2., z=35., team=2)])
@@ -97,7 +99,7 @@ class BotRotationContactTests(unittest.TestCase):
                 command.update(turn=direction, target_yaw=direction,
                                movement_intent=True, recovery_mode='drive')
                 runtime = self.module.BotRuntime(
-                    1, descriptor_resolver=lambda unused: bots._combat_descriptor(),
+                    1, **bot_descriptor_resolvers.resolvers(lambda unused: bots._combat_descriptor()),
                     adapter_factory=lambda *args, **kwargs: bots._FixedAdapter(command),
                     direction_probe=lambda *args: {'clear': True, 'slope': 0.},
                     ground_probe=lambda *args: 0., physics_ground_probe=lambda *args: 0.,

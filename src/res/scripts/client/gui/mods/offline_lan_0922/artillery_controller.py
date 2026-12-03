@@ -80,10 +80,6 @@ def _shot(descriptor, shell_index):
     return speed, gravity, maximum
 
 
-def _quantized(point, scale=0.25):
-    return tuple(int(round(_number(value) * scale)) for value in point)
-
-
 class ArtilleryController(object):
     """Create low/high candidates and publish only fully checked solutions."""
 

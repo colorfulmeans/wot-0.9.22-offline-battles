@@ -1,6 +1,5 @@
 """Actual rendered artillery categories, connection editing and transactions."""
 import copy
-from itertools import combinations
 import os
 from pathlib import Path
 import unittest
@@ -8,7 +7,6 @@ from unittest import mock
 
 import bot_tactics_ui as ui
 import bot_tactics_store as storage
-import bot_tactics_geometry as geometry
 import test_bot_tactics_route_controls as fixture
 
 

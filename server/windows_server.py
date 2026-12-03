@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Zero-configuration Windows entry point for the LAN battle server."""
+"""Windows entry point for the LAN battle server that the launcher starts.
+
+The launcher passes the team capacities, Bot lineup, Bot exclusions, host
+game folder and active Bot tactics document in the environment; a missing
+value is an error, not a default.
+"""
 
 from __future__ import annotations
 
@@ -18,13 +23,13 @@ SERVER_LOOPBACK_HOST = "127.0.0.1"
 SERVER_PORT = 28782
 SERVER_MAX_PLAYERS = 30
 SERVER_TEAM_SIZE = 15
-SERVER_TEAM_SIZE_ENV = "WOT_0922_TEAM_SIZE"
 SERVER_TEAM1_SIZE_ENV = "WOT_0922_TEAM1_SIZE"
 SERVER_TEAM2_SIZE_ENV = "WOT_0922_TEAM2_SIZE"
 SERVER_BOT_LINEUP_ENV = "WOT_0922_BOT_LINEUP"
 SERVER_BOT_EXCLUDED_VEHICLES_ENV = "WOT_0922_BOT_EXCLUDED_VEHICLES"
 SERVER_LOOPBACK_ONLY_ENV = "WOT_0922_LOOPBACK_ONLY"
 SERVER_VEHICLE_OVERLAY_ROOT_ENV = "WOT_0922_VEHICLE_OVERLAY_ROOT"
+SERVER_BOT_TACTICS_PATH_ENV = "WOT_0922_BOT_TACTICS_PATH"
 BUILD_SEMANTIC_VERSION_ENV = "WOT_OFFLINE_SEMANTIC_VERSION"
 SERVER_VERSION = "1.1.3"
 BUILD_IDENTITY_ENV = "WOT_OFFLINE_BUILD_IDENTITY"
@@ -35,7 +40,7 @@ WINDOWS_FIREWALL_REMOTE_IP = "any"
 
 
 def _is_frozen_windows_executable():
-    """Return whether this process is the packaged Windows server."""
+    """Return whether this server runs inside the packaged Windows launcher."""
     return os.name == "nt" and bool(getattr(sys, "frozen", False))
 
 
@@ -156,42 +161,25 @@ def _ensure_windows_firewall_rule(port):
     return False
 
 
-def _pause_after_error():
-    if not getattr(sys.stdin, "isatty", lambda: False)():
-        return
-    try:
-        input("Press Enter to close this window...")
-    except (EOFError, KeyboardInterrupt):
-        pass
-
-
 def _load_server():
     from lan_battle_server import DEFAULT_MAP, run_server
     return (DEFAULT_MAP, run_server)
 
 
-def _team_size_from_environment(environment=None):
-    environment = os.environ if environment is None else environment
-    raw_value = environment.get(SERVER_TEAM_SIZE_ENV, str(SERVER_TEAM_SIZE))
-    if isinstance(raw_value, bool):
-        raise ValueError("%s must be 1-15" % SERVER_TEAM_SIZE_ENV)
-    try:
-        team_size = int(raw_value)
-    except (TypeError, ValueError):
-        raise ValueError("%s must be a number from 1 to 15" %
-                         SERVER_TEAM_SIZE_ENV)
-    if not 1 <= team_size <= 15:
-        raise ValueError("%s must be 1-15" % SERVER_TEAM_SIZE_ENV)
-    return team_size
+def _required_environment(environment, name):
+    """Return one launcher-supplied input; the server has no default."""
+    value = environment.get(name)
+    if value is None:
+        raise ValueError("%s is required; the launcher sets it" % name)
+    return value
 
 
 def _team_sizes_from_environment(environment=None):
-    """Read independent capacities, falling back to the legacy shared key."""
+    """Read the capacity of each team that the launcher selected."""
     environment = os.environ if environment is None else environment
-    legacy = _team_size_from_environment(environment)
     values = []
     for name in (SERVER_TEAM1_SIZE_ENV, SERVER_TEAM2_SIZE_ENV):
-        raw_value = environment.get(name, legacy)
+        raw_value = _required_environment(environment, name)
         if isinstance(raw_value, bool):
             raise ValueError("%s must be 1-15" % name)
         try:
@@ -212,9 +200,7 @@ def _loopback_only_from_environment(environment=None):
 def _bot_lineup_from_environment(environment=None):
     """Load the launcher-owned exact lineup without silent fallback."""
     environment = os.environ if environment is None else environment
-    raw_value = environment.get(SERVER_BOT_LINEUP_ENV)
-    if raw_value is None:
-        return []
+    raw_value = _required_environment(environment, SERVER_BOT_LINEUP_ENV)
     try:
         value = json.loads(raw_value)
     except (TypeError, ValueError) as error:
@@ -237,24 +223,35 @@ def _bot_lineup_from_environment(environment=None):
 def _vehicle_overlay_root_from_environment(environment=None):
     """Return the host game root whose res_mods overlay this server pins."""
     environment = os.environ if environment is None else environment
-    root = environment.get(SERVER_VEHICLE_OVERLAY_ROOT_ENV)
-    if root is None or not str(root).strip():
-        return None
-    return str(root).strip()
+    root = str(_required_environment(
+        environment, SERVER_VEHICLE_OVERLAY_ROOT_ENV)).strip()
+    if not root:
+        raise ValueError("%s must name the host game folder" %
+                         SERVER_VEHICLE_OVERLAY_ROOT_ENV)
+    return root
+
+
+def _bot_tactics_path_from_environment(environment=None):
+    """Return the active Bot tactics document that every round start reads."""
+    environment = os.environ if environment is None else environment
+    path = str(_required_environment(
+        environment, SERVER_BOT_TACTICS_PATH_ENV)).strip()
+    if not path:
+        raise ValueError("%s must name the active Bot tactics document" %
+                         SERVER_BOT_TACTICS_PATH_ENV)
+    return path
 
 
 def _bot_excluded_vehicles_from_environment(environment=None):
     environment = os.environ if environment is None else environment
-    raw_value = environment.get(SERVER_BOT_EXCLUDED_VEHICLES_ENV)
-    if raw_value is None:
-        value = []
-    else:
-        try:
-            value = json.loads(raw_value)
-        except (TypeError, ValueError) as error:
-            raise ValueError("invalid Bot vehicle exclusions JSON: %s" % error)
-        if not isinstance(value, list):
-            raise ValueError("Bot vehicle exclusions must be a JSON list")
+    raw_value = _required_environment(
+        environment, SERVER_BOT_EXCLUDED_VEHICLES_ENV)
+    try:
+        value = json.loads(raw_value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("invalid Bot vehicle exclusions JSON: %s" % error)
+    if not isinstance(value, list):
+        raise ValueError("Bot vehicle exclusions must be a JSON list")
     return sorted(set(value).union(RETIRED_BOT_VEHICLES_0922))
 
 
@@ -281,19 +278,15 @@ def main():
         print("Listening on 127.0.0.1, port %d." % SERVER_PORT)
     else:
         print("Listening on all network interfaces, port %d." % SERVER_PORT)
-        print("Use 127.0.0.1 in the client on this PC, or this PC's LAN IP on another PC.")
-    print("Press Ctrl+C to stop the server.\n")
     try:
         default_map, run_server = _load_server()
         team1_size, team2_size = _team_sizes_from_environment()
         bot_lineup = _bot_lineup_from_environment()
         bot_excluded_vehicles = _bot_excluded_vehicles_from_environment()
         vehicle_overlay_root = _vehicle_overlay_root_from_environment()
+        bot_tactics_path = _bot_tactics_path_from_environment()
         if not loopback_only:
             _ensure_windows_firewall_rule(SERVER_PORT)
-        tactics_options = {}
-        if os.environ.get('WOT_0922_BOT_TACTICS_PATH'):
-            tactics_options['bot_tactics_path'] = os.environ['WOT_0922_BOT_TACTICS_PATH']
         run_server(
             server_host, SERVER_PORT, default_map, SERVER_MAX_PLAYERS,
             team_size=SERVER_TEAM_SIZE,
@@ -302,11 +295,10 @@ def main():
             bot_lineup=bot_lineup,
             bot_excluded_vehicles=bot_excluded_vehicles,
             vehicle_overlay_root=vehicle_overlay_root,
-            **tactics_options
+            bot_tactics_path=bot_tactics_path,
         )
     except Exception:
         traceback.print_exc()
-        _pause_after_error()
         return 1
     return 0
 

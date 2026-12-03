@@ -3,7 +3,6 @@ from __future__ import print_function
 
 from collections import deque
 import sys
-import time
 
 from gui.mods.offline_lan_0922 import native_math
 from gui.mods.offline_lan_0922.native_input_diagnostics import write_json_record
@@ -66,21 +65,12 @@ class NativeNavigation(object):
         self.query_order = deque()
         self.closed = False
         self.stats = ()
-        self.total_submitted = 0
-        self.total_completed = 0
-        self.total_cancelled = 0
         self.total_queries = 0
-        self.total_expansions = 0
-        self.total_worker_seconds = 0.0
-        self.total_main_seconds = 0.0
-        self.max_completion_age = 0.0
         self.observed_now = 0.0
         sys.stdout.write('[Offline LAN 0.9.22] native asynchronous navigation active\n')
 
     @classmethod
     def create(cls, grid):
-        if not grid.prebaked:
-            return None
         backend = native_math._load()
         if backend is None or not callable(getattr(backend, 'nav_open', None)):
             return None
@@ -119,7 +109,6 @@ class NativeNavigation(object):
         self.jobs[job.job_id] = job
         self.observed_now = float(now)
         self._job_event(job, 'submitted', now)
-        self.total_submitted += 1
         combat_count('nav_async_submitted')
         return job
 
@@ -151,14 +140,13 @@ class NativeNavigation(object):
                 self._job_event(job, 'cancelled', self.observed_now)
         if identifiers and not self.closed:
             self.backend.nav_cancel(self.context, tuple(identifiers))
-            self.total_cancelled += len(identifiers)
             combat_count('nav_async_cancelled', len(identifiers))
 
     def _poll(self, now):
         self.observed_now = float(now)
         completed, queries, self.stats = self.backend.nav_poll(self.context)
         for row in completed:
-            job_id, status, path, hull_revision, expanded, worker_seconds = row
+            job_id, status, path, hull_revision, expanded, unused_worker_seconds = row
             job = self.jobs.pop(job_id, None)
             self.queries.pop(job_id, None)
             if job is None:
@@ -174,11 +162,6 @@ class NativeNavigation(object):
             job.last_frame = float(now)
             job.steps = int(expanded)
             self._job_event(job, 'completed', float(now))
-            self.total_completed += 1
-            self.total_expansions += int(expanded)
-            self.total_worker_seconds += float(worker_seconds)
-            self.max_completion_age = max(
-                self.max_completion_age, max(0.0, float(now) - job.submitted_at))
             combat_count('nav_async_completed')
             combat_count('nav_astar_expansions', int(expanded))
         for query_id, job_id, start, end in queries:
@@ -197,65 +180,61 @@ class NativeNavigation(object):
         """Drain results and service a fair bounded engine-query frontier."""
         if self.closed:
             return
-        started = time.time()
-        try:
-            self._poll(now)
-            answers = []
-            deferred = []
-            budget = max(0, int(query_budget))
-            while budget and self.query_order:
-                job_id = self.query_order.popleft()
-                queue = self.queries.get(job_id)
-                if not queue or job_id not in self.jobs:
-                    self.queries.pop(job_id, None)
-                    continue
-                query_id, start, end = queue.popleft()
-                # This call owns BigWorld probes and its exact live cache.
-                # C++ workers only consume the copied Boolean answer.
-                try:
-                    clear = self.grid._native_segment_clear(start, end)
-                except Exception:
-                    # A failed engine query rejects this edge and still
-                    # settles its receipt, so the worker cannot wait forever.
-                    clear = False
-                    combat_count('nav_async_query_failed')
-                pending = self.grid._native_review_pending
-                if (not clear and self.grid.native_query_oracle is not None and
-                        pending is not None and
-                        (tuple(start), tuple(end)) in pending):
-                    # A missing column is not a proved wall. Keep the receipt
-                    # owned by this job and retry next callback, never again
-                    # in this callback's round-robin service loop.
-                    deferred.append((job_id, query_id, start, end))
-                    progress = self.jobs[job_id].progress
-                    progress['query_deferred'] = progress.get('query_deferred',0)+1
-                    combat_count('nav_async_query_unknown')
-                elif job_id in self.jobs:
-                    answers.append((query_id, bool(clear)))
-                    progress = self.jobs[job_id].progress
-                    progress['query_answered'] = progress.get('query_answered',0)+1
-                    progress['last_answer_at'] = float(now)
-                budget -= 1
-                if queue:
-                    self.query_order.append(job_id)
-                else:
-                    self.queries.pop(job_id, None)
-            for job_id, query_id, start, end in deferred:
-                if job_id not in self.jobs:
-                    continue
-                queue = self.queries.get(job_id)
-                if queue is None:
-                    queue = self.queries[job_id] = deque()
-                    self.query_order.append(job_id)
-                queue.append((query_id, start, end))
-            if answers:
-                self.backend.nav_answer(self.context, tuple(answers))
-                self.total_queries += len(answers)
-                combat_count('nav_async_queries', len(answers))
-            # This is a single nonblocking drain, never a wait for the worker.
-            self._poll(now)
-        finally:
-            self.total_main_seconds += max(0.0, time.time() - started)
+        self._poll(now)
+        answers = []
+        deferred = []
+        budget = max(0, int(query_budget))
+        while budget and self.query_order:
+            job_id = self.query_order.popleft()
+            queue = self.queries.get(job_id)
+            if not queue or job_id not in self.jobs:
+                self.queries.pop(job_id, None)
+                continue
+            query_id, start, end = queue.popleft()
+            # This call owns BigWorld probes and its exact live cache.
+            # C++ workers only consume the copied Boolean answer.
+            try:
+                clear = self.grid._native_segment_clear(start, end)
+            except Exception:
+                # A failed engine query rejects this edge and still
+                # settles its receipt, so the worker cannot wait forever.
+                clear = False
+                combat_count('nav_async_query_failed')
+            pending = self.grid._native_review_pending
+            if (not clear and self.grid.native_query_oracle is not None and
+                    pending is not None and
+                    (tuple(start), tuple(end)) in pending):
+                # A missing column is not a proved wall. Keep the receipt
+                # owned by this job and retry next callback, never again
+                # in this callback's round-robin service loop.
+                deferred.append((job_id, query_id, start, end))
+                progress = self.jobs[job_id].progress
+                progress['query_deferred'] = progress.get('query_deferred',0)+1
+                combat_count('nav_async_query_unknown')
+            elif job_id in self.jobs:
+                answers.append((query_id, bool(clear)))
+                progress = self.jobs[job_id].progress
+                progress['query_answered'] = progress.get('query_answered',0)+1
+                progress['last_answer_at'] = float(now)
+            budget -= 1
+            if queue:
+                self.query_order.append(job_id)
+            else:
+                self.queries.pop(job_id, None)
+        for job_id, query_id, start, end in deferred:
+            if job_id not in self.jobs:
+                continue
+            queue = self.queries.get(job_id)
+            if queue is None:
+                queue = self.queries[job_id] = deque()
+                self.query_order.append(job_id)
+            queue.append((query_id, start, end))
+        if answers:
+            self.backend.nav_answer(self.context, tuple(answers))
+            self.total_queries += len(answers)
+            combat_count('nav_async_queries', len(answers))
+        # This is a single nonblocking drain, never a wait for the worker.
+        self._poll(now)
 
     def close(self):
         if self.closed:
@@ -270,15 +249,3 @@ class NativeNavigation(object):
         self.queries.clear()
         self.query_order.clear()
         self.backend.nav_close(self.context)
-
-    def snapshot(self):
-        return {'submitted': self.total_submitted,
-                'completed': self.total_completed,
-                'cancelled': self.total_cancelled,
-                'pending': len(self.jobs),
-                'queries': self.total_queries,
-                'expansions': self.total_expansions,
-                'worker_seconds': self.total_worker_seconds,
-                'main_seconds': self.total_main_seconds,
-                'max_completion_age': self.max_completion_age,
-                'worker_stats': self.stats}

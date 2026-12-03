@@ -26,6 +26,8 @@ from gui.mods.offline_lan_0922.ai.navigation import (
 )
 from gui.mods.offline_lan_0922 import prebaked_navigation
 from lan_battle_server import MAP_POOL
+import bot_descriptor_resolvers
+from test_port_0922_navigation import baked_flat_graph
 
 
 class _PendingSearch(object):
@@ -213,12 +215,6 @@ class BotAiPortTests(unittest.TestCase):
         self.assertEqual(0.0, order['turn'])
         self.assertEqual(0.25, order['target_yaw'])
 
-    def test_navigation_accepts_caller_probes(self):
-        grid = TerrainGrid(lambda x, z, hint_y: 0.0,
-                           bounds=(-50, -50, 50, 50))
-        path = grid.plan((0, 0, 0), (30, 0, 30))
-        self.assertTrue(path)
-
     def test_baked_graph_uses_immutable_links_without_runtime_probes(self):
         # The 8-way link bits match the shipped graph contract: east is bit 4
         # and west is bit 3. A runtime probe that raises proves the baked
@@ -244,7 +240,6 @@ class BotAiPortTests(unittest.TestCase):
         self.assertIs(prebaked_navigation._validate(graph, '01_karelia'), graph)
         grid = TerrainGrid(lambda *unused: (_ for _ in ()).throw(AssertionError()),
                            baked_graph=graph)
-        self.assertTrue(grid.prebaked)
         path = grid.plan((0, 0, 0), (8, 0, 0))
         self.assertEqual((0.0, 0.0, 0.0), path[0])
         self.assertEqual((8.0, 0.0, 0.0), path[-1])
@@ -366,8 +361,6 @@ class BotAiPortTests(unittest.TestCase):
 
         self.assertEqual(current, selected)
         self.assertEqual('pending', navigator.fallback_modes[7])
-        self.assertTrue(TerrainNavigator.navigation_paused(
-            current, goal, selected, minimum_request_distance=5.0))
         self.assertFalse(navigator.controlled_shallow_step(
             7, current, math.pi * 0.5))
 
@@ -410,8 +403,8 @@ class BotAiPortTests(unittest.TestCase):
         self.assertFalse(navigator.grid.segment_has_baked_hazard(
             current, moved, BAKED_FATAL_HAZARDS | BAKED_SHALLOW_WATER))
         self.assertTrue(navigator.grid.segment_clear(current, moved))
-        self.assertFalse(TerrainNavigator.navigation_paused(
-            current, goal, moved, minimum_request_distance=5.0))
+        self.assertGreater(_distance_2d(current, moved),
+                           navigation.WAYPOINT_ARRIVAL_RADIUS)
 
     def test_pending_search_still_holds_when_no_safe_step_exists(self):
         """Bounded progress never invents a step the probes did not prove."""
@@ -1182,7 +1175,7 @@ class BotAiPortTests(unittest.TestCase):
     def test_runtime_near_goal_direct_path_still_observes_macro_progress(self):
         from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 
-        runtime = BotRuntime(1)
+        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.adapter = BotAdapter('04_himmelsdorf', 1)
         runtime.navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(7, 7))
@@ -1218,7 +1211,7 @@ class BotAiPortTests(unittest.TestCase):
     def test_runtime_hold_and_traffic_wait_pause_macro_progress_lease(self):
         from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 
-        runtime = BotRuntime(1)
+        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.adapter = BotAdapter('04_himmelsdorf', 1)
         runtime.navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(7, 7))
@@ -1262,14 +1255,15 @@ class BotAiPortTests(unittest.TestCase):
             'replans'])
 
     def test_macro_progress_accepts_slow_waypoint_detour_and_tactical_hold(self):
-        navigator = TerrainNavigator(lambda *unused: 0.0)
-        navigator.grid.segment_clear = lambda *unused: True
-        navigator.grid.segment_penalty = lambda *unused: 0.0
-        navigator.grid.segment_has_baked_hazard = lambda *unused: False
         detour = ((0.0, 0.0, 0.0),
                   (0.0, 0.0, 20.0),
                   (20.0, 0.0, 20.0),
                   (20.0, 0.0, 0.0))
+        navigator = TerrainNavigator(
+            lambda *unused: 0.0, baked_graph=baked_flat_graph(detour))
+        navigator.grid.segment_clear = lambda *unused: True
+        navigator.grid.segment_penalty = lambda *unused: 0.0
+        navigator.grid.segment_has_baked_hazard = lambda *unused: False
         navigator._path = lambda key, *unused: (key, detour)
         navigator._lookahead_index = (
             lambda current, path, index, *unused: index)
@@ -1373,25 +1367,23 @@ class BotAiPortTests(unittest.TestCase):
             (14.0, 0.0, 20.0), (22.1, 0.0, 20.0)))
 
     def test_navigation_housekeeping_runs_once_per_second(self):
-        navigator = TerrainNavigator(lambda *unused: 0.0)
+        navigator = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0),)))
         calls = []
         navigator.grid.prune_failed_edges = (
             lambda now: calls.append(('prune', now)))
-        navigator.grid.trim_caches = lambda: calls.append(('trim', None))
 
         navigator.tick(1.0)
         navigator.tick(1.0)
         navigator.tick(1.5)
         navigator.tick(2.1)
 
-        self.assertEqual([
-            ('prune', 1.0), ('trim', None),
-            ('prune', 2.1), ('trim', None),
-        ], calls)
+        self.assertEqual([('prune', 1.0), ('prune', 2.1)], calls)
 
     @staticmethod
     def _pending_search_navigator(count):
-        navigator = TerrainNavigator(lambda *unused: 0.0)
+        navigator = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0),)))
         searches = [_PendingSearch() for unused in range(count)]
         navigator.searches = dict(
             (('job', index), search)
@@ -1499,7 +1491,8 @@ class BotAiPortTests(unittest.TestCase):
         self.assertTrue(all(search.steps > 0 for search in searches))
 
     def test_empty_failed_edge_table_skips_route_segment_scans(self):
-        grid = TerrainGrid(lambda *unused: 0.0)
+        grid = TerrainGrid(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0), (20.0, 0.0, 0.0))))
 
         def unexpected_scan(*unused):
             raise AssertionError('empty failed-edge table scanned a route')
@@ -1541,7 +1534,8 @@ class BotAiPortTests(unittest.TestCase):
         self.assertEqual(1, navigator.bot_states[11]['blocked_step_replans'])
 
     def test_superseded_route_join_search_is_cancelled_for_its_bot(self):
-        navigator = TerrainNavigator(lambda *unused: 0.0)
+        navigator = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0),)))
         route_join = (('route_join', 11, 2, 'forest', 1), (4, 5))
         other_bot = (('route_join', 12, 2, 'forest', 1), (4, 5))
         navigator.searches[route_join] = object()
@@ -2459,11 +2453,12 @@ class BotAiPortTests(unittest.TestCase):
         self.assertEqual(0.0,order['throttle'])
         self.assertTrue(order['brake'])
 
-    def test_dynamic_grid_admits_both_directions_up_to_25_degrees(self):
+    def test_native_segment_proof_admits_both_directions_up_to_25_degrees(self):
         from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
         for grade,allowed in ((.46,True),(-.46,True),(.48,False),(-.48,False),
                               (.51,False),(-.51,False)):
-            grid=TerrainGrid(lambda x,z,hint:grade*z,obstacle_probe=lambda *args:False,cell_size=4)
+            grid=TerrainGrid(lambda x,z,hint:grade*z,obstacle_probe=lambda *args:False,
+                             baked_graph=baked_flat_graph(((0,0,0),(0,0,20)),cell_size=4.))
             self.assertEqual(allowed,grid._native_segment_clear((0,0,0),(0,grade*20,20)))
         for sign in (-1,1):
             path=((0,0,0),(20,0,0),(20,sign*20*math.tan(math.radians(22)),20))

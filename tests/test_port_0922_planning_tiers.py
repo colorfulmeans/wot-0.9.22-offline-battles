@@ -2,12 +2,9 @@
 import copy
 import math
 import unittest
-from unittest import mock
 
 import test_port_0922_bot_runtime as bot_fixture
-import test_port_0922_battle_runtime as battle_fixture
-from test_port_0922_authority_worker_client import _human
-from gui.mods.offline_lan_0922 import authority_worker, lan_client
+import bot_descriptor_resolvers
 
 
 class BotPlanningTierTests(unittest.TestCase):
@@ -28,7 +25,7 @@ class BotPlanningTierTests(unittest.TestCase):
             recovery_mode='arrived', movement_intent=False)
         self.adapter = bot_fixture._FixedAdapter(self.command)
         self.runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: self.descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: self.descriptor),
             adapter_factory=lambda *unused, **kwargs: self.adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.},
             visibility_probe=lambda *unused: False,

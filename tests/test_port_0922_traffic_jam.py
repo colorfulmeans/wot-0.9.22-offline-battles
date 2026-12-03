@@ -13,6 +13,7 @@ from gui.mods.offline_lan_0922.ai.traffic import (
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver, combat_hull_aim
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922 import vehicle_physics
+import bot_descriptor_resolvers
 
 
 def hold(own):
@@ -423,16 +424,16 @@ class RuntimeTrafficJamTests(unittest.TestCase):
                         recovery_mode='friendly_yield', combat_mode='route',
                         move_position=(0., 0., 30.))
                     adapter = runtime_fixtures._FixedAdapter(command)
-                    runtime = self.module.BotRuntime(1,
-                        descriptor_resolver=lambda unused: runtime_fixtures._combat_descriptor(),
+                    runtime = self.module.BotRuntime(self.module.lan_client.WORKER_AUTHORITY_ID,
+                        **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
                         adapter_factory=lambda *args, **kwargs: adapter,
                         direction_probe=direction, world_receipt_probe=receipt,
                         ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
                         spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),
                         baked_graph=_flat_graph())
                     runtime.battle_start(dict(round_id=1, map='01_karelia',
-                        bot_authority_id=1, bots=[dict(id=25, team=1, slot=0,
-                            name='Fixture', vehicle='fake')]))
+                        bot_authority_id=self.module.lan_client.WORKER_AUTHORITY_ID, bots=[dict(id=25, team=1, slot=0,
+                            name='Fixture', vehicle=bot_descriptor_resolvers.CLASS_VEHICLES['heavyTank'])]))
                     # Isolate an already admitted finite manoeuvre from its
                     # requester; retain the actual motion/proof integration.
                     runtime._traffic_coordinator._parked[25] = dict(
@@ -462,15 +463,16 @@ class RuntimeTrafficJamTests(unittest.TestCase):
     def test_route_tank_and_parked_artillery_leave_the_spawn_queue(self):
         from test_port_0922_separation_progress import _flat_graph, runtime_fixtures
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: runtime_fixtures._combat_descriptor(),
+            self.module.lan_client.WORKER_AUTHORITY_ID, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
             direction_probe=lambda *unused: dict(clear=True, collision=False, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda team, slot: ((0., 0., 7. * slot), 0.),
             baked_graph=_flat_graph(), control_seconds=.1,
             visibility_probe=lambda *unused: False, firing_lane_probe=lambda *unused: False)
         runtime.battle_start(dict(
-            round_id=1, map='01_karelia', bot_authority_id=1,
-            bots=[dict(id=slot + 25, team=1, slot=slot, name='Fixture', vehicle='fake',
+            round_id=1, map='01_karelia', bot_authority_id=self.module.lan_client.WORKER_AUTHORITY_ID,
+            bots=[dict(id=slot + 25, team=1, slot=slot, name='Fixture',
+                       vehicle=bot_descriptor_resolvers.CLASS_VEHICLES['heavyTank'],
                        profile=dict(class_tag='heavyTank', dominant_role='brawler',
                                     roles=dict(brawler=1.), shells=[],
                                     desired_range=200, fire_range=500)) for slot in range(2)]))

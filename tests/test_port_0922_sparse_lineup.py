@@ -4,6 +4,7 @@ import unittest
 from lan_battle_server import BattleState
 from test_port_0922_server_team_size import _hello, _Connection
 from gui.mods.offline_lan_0922 import lineup_slots, lan_client
+import bot_tactics_fixture
 
 
 ROWS = [dict(team=1, slot=0, enabled=False), dict(team=1, slot=3, enabled=True),
@@ -45,7 +46,7 @@ class SparseLineupTests(unittest.TestCase):
         saved = profiles.runtime_assignments(json.loads(json.dumps(store)), name)
         wire = windows_server._bot_lineup_from_environment(
             {windows_server.SERVER_BOT_LINEUP_ENV: json.dumps(saved)})
-        state = BattleState(bot_lineup=wire)
+        state = BattleState(bot_lineup=wire, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.assertEqual('elite', state.bot_lineup[0]['skill'])
         self.assertEqual({1: 1, 2: 1}, state.team_sizes)
         self.assertEqual([(1, 14), (2, 6)],
@@ -67,12 +68,12 @@ class SparseLineupTests(unittest.TestCase):
                 dict(team=1,slot=14,enabled=True,skill='veteran')],
                 event.call_args.kwargs['difficulty_presets'])
         with self.assertRaises(ValueError):
-            BattleState(bot_lineup=[dict(team=1,slot=0,enabled=False,vehicle='usa:T1')])
+            BattleState(bot_lineup=[dict(team=1,slot=0,enabled=False,vehicle='usa:T1')], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         with self.assertRaises(ValueError):
-            BattleState(bot_lineup=[dict(team=1,slot=0,enabled=False,skill='invalid')])
+            BattleState(bot_lineup=[dict(team=1,slot=0,enabled=False,skill='invalid')], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
     def test_sparse_roster_keeps_original_ids_and_locked_defaults(self):
-        state = BattleState(bot_lineup=ROWS, bot_skill_mode='brutal', bot_tier_mode='same')
+        state = BattleState(bot_lineup=ROWS, bot_skill_mode='brutal', bot_tier_mode='same', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.assertEqual({1: 2, 2: 1}, state.team_sizes)
         self.assertEqual('mixed', state.bot_skill_mode)
         self.assertEqual('random', state.bot_tier_mode)
@@ -81,7 +82,7 @@ class SparseLineupTests(unittest.TestCase):
         self.assertTrue(state.lobby_message()['lineup_locked'])
 
     def test_humans_replace_sparse_slots_and_excess_is_refused(self):
-        state = BattleState(bot_lineup=ROWS)
+        state = BattleState(bot_lineup=ROWS, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         humans = []
         for n in (1, 2):
             player, error = state.add_player(_Connection(), ('127.0.0.1', 1000+n), _hello(n, 1))
@@ -100,7 +101,7 @@ class SparseLineupTests(unittest.TestCase):
         self.assertEqual(6, humans[1].slot)
 
     def test_locked_requests_do_not_change_configuration(self):
-        state = BattleState(bot_lineup=ROWS)
+        state = BattleState(bot_lineup=ROWS, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(_Connection(), ('127.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
         self.assertFalse(state.set_team_size(host.player_id, 1, 15)[0])
@@ -111,7 +112,7 @@ class SparseLineupTests(unittest.TestCase):
 
     def test_empty_team_rejects_start_and_zero_is_only_valid_on_explicit_wire(self):
         state = BattleState(bot_lineup=[dict(team=1,slot=0,enabled=True),
-                                      dict(team=2,slot=0,enabled=False)])
+                                      dict(team=2,slot=0,enabled=False)], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(_Connection(), ('127.0.0.1', 1001), _hello(1, 1))
         self.assertIsNone(error)
         self.assertEqual((None, 'empty_lineup_team'), state.request_start(host.player_id))
@@ -124,18 +125,18 @@ class SparseLineupTests(unittest.TestCase):
         self.assertTrue(lineup_slots.matches(row, dict(name='usa:T', tags=['SPG'])))
         self.assertFalse(lineup_slots.matches(row, dict(name='usa:T', tags=['heavyTank'])))
         self.assertFalse(lineup_slots.matches(row, dict(name='ussr:T', tags=['SPG'])))
-        self.assertTrue(BattleState(bot_lineup=[dict(team=1,slot=3,enabled=True,**row)]).
+        self.assertTrue(BattleState(bot_lineup=[dict(team=1,slot=3,enabled=True,**row)], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]).
                         _lineup_pins_vehicle(1,3,'usa:T','SPG'))
 
     def test_automatic_returns_original_fifteen_capacities(self):
-        state = BattleState(bot_lineup=[])
+        state = BattleState(bot_lineup=[], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.assertFalse(state.lineup_locked)
         self.assertEqual({1:15,2:15}, state.team_sizes)
         self.assertEqual(list(range(15)), state._team_slots(1))
 
     def test_empty_custom_room_still_allows_host_to_see_zero_capacities(self):
         state = BattleState(bot_lineup=[dict(team=1,slot=0,enabled=False),
-                                      dict(team=2,slot=0,enabled=False)])
+                                      dict(team=2,slot=0,enabled=False)], bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         host, error = state.add_player(_Connection(), ('127.0.0.1',1001), _hello(1,1))
         self.assertIsNone(error)
         self.assertEqual((0,-1),(host.team,host.slot))

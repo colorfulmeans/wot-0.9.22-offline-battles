@@ -18,6 +18,7 @@ from effective_params_fixture import bot_default_crew_factors
 from test_port_0922_fjord_departure import (
     ROLES, _EpisodeMonitor, _flat_graph,
 )
+import bot_descriptor_resolvers
 
 
 NON_SPG_LINEUP = (
@@ -64,7 +65,7 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
                     'team': team,
                     'slot': slot,
                     'name': '%s%d' % (class_tag, bot_id),
-                    'vehicle': 'fake:' + class_tag,
+                    'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES[class_tag],
                     'profile': {
                         'class_tag': class_tag,
                         'dominant_role': dominant_role,
@@ -124,7 +125,7 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
 
                 runtime = module.BotRuntime(
                     1,
-                    descriptor_resolver=runtime_fixtures._class_descriptor,
+                    **bot_descriptor_resolvers.resolvers(runtime_fixtures._class_descriptor),
                     direction_probe=baked_direction,
                     world_receipt_probe=baked_receipt,
                     spawn_resolver=spawn,

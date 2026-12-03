@@ -406,14 +406,6 @@ def shell_roles(vehicle_name, gun_name, shell_names):
                 for name, role in zip(names, ('standard', 'premium', 'he')))
 
 
-def descriptor_roles(descriptor):
-    gun = value(descriptor, 'gun', {})
-    return shell_roles(value(value(descriptor, 'type', {}), 'name', ''),
-                       value(gun, 'name', ''),
-                       [value(value(shot, 'shell', {}), 'name', '')
-                        for shot in value(gun, 'shots', ())])
-
-
 def profile_roles(profile):
     return shell_roles(profile.get('vehicle_name', ''), profile.get('gun_name', ''),
                        [shell.get('name', '') for shell in profile.get('shells', ())])

@@ -10,6 +10,7 @@ import test_port_0922_server_bot_ai as server_fixture
 from gui.mods.offline_lan_0922.ai import driver
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922 import tank_collision
+import bot_descriptor_resolvers
 
 
 class CaptureReloadTests(unittest.TestCase):
@@ -109,7 +110,7 @@ class TortoiseHandoffTests(unittest.TestCase):
     def test_real_runtime_contact_receipt_survives_contact_response_and_releases_laying(self):
         h=runtime_fixture
         descriptor=h._combat_descriptor(turret_yaw_limits=(-.349,.349),turret_speed=1.)
-        rt=self.f.module.BotRuntime(1,descriptor_resolver=lambda unused:descriptor,
+        rt=self.f.module.BotRuntime(1,**bot_descriptor_resolvers.resolvers(lambda unused:descriptor),
             direction_probe=lambda *args:dict(clear=True,slope=0.),
             ground_probe=lambda *args:0.,physics_ground_probe=lambda *args:0.,
             rotation_resolver=lambda *args:True,spawn_resolver=lambda *args:((0.,0.,0.),0.),
@@ -142,7 +143,7 @@ class TortoiseHandoffTests(unittest.TestCase):
             self.assertEqual(0,state['fire_seq'])
 
     def test_stationary_contact_expiry_cannot_recreate_rear_episode_and_relocates(self):
-        rt=self.f.module.BotRuntime(1)
+        rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         state=dict(id=23,slot=1,team=2,x=-3.158,y=-7.225,z=41.474,yaw=2.057431014,
             pitch=0.,roll=0.,speed=0.,fire_seq=8,half_length=4.,profile={'class_tag':'AT-SPG'},
             _rear_aim_episode=dict(identity=('bot',8),target_id=8,fire_seq=8,start=1.),
@@ -179,7 +180,7 @@ class TortoiseHandoffTests(unittest.TestCase):
     def test_pivot_handoff_cleans_up_on_completion_failure_target_and_priority_change(self):
         for terminal in ('arrived','stalled','blocked','new_target','front_arc','base_defense'):
             with self.subTest(terminal=terminal):
-                rt=self.f.module.BotRuntime(1)
+                rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
                 state=dict(id=23,x=0.,y=0.,z=0.,yaw=0.,speed=0.,
                     profile={'class_tag':'AT-SPG'},_gun_angle_pivot_refusal=('bot',8))
                 target=dict(kind='bot',id=8,alive=True,position=(10.,0.,-100.))
@@ -212,7 +213,7 @@ class SpgFrozenPivotTests(unittest.TestCase):
         self.f.tearDown()
     def test_support_float_jitter_preserves_bounded_proof_until_one_committed_shot(self):
         from gui.mods.offline_lan_0922.artillery_controller import ArtilleryController
-        descriptor=runtime_fixture._combat_descriptor(dispersion=.03)
+        descriptor=bot_descriptor_resolvers.fitted(runtime_fixture._combat_descriptor(dispersion=.03))
         descriptor.gun.shots=({'shell':{'effectsIndex':0,'kind':'HIGH_EXPLOSIVE'},'speed':425.,'gravity':143.,'maxDistance':10000.},)
         controller=ArtilleryController(maximum_step=.12)
         keys=[];origins=[]
@@ -221,7 +222,7 @@ class SpgFrozenPivotTests(unittest.TestCase):
             ready,receipt=controller.request_launch(source,target,installed,shell,seq,origin,yaw,pitch,flight,now)
             keys.append(controller._launch_keys[source['id']]);origins.append(origin)
             return receipt
-        rt=self.f.module.BotRuntime(1,artillery_launch_probe=launch,artillery_launch_cancel=controller.cancel_launch)
+        rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),artillery_launch_probe=launch,artillery_launch_cancel=controller.cancel_launch)
         rt.round_id=7
         state=dict(id=30,x=0.,y=-4.334611415863037,z=0.,yaw=0.,pitch=0.,roll=0.,turret_yaw=0.,
             aim_yaw=0.,gun_pitch=-.1,gun_aligned=True,speed=0.,fire_seq=0,critical={},profile={'class_tag':'SPG'})
@@ -241,15 +242,18 @@ class SpgFrozenPivotTests(unittest.TestCase):
         self.assertEqual(1,len(set(keys)))
         self.assertEqual(1,len(set(origins)))
         self.assertEqual(origins[0],receipt['origin'])
+        rt._ammo_states[30]=self.f.module._BotAmmoState(descriptor,state['profile'])
+        rt._ammo_states[30].stage(0,True)
+        rt._burst_states[30]=self.f.module.burst_mechanics.BurstClock()
         self.assertTrue(rt._fire(state,gun,1.,descriptor,launch_receipt=receipt))
         self.assertEqual(1,state['fire_seq'])
         self.assertEqual(receipt['origin'],state['shot_origin'])
         self.assertIsNone(rt._active_artillery_intent(state,target,descriptor,0,now))
 
     def test_real_motion_and_turret_change_cancel_frozen_intent(self):
-        descriptor=runtime_fixture._combat_descriptor()
+        descriptor=bot_descriptor_resolvers.fitted(runtime_fixture._combat_descriptor())
         for field,delta in (('x',.06),('yaw',.002),('turret_yaw',.002),('gun_pitch',.002)):
-            rt=self.f.module.BotRuntime(1,artillery_launch_probe=lambda *args:None)
+            rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),artillery_launch_probe=lambda *args:None)
             state=dict(id=30,x=0.,y=0.,z=0.,yaw=0.,turret_yaw=0.,gun_pitch=-.1,aim_yaw=0.,gun_aligned=True,fire_seq=0)
             target=dict(kind='bot',id=8,alive=True,position=(0.,0.,100.))
             solution=dict(yaw=0.,pitch=-.1,flight_time=.5,aim_position=(0.,1.,100.))

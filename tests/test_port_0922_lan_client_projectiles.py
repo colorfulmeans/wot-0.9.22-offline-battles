@@ -1,6 +1,5 @@
 import json
 import math
-import socket
 import sys
 import types
 from pathlib import Path
@@ -504,7 +503,7 @@ class ProjectileWireTests(unittest.TestCase):
         client = self.active_worker_client()
         client._fire_seq = 9
 
-        client.bot_authority_id = 7
+        client.bot_authority_id = None
         self.assertIsNone(self.launch(
             client, 'bot', 17, 3, authority_epoch=4))
         client.bot_authority_id = module.WORKER_AUTHORITY_ID
@@ -1235,7 +1234,7 @@ class ProjectileWireTests(unittest.TestCase):
             'authority_epoch': epoch,
         }
 
-    def test_snapshot_preserves_and_validates_ledger_then_failover_epoch(self):
+    def test_snapshot_preserves_and_validates_ledger_then_advances_epoch(self):
         client = LANClient('127.0.0.1', 28782, 'P', 'ussr:MS-1')
         client.running = True
         client._handle_message(self.welcome())

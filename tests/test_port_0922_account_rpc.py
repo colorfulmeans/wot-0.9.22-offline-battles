@@ -1225,7 +1225,7 @@ class AccountRpcTests(unittest.TestCase):
 
     def test_repeated_sync_keeps_existing_elite_vehicles_out_of_notifications(self):
         snapshot = _full_garage_snapshot()
-        self.server.update_context({'selected_vehicle': snapshot})
+        self.server._context['selected_vehicle'] = snapshot
         for revision in (0, 7, 8):
             self.server.doCmdInt3(37, commands.CMD_SYNC_DATA, revision, 0, 0)
             self._run()

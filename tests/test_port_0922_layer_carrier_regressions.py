@@ -8,14 +8,15 @@ import test_port_0922_battle_runtime as battle_fixture
 from unittest import mock
 import test_port_0922_contact_support_navigation as support
 from test_port_0922_navigation import StaticHullNavigationTests, TerrainGrid
-from gui.mods.offline_lan_0922 import vehicle_stack, vehicle_physics as vp
+from gui.mods.offline_lan_0922 import vehicle_stack
+from runtime_bundle_fixture import with_runtime
 
 
 class BakedNavigationRollbackTests(unittest.TestCase):
     def scene(self):
         graph=StaticHullNavigationTests._flat_graph()
         return TerrainGrid(lambda x,z,hint:-15.,obstacle_probe=lambda *args:False,
-                           baked_graph=graph,cell_size=4.)
+                           baked_graph=graph)
 
     def test_baked_corridor_does_not_add_a_current_height_gate(self):
         grid=self.scene()
@@ -72,7 +73,7 @@ class CarrierTests(unittest.TestCase):
             solved,(0.,3.,0.),0.,0.,0.,native[1:]))
 
     def test_adapter_uses_committed_contact_instead_of_the_last_ray(self):
-        battle=battle_fixture.BattleRuntime(battle_fixture._runtime())
+        battle=with_runtime(battle_fixture.BattleRuntime(), battle_fixture._runtime())
         battle.client=types.SimpleNamespace(player_id=1)
         battle._local_pitch=battle._local_roll=0.
         battle._collision_shape=lambda unused:(1.5,3.,0.,2.)

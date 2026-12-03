@@ -6,11 +6,13 @@ from unittest import mock
 
 import test_port_0922_battle_runtime as fixture
 from test_port_0922_turret_hydraulics import RigidMatrix
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class WaterWarningTests(unittest.TestCase):
     def setUp(self):
-        self.battle = fixture.BattleRuntime(fixture._runtime())
+        self.battle = with_runtime(fixture.BattleRuntime(), fixture._runtime())
         self.entity = fixture._Vehicle(
             10, fixture._Descriptor(), fixture._Vector(), (0, 0, 0),
             {'health': 500})
@@ -166,61 +168,27 @@ class WaterWarningTests(unittest.TestCase):
             for actual, wanted in zip(actual_bottom, expected_bottom):
                 self.assertAlmostEqual(wanted, actual)
 
-    def test_worker_player_uses_hydraulic_body_and_bot_uses_its_native_sensor(self):
-        ground, aim, body, expected_bottom, top = self._hydraulic_body()
-        copied_grounds = []
-        def collision_matrices(entity_id, canonical_ground):
-            self.assertEqual(10, entity_id)
-            copied_grounds.append(canonical_ground)
-            return self.battle._matrix_product(aim, canonical_ground), canonical_ground
-        self.battle._remote_factory = types.SimpleNamespace(
-            get=lambda unused_id: self.entity,
-            projectile_collision_matrices=collision_matrices)
-        self.battle._worker_mode = True
+    def test_bot_drowning_uses_its_native_sensor_at_its_own_pose(self):
+        unused_ground, unused_aim, unused_body, unused_bottom, top = \
+            self._hydraulic_body()
         state = {'id': 11, 'health': 500, 'alive': True, 'input_seq': 12,
                  'x': 10.0, 'y': 20.0, 'z': 30.0,
                  'yaw': 0.4, 'pitch': 0.1, 'roll': 0.2}
-        self.battle._records = {
-            'player:1': {'engine_id': 10, 'network_id': 1, 'kind': 'player',
-                         'native_remote': True, 'state': state},
-            'bot:11': {'engine_id': 10, 'network_id': 11, 'kind': 'bot',
-                       'native_remote': True, 'state': state}}
-        sender = mock.Mock(return_value=True)
-        self.battle.client = types.SimpleNamespace(
-            is_bot_authority=lambda: True, send_player_environment=sender)
         self._surface(top + 0.01)
-        self.assertTrue(self.battle._publish_player_environment(0.3, 1.0))
-        sender.assert_called_once_with([
-            {'player_id': 1, 'input_seq': 12, 'level': 2}], 1)
         bot = fixture.battle_runtime_module.BotRuntime(
-            1, water_depth_probe=self.battle._water_depth)
+            1, **bot_descriptor_resolvers.resolvers(), water_depth_probe=self.battle._water_depth)
         self.entity.typeDescriptor.chassis.topRightCarryingPoint=(1.7,3.5)
         bot._descriptors[11] = self.entity.typeDescriptor
         self.assertFalse(bot._advance_bot_drowning(state, 0.3))
         self.assertTrue(state['_drowning'])
-        self.assertEqual(1, len(copied_grounds))
-        for matrix in copied_grounds:
-            self.assertEqual((10.0, 20.0, 30.0), tuple(matrix.translation))
-            self.assertAlmostEqual(0.1, matrix.pitch)
-        for call in self.battle._water_depth.call_args_list[:-1]:
-            for actual, wanted in zip(call[0][0], expected_bottom):
-                self.assertAlmostEqual(wanted, actual)
-
         self.assertEqual((10.,20.,30.),self.battle._water_depth.call_args_list[-1].args[0])
 
     def test_missing_body_provider_retains_known_pose_without_double_hydraulics(self):
-        state = {'id': 11, 'x': 10.0, 'y': 20.0, 'z': 30.0,
-                 'yaw': 0.4, 'pitch': 0.25, 'roll': 0.2,
-                 'terrain_pitch': 0.1, 'suspension_pitch': 0.15}
-        self.assertEqual(((10.0, 20.0, 30.0), 0.4, 0.25, 0.2),
-                         self.battle._bot_water_hull_pose(state))
         self.battle._worker_mode = True
-        self.battle._projectile_vehicle_matrices = mock.Mock(
-            side_effect=RuntimeError('model provider rebuilding'))
         self.assertEqual(((10, 20, 30), 0.4, 0.25, 0.2),
                          self.battle._drowning_hull_pose(
                              self.entity, (10, 20, 30), 0.4, 0.25, 0.2,
-                             {'native_remote': True}))
+                             {'kind': 'player'}))
 
     def test_worker_missing_hull_does_not_send_a_drowning_verdict(self):
         self.battle._runtime.bigworld.entities[10] = self.entity

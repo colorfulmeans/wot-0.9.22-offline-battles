@@ -31,9 +31,9 @@ class EngineQuery(object):
         self._avatar = owner._avatar
         self._runtime = owner._runtime
         self._space = self._avatar.spaceID
-        self._generation = getattr(owner, '_generation', None)
-        self._bots = getattr(owner, '_bots', None)
-        self._round = getattr(self._bots, 'round_id', None)
+        self._generation = owner._generation
+        self._bots = owner._bots
+        self._round = None if self._bots is None else self._bots.round_id
         self._thread = _thread_ident()
         self._native_ray = self._runtime.bigworld.wg_collideSegment
         self._ray_label = ray_label
@@ -76,9 +76,9 @@ class EngineQuery(object):
                 self.owner._avatar is not self._avatar or
                 self.owner._runtime is not self._runtime or
                 self._avatar.spaceID != self._space or
-                getattr(self.owner, '_generation', None) != self._generation or
-                getattr(self.owner, '_bots', None) is not self._bots or
-                getattr(self._bots, 'round_id', None) != self._round):
+                self.owner._generation != self._generation or
+                self.owner._bots is not self._bots or
+                (None if self._bots is None else self._bots.round_id) != self._round):
             raise RuntimeError('Native engine query owner changed')
 
     def begin_ray_scope(self, reuse_readonly=False):

@@ -1,5 +1,4 @@
 """Real catalog commit and tilted Bot presentation regressions; no native claim."""
-import math
 import contextlib
 import io
 import json
@@ -10,7 +9,9 @@ from unittest import mock
 
 import test_port_0922_bot_destructible_approach as catalog
 import test_port_0922_battle_runtime as battle
+import bot_descriptor_resolvers
 from gui.mods.offline_lan_0922 import bot_state_codec, snapshot_sync
+from runtime_bundle_fixture import with_runtime
 
 
 class PassiveCatalogCommitTests(unittest.TestCase):
@@ -22,7 +23,8 @@ class PassiveCatalogCommitTests(unittest.TestCase):
             with self.subTest(speed=speed), self.scene(house_z=3.2, registered=True) as f:
                 state = dict(id=16, alive=False, yaw=0., movement_dir=0,
                              pitch=0., roll=0.)
-                f.battle._bots = types.SimpleNamespace(states={16: state}, _turn_speeds={})
+                f.battle._bots = types.SimpleNamespace(states={16: state}, _turn_speeds={},
+                    motion_world_corridor_reusable=lambda *unused: False)
                 f.battle._turret_motion_is_clear = lambda *args: True
                 f.battle._tree_motion_proposal = lambda *args: dict(status='clear')
                 f.battle._complete_bot_tree_contact = lambda *args: args[-1]
@@ -50,7 +52,7 @@ class TiltedBotAimTests(unittest.TestCase):
         self.assertLess(abs(pose['turret_yaw']), 3.19)
 
     def test_diagnostic_reads_actual_matrix_providers_with_round_identity(self):
-        runtime = battle.BattleRuntime(battle._runtime())
+        runtime = with_runtime(battle.BattleRuntime(), battle._runtime())
         runtime.client = types.SimpleNamespace(round_id=7)
         state = self.state()
         runtime._runtime.math.Matrix = lambda value: value
@@ -77,7 +79,8 @@ class TiltedBotAimTests(unittest.TestCase):
             reload_time=0., reload_duration=1.)
 
     def test_authority_presentation_and_projectile_share_relative_traverse(self):
-        runtime = battle.BattleRuntime(battle._runtime())
+        runtime = with_runtime(battle.BattleRuntime(), battle._runtime())
+        runtime._bots = types.SimpleNamespace(_sample_time_us=0)
         runtime._binding = mock.Mock()
         runtime._worker_mode = True
         record = dict(engine_id=128, kind='bot', network_id=28, ready=True)
@@ -98,10 +101,11 @@ class TiltedBotAimTests(unittest.TestCase):
         # Exercise the actual positional wire, not a dictionary-only fixture.
         decoded = bot_state_codec.decode_row(bot_state_codec.encode_row(state), {})
         self.assertAlmostEqual(state['turret_yaw'], decoded['turret_yaw'], places=5)
-        identity = dict(id=28, team=2, slot=0, name='AMX 13 75', max_health=1000)
+        identity = dict(id=28, team=2, slot=0, name='AMX 13 75', max_health=1000,
+                        fitting=bot_descriptor_resolvers.wire('ussr:R11_MS-1'))
         admitted = BattleState._sanitize_bot_state(decoded, identity, None)
         pose = snapshot_sync._pose(admitted)
-        runtime = battle.BattleRuntime(battle._runtime())
+        runtime = with_runtime(battle.BattleRuntime(), battle._runtime())
         runtime._binding = mock.Mock()
         runtime._worker_mode = True
         record = dict(engine_id=128, state=dict(alive=False, health=0))

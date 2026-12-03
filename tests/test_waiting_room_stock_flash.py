@@ -1,6 +1,4 @@
 import sys
-import json
-import hashlib
 import shutil
 import tempfile
 from pathlib import Path

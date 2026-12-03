@@ -477,7 +477,6 @@ class VehiclePurchaseTests(unittest.TestCase):
             yield
 
     def test_bond_offer_includes_slot_and_full_crew_and_rolls_back_if_unaffordable(self):
-        from unittest import mock
         import test_port_0922_garage as crew_fixture
         snapshot = _snapshot()
         snapshot['accountSlots'] = 1
@@ -634,8 +633,6 @@ class VehiclePurchaseTests(unittest.TestCase):
         self.assertEqual({}, state.touched_items())
 
     def test_a_bought_vehicle_arrives_stock_and_charges_gold(self):
-        from unittest import mock
-
         calls = []
         snapshot = _snapshot()
         snapshot['wallet']['gold'] = 20000
@@ -667,8 +664,6 @@ class VehiclePurchaseTests(unittest.TestCase):
         resupply must buy.  Publishing the largest count one vehicle carries
         would charge the player again for rounds already in the new tank.
         """
-        from unittest import mock
-
         calls = []
         snapshot = _snapshot()
         snapshot['wallet']['gold'] = 20000
@@ -684,8 +679,6 @@ class VehiclePurchaseTests(unittest.TestCase):
 
     def test_a_bought_vehicle_starts_with_the_refill_switches_on(self):
         """A purchase must not differ from a vehicle the garage built itself."""
-        from unittest import mock
-
         calls = []
         snapshot = _snapshot()
         snapshot['wallet']['gold'] = 20000
@@ -696,8 +689,6 @@ class VehiclePurchaseTests(unittest.TestCase):
         self.assertEqual(15, calls[0]['settings'])
 
     def test_a_save_without_a_published_default_asks_the_record_factory(self):
-        from unittest import mock
-
         calls = []
         snapshot = _snapshot()
         snapshot['wallet']['gold'] = 20000
@@ -709,8 +700,6 @@ class VehiclePurchaseTests(unittest.TestCase):
         self.assertEqual(7, calls[0]['settings'])
 
     def test_a_new_vehicle_never_reuses_a_live_inventory_id(self):
-        from unittest import mock
-
         calls = []
         snapshot = _snapshot()
         snapshot['nextInventoryID'] = 9
@@ -724,8 +713,6 @@ class VehiclePurchaseTests(unittest.TestCase):
             2, len(set(row['id'] for row in state.snapshot()['vehicles'])))
 
     def test_a_vehicle_the_account_cannot_afford_is_refused(self):
-        from unittest import mock
-
         calls = []
         snapshot = _snapshot()
         snapshot['wallet']['gold'] = 100
@@ -739,8 +726,6 @@ class VehiclePurchaseTests(unittest.TestCase):
 
     def test_a_new_crew_never_takes_an_inventory_id_the_barracks_holds(self):
         """A reused id does not break one vehicle, it invalidates the save."""
-        from unittest import mock
-
         snapshot = _snapshot()
         snapshot['wallet']['gold'] = 20000
         snapshot['barracksTankmen'] = {103: b'tman:103'}
@@ -758,8 +743,6 @@ class VehiclePurchaseTests(unittest.TestCase):
             state.buy_vehicle(VEHICLE_CD)
 
     def test_a_full_garage_refuses_another_vehicle(self):
-        from unittest import mock
-
         snapshot = _snapshot()
         snapshot['accountSlots'] = 1
         snapshot['wallet']['gold'] = 20000
@@ -769,8 +752,6 @@ class VehiclePurchaseTests(unittest.TestCase):
                 state.buy_vehicle(SECOND_VEHICLE_CD)
 
     def test_selling_a_vehicle_returns_half_and_keeps_its_experience(self):
-        from unittest import mock
-
         snapshot = _snapshot()
         second = copy.deepcopy(snapshot['vehicles'][0])
         second['id'] = 10

@@ -8,7 +8,6 @@ All geometric checks here are baked navigation checks, not native mesh/arc proof
 import copy
 import heapq
 import math
-import random
 
 from gui.mods.offline_lan_0922 import bot_tactics as config
 from gui.mods.offline_lan_0922 import spg_positions
@@ -454,48 +453,6 @@ def assign_initial_routes(profile, name, graph, states, catalog, seed):
             tier=(plans.get(s['id']) or {}).get('_route_tier','main'),
             outcome=outcomes.get(s['id'])) for s in states]))
     return plans, outcomes, usage
-
-
-def assign_routes(profile, name, graph, states, round_id):
-    routes = config.map_settings(profile, name).get('routes', ())
-    if not routes:
-        return {}, {}
-    grid = graph_view(name, graph)
-    errors = dict((r['id'], validate_route(grid, r)) for r in routes)
-    result, outcomes, usage = {}, {}, {}
-    for state in sorted(states, key=lambda s: (s['team'], s.get('slot', 0), s['id'])):
-        if (state.get('profile') or {}).get('class_tag') == 'SPG':continue
-        applicable = [r for r in routes if config.matches(r, state)]
-        if not applicable:
-            continue
-        available = []
-        tag=(state.get('profile') or {}).get('class_tag')
-        current_route = state.get('route') or {}
-        default_priority = current_route.get('class_priorities', {}).get(
-            tag, config.DEFAULT_ROUTE_PRIORITY) if current_route else 0
-        for route in applicable:
-            priority=route.get('class_priorities', {}).get(tag, config.DEFAULT_ROUTE_PRIORITY)
-            if priority < default_priority and route['policy'] != 'fixed':continue
-            if errors[route['id']] or usage.get((state['team'], route['id'], tag), 0) >= min(3, route['capacity']):
-                continue
-            p = route['points'][0]
-            target = grid.closest((p[0], 0, p[1]))
-            if not _route_reachable(grid,
-                    (state['x'], state['y'], state['z']), target):
-                continue
-            # A deterministic weighted draw without global random-state changes.
-            seed = '%s:%s:%s:%s' % (config.digest(profile), round_id, state['id'], route['id'])
-            rank = -math.log(max(1e-12, random.Random(seed).random())) / route['weight']
-            available.append((-priority, rank, route['id'], route))
-        if not available:
-            outcomes[state['id']] = 'no_usable_user_route'
-            continue
-        route = min(available, key=lambda value: value[:3])[3]
-        result[state['id']] = route_value(route)
-        key = (state['team'], route['id'], tag)
-        usage[key] = usage.get(key, 0) + 1
-        outcomes[state['id']] = route['policy']
-    return result, outcomes
 
 
 def _manual_candidates(grid, zone, clearance):

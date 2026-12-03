@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 import bot_state_rows
+import bot_descriptor_resolvers
 
 
 PORT_ROOT = Path(__file__).resolve().parents[1]
@@ -12,10 +13,11 @@ sys.path.insert(0, str(PORT_ROOT / 'server'))
 
 from lan_battle_server import (  # noqa: E402
     BattleState, CLIENT_BUILD_0922, Player,
-    PREBATTLE_SECONDS, TICK_HZ,
+    PREBATTLE_SECONDS, SIMULATION_WORKER_AUTHORITY_ID, TICK_HZ,
 )
 from gui.mods.offline_lan_0922.spawn_planner import SpawnPlanner  # noqa: E402
 from effective_params_fixture import effective_params  # noqa: E402
+import bot_tactics_fixture
 
 
 class _Socket(object):
@@ -38,7 +40,7 @@ def _player(player_id, team, x, z, world_pose=True):
 
 class ServerCaptureTests(unittest.TestCase):
     def _state(self):
-        state = BattleState(map_name='13_erlenberg')
+        state = BattleState(map_name='13_erlenberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.capture_bases = {1: ((0.0, 0.0),),
@@ -199,7 +201,7 @@ class ServerCaptureTests(unittest.TestCase):
     def test_first_live_bot_publication_preserves_manifest_world_pose(self):
         state = self._state()
         state.players[1] = _player(1, 1, 200.0, 0.0)
-        state.bot_authority_id = 1
+        state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_roster = [{
             'id': 16, 'team': 2, 'slot': 0, 'name': 'Enemy',
         }]
@@ -212,10 +214,13 @@ class ServerCaptureTests(unittest.TestCase):
             # BotRuntime._manifest_entry marks its resolved spawn pose.
             'world_pose': True,
             'profile': {}, 'route': {'id': 'test', 'waypoints': []},
+            'skill': 'elite', 'skill_rating': 1.0,
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1', 'elite'),
         }
-        self.assertTrue(state.update_bot_manifest(1, {
-            'round_id': state.round_id, 'bots': [manifest_bot],
-        }))
+        self.assertTrue(state.update_bot_manifest(
+            SIMULATION_WORKER_AUTHORITY_ID, {
+                'round_id': state.round_id, 'bots': [manifest_bot],
+            }))
         self.assertTrue(state.bot_states[16]['world_pose'])
 
         # Real BotRuntime bot_state messages do not repeat world_pose.  The
@@ -228,9 +233,10 @@ class ServerCaptureTests(unittest.TestCase):
             'combat_fire_elapsed': 0.0, 'combat_fire_timer': 0.0,
             'stun_end_server_time_ms': 0,
         }
-        self.assertTrue(state.update_bot_states(1, bot_state_rows.publication({
-            'round_id': state.round_id, 'bots': [publication],
-        })))
+        self.assertTrue(state.update_bot_states(
+            SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
+                'round_id': state.round_id, 'bots': [publication],
+            })))
         self.assertTrue(state.bot_states[16]['world_pose'])
         self.assertTrue(self._capture_tick(state))
         self.assertEqual(1, state.rules_state['bases']['1']['points'])

@@ -59,21 +59,6 @@ class BurstMechanicsTests(unittest.TestCase):
         self.assertTrue(edges[-1]['final'])
         self.assertEqual(0.0, clock.time_left)
 
-    def test_wire_snapshot_preserves_only_the_unlaunched_tail(self):
-        source = burst_mechanics.BurstClock()
-        source.start(100, 5, 0.1, 1)
-        source.advance(0.22)
-        wire = {}
-        source.publish(wire)
-
-        restored = burst_mechanics.BurstClock()
-        self.assertTrue(restored.restore(wire, 102))
-
-        self.assertEqual((), restored.advance(0.079))
-        self.assertEqual(
-            [103],
-            [edge['shot_seq'] for edge in restored.advance(0.001)])
-
     def test_cancelled_tail_keeps_the_group_contract_already_on_the_wire(self):
         clock = burst_mechanics.BurstClock()
         clock.start(20, 5, 0.1, 0)
@@ -87,22 +72,7 @@ class BurstMechanicsTests(unittest.TestCase):
         self.assertEqual(20, wire['burst_group_seq'])
         self.assertEqual(5, wire['burst_count'])
         self.assertEqual(1, wire['burst_next_index'])
-        restored = burst_mechanics.BurstClock()
-        self.assertTrue(restored.restore(wire, 20))
-        self.assertEqual((), restored.advance(1.0))
-
-    def test_incomplete_or_sequence_inconsistent_wire_state_is_rejected(self):
-        clock = burst_mechanics.BurstClock()
-        with self.assertRaises(ValueError):
-            clock.restore({'burst_active': True}, 1)
-
-        source = burst_mechanics.BurstClock()
-        source.start(20, 3, 0.1, 0)
-        source.advance(0.0)
-        wire = {}
-        source.publish(wire)
-        with self.assertRaises(ValueError):
-            clock.restore(wire, 99)
+        self.assertEqual((), clock.advance(1.0))
 
     def test_intra_and_final_rounds_use_distinct_bloom_terms(self):
         gun = self._gun()

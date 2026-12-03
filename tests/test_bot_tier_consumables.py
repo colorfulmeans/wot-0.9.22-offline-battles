@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]/'src/res/scripts/client'),
                str(Path(__file__).resolve().parents[1]/'server')]
 from gui.mods.offline_lan_0922 import equipment_mechanics as em
+import bot_descriptor_resolvers
 
 
 def cache():
@@ -143,14 +144,14 @@ class TierConsumableTests(unittest.TestCase):
     def test_elite_repair_really_leaves_red_fuel_and_yellow_track_untouched(self):
         from test_port_0922_bot_runtime import _critical_descriptor
         from test_port_0922_bot_ammo import _load_bot_runtime
-        runtime=_load_bot_runtime().BotRuntime(1)
+        runtime=_load_bot_runtime().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         payload=critical(('gunHealth','destroyed'),('fuelTankHealth','destroyed'),
                          ('leftTrackHealth','critical'),('rightTrackHealth','destroyed'),fire=True)
         item=equipment('elite','repairkit');item.poll_bot(0.,payload,skill='elite')
         effect=item.poll_bot(.01,payload,skill='elite')
         self.assertEqual(['fuelTankHealth','leftTrackHealth'],effect['excludedDevices'])
         state=dict(id=11,health=1000,max_health=1000,critical=payload)
-        self.assertTrue(runtime._apply_bot_equipment_effect(state,_critical_descriptor(),effect,strict=True))
+        self.assertTrue(runtime._apply_bot_equipment_effect(state,bot_descriptor_resolvers.fitted(_critical_descriptor()),effect,strict=True))
         devices={r['name']:r for r in state['critical']['devices']}
         self.assertEqual(0.,devices['fuelTankHealth']['hp'])
         self.assertEqual(20.,devices['leftTrackHealth']['hp'])
@@ -158,7 +159,7 @@ class TierConsumableTests(unittest.TestCase):
         self.assertGreater(devices['rightTrackHealth']['hp'],0.)
         self.assertTrue(state['critical']['fire'])
 
-    def test_every_tier_survives_server_codec_and_authority_takeover(self):
+    def test_every_tier_survives_server_codec(self):
         from test_port_0922_bot_runtime import ServerBotStateRevisionTests as Fixture
         import bot_state_rows
         from lan_battle_server import SIMULATION_WORKER_AUTHORITY_ID
@@ -171,7 +172,7 @@ class TierConsumableTests(unittest.TestCase):
                     items[1].activate(0.,critical(crew_ko=['loader1']),selected='loader1')
                 snapshots=[item.snapshot(1.) for item in items]
                 server,unused_manifest,unused_socket=Fixture._server(equipment_states=snapshots)
-                canonical=server.current_battle_message()['bot_manifest'][0]['equipment_states']
+                canonical=server.bot_states[11]['equipment_states']
                 restored=em.restore_equipment_states(canonical,contracts=contracts,now=20.)
                 self.assertEqual([i.uses_left for i in items],[i.uses_left for i in restored])
                 publication=Fixture._publication(server,2.)

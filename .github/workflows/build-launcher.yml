@@ -3,59 +3,13 @@ name: Build Windows launcher
 on:
   workflow_dispatch:
   workflow_call:
-  push:
-    branches:
-      - fix/0922-cliff-gravity-hull-damage
-      - fix/0922-battle-followup-20260914
-      - fix/0922-bonds-crew-grand-battles
-      - fix/0922-native-offers-training-reserves-20260917
-      - fix/094-pr40-gameplay-20260925
-      - release/v0.9.5
-      - fix/097-bot-withdrawal-and-slope-aim
-      - integrate/0100-native-worker
 
 permissions:
   contents: read
   actions: read
 
 jobs:
-  windows-server:
-    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[native-only]')
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11.9"
-          architecture: "x64"
-      - name: Install pinned Windows server packager
-        run: >-
-          python -m pip install
-          -r server/requirements-windows-build.txt
-      - name: Build Windows LAN server for the manual client overlay
-        shell: pwsh
-        run: >-
-          pwsh -NoProfile -File
-          server/build_windows_server.ps1
-      - name: Verify v0.9.5 server executable version
-        if: github.ref == 'refs/heads/release/v0.9.5'
-        shell: pwsh
-        run: |
-          $version = (Get-Item -LiteralPath 'dist/server/WoT-0.9.22-LAN-Server.exe').VersionInfo
-          if ($version.FileVersion -ne '0.9.5' -or
-              $version.ProductVersion -ne '0.9.5') {
-            throw 'Incorrect Windows server executable version'
-          }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: launcher-manual-server-input
-          path: dist/server/WoT-0.9.22-LAN-Server.exe
-          if-no-files-found: error
-          retention-days: 1
-
   client-payload:
-    needs: windows-server
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -70,10 +24,6 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python ../tools/run_test_suite.py --directory launcher/tests --jobs 1 --logs ../build/launcher-results
-      - uses: actions/download-artifact@v4
-        with:
-          name: launcher-manual-server-input
-          path: dist/server
       - name: Reproduce the verified recorder resource
         run: python tools/build_replay_runtime.py
       - name: Stage verified style UI
@@ -128,44 +78,16 @@ jobs:
       - name: Build launcher distribution
         shell: pwsh
         run: pwsh -NoProfile -File launcher/build_launcher.ps1
-      - name: Verify v0.9.5 launcher and client versions
-        if: github.ref == 'refs/heads/release/v0.9.5'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $app = "launcher/dist/wot-0.9.22-offline-battles"
-          $archive = "$app/_internal/client/0.9.22.zip"
-          $version = (Get-Item -LiteralPath "$app/wot-0.9.22-offline-battles.exe").VersionInfo
-          if ($version.FileVersion -ne '0.9.5' -or
-              $version.ProductVersion -ne '0.9.5') {
-            throw 'Incorrect Windows launcher executable version'
-          }
-          @'
-          import io, json, sys, zipfile
-          from xml.etree import ElementTree
-          with zipfile.ZipFile(sys.argv[1]) as client:
-              identity = json.loads(client.read(
-                  'mods/configs/offline_lan_0922/build_identity.json'))
-              assert identity['semanticVersion'] == '0.9.5', identity
-              mods = [name for name in client.namelist() if name.endswith('.wotmod')]
-              assert len(mods) == 1 and mods[0].endswith('_0.9.5.wotmod'), mods
-              with zipfile.ZipFile(io.BytesIO(client.read(mods[0]))) as mod:
-                  assert mod.testzip() is None
-                  assert ElementTree.fromstring(mod.read('meta.xml')).findtext('version') == '0.9.5'
-          print('Verified v0.9.5 client build identity and mod.')
-          '@ | python - $archive
-          if ($LASTEXITCODE -ne 0) { throw "Client release version check failed" }
       - name: Verify release versions, native payload, and frozen sources
         shell: pwsh
         env:
           LOCALAPPDATA: ${{ runner.temp }}/release0101-runtime-cache
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($exe in @('launcher/dist/wot-0.9.22-offline-battles/wot-0.9.22-offline-battles.exe', 'dist/server/WoT-0.9.22-LAN-Server.exe')) {
-            $version = (Get-Item -LiteralPath $exe).VersionInfo
-            if ($version.FileVersion -ne '1.1.3' -or $version.ProductVersion -ne '1.1.3') {
-              throw "Incorrect executable version: $exe"
-            }
+          $exe = 'launcher/dist/wot-0.9.22-offline-battles/wot-0.9.22-offline-battles.exe'
+          $version = (Get-Item -LiteralPath $exe).VersionInfo
+          if ($version.FileVersion -ne '1.1.3' -or $version.ProductVersion -ne '1.1.3') {
+            throw "Incorrect executable version: $exe"
           }
           python tools/verify_release0100_package.py launcher/dist/wot-0.9.22-offline-battles
           if ($LASTEXITCODE -ne 0) { throw 'Frozen release source verification failed' }
@@ -195,6 +117,17 @@ jobs:
           path: ${{ runner.temp }}/launcher-download
       - name: Verify payload, fake-client install, and bundled servers
         shell: pwsh
+        # launcher/core.py server_environment sets these for every server it
+        # starts, and wot_launcher.py _start_server adds the Bot tactics
+        # document that each round start reads; the server has no defaults
+        # for them.
+        env:
+          WOT_0922_TEAM1_SIZE: "15"
+          WOT_0922_TEAM2_SIZE: "15"
+          WOT_0922_BOT_LINEUP: "[]"
+          WOT_0922_BOT_EXCLUDED_VEHICLES: "[]"
+          WOT_0922_VEHICLE_OVERLAY_ROOT: ${{ runner.temp }}
+          WOT_0922_BOT_TACTICS_PATH: ${{ runner.temp }}/bot-tactics-active.json
         run: |
           $ErrorActionPreference = "Stop"
           $appName = "wot-0.9.22-offline-battles"
@@ -207,12 +140,8 @@ jobs:
           }
           Write-Host "Downloaded launcher is runnable after one ZIP extraction"
           $fakeRoot = Join-Path $env:RUNNER_TEMP "WoT 假客户端"
-          $fake082 = Join-Path $fakeRoot "0.8.2"
           $fake0922 = Join-Path $fakeRoot "0.9.22 #1513"
-          New-Item -ItemType Directory -Force -Path $fake082,$fake0922 | Out-Null
-          Set-Content -LiteralPath (Join-Path $fake082 "WorldOfTanks.exe") -Value ""
-          Set-Content -LiteralPath (Join-Path $fake082 "version.xml") `
-              -Value "<version> v.0.8.2 #335 </version>"
+          New-Item -ItemType Directory -Force -Path $fake0922 | Out-Null
           Set-Content -LiteralPath (Join-Path $fake0922 "WorldOfTanks.exe") -Value ""
           Set-Content -LiteralPath (Join-Path $fake0922 "version.xml") `
               -Value "<version> v.0.9.22.0.1 #1513 </version>"
@@ -230,7 +159,7 @@ jobs:
           sys.path.insert(0, os.path.join(os.getcwd(), 'launcher'))
           import core
 
-          payload, fake082, fake0922 = sys.argv[1:4]
+          payload, fake0922 = sys.argv[1:3]
           entries = io.BytesIO()
           with zipfile.ZipFile(entries, 'w') as archive:
               app_root = os.path.dirname(payload)
@@ -242,22 +171,17 @@ jobs:
           with zipfile.ZipFile(entries) as archive:
               verify_current_archive(archive)
           print('Downloaded launcher has only the normal launch entry')
-          for port in core.SUPPORTED_PORTS:
-              archive_path = os.path.join(payload, 'client', port + '.zip')
-              with zipfile.ZipFile(archive_path) as archive:
-                  names = archive.namelist()
-                  verify_bytes(os.getcwd(), archive.read(
-                      'mods/0.9.22.0.1/offline_math_batch_native.pyd'))
-              assert not any('__pycache__' in name or name.endswith('.sha256')
-                             for name in names), port
-          assert core.inspect_game_root(fake082)['client'] is None
-          cases = ((core.PORT_0_9_22, fake0922),)
-          for port, game_root in cases:
-              status = core.inspect_game_root(game_root)
-              assert status['client'] == port, status
-              core.install_client_mod(game_root, port, base_dir=payload)
-              assert core._installation_complete(
-                  game_root, port, core._CLIENT_INSTALL[port])
+          archive_path = os.path.join(payload, 'client', '0.9.22.zip')
+          with zipfile.ZipFile(archive_path) as archive:
+              names = archive.namelist()
+              verify_bytes(os.getcwd(), archive.read(
+                  'mods/0.9.22.0.1/offline_math_batch_native.pyd'))
+          assert not any('__pycache__' in name or name.endswith('.sha256')
+                         for name in names)
+          status = core.inspect_game_root(fake0922)
+          assert status['supported'], status
+          core.install_client_mod(fake0922, base_dir=payload)
+          assert core._installation_complete(fake0922)
 
           data_root_0922 = os.path.join(
               fake0922, 'mods', 'configs', 'offline_lan_0922')
@@ -274,7 +198,7 @@ jobs:
               for record in records:
                   assert os.path.isfile(os.path.join(
                       data_root, record['file'])), (data_root, record)
-          '@ | python - $payload $fake082 $fake0922
+          '@ | python - $payload $fake0922
           if ($LASTEXITCODE -ne 0) {
               throw "Bundled client installation verification failed"
           }
@@ -285,34 +209,32 @@ jobs:
           sys.path.insert(0, os.path.join(os.getcwd(), 'launcher'))
           import core
           raise SystemExit(0 if core.probe_server_protocol(
-              sys.argv[1], '127.0.0.1', 28782, timeout=1.0) else 1)
+              '127.0.0.1', 28782, timeout=1.0) else 1)
           '@
-          foreach ($port in @("0.9.22")) {
-              $process = Start-Process -FilePath $launcher `
-                  -ArgumentList "--serve", $port -PassThru -WindowStyle Hidden
-              try {
-                  $deadline = (Get-Date).AddSeconds(60)
-                  $compatible = $false
-                  while ((Get-Date) -lt $deadline) {
-                      if ($process.HasExited) {
-                          throw "$port server exited before its protocol answered"
-                      }
-                      $ProtocolProbe | python - $port
-                      if ($LASTEXITCODE -eq 0) {
-                          $compatible = $true
-                          break
-                      }
-                      Start-Sleep -Milliseconds 250
+          $process = Start-Process -FilePath $launcher `
+              -ArgumentList "--serve", "0.9.22" -PassThru -WindowStyle Hidden
+          try {
+              $deadline = (Get-Date).AddSeconds(60)
+              $compatible = $false
+              while ((Get-Date) -lt $deadline) {
+                  if ($process.HasExited) {
+                      throw "0.9.22 server exited before its protocol answered"
                   }
-                  if (-not $compatible) {
-                      throw "$port server did not answer its bundled protocol"
+                  $ProtocolProbe | python -
+                  if ($LASTEXITCODE -eq 0) {
+                      $compatible = $true
+                      break
                   }
+                  Start-Sleep -Milliseconds 250
               }
-              finally {
-                  if (-not $process.HasExited) {
-                      & taskkill.exe /PID $process.Id /T /F | Out-Null
-                      $global:LASTEXITCODE = 0
-                  }
-                  Start-Sleep -Seconds 2
+              if (-not $compatible) {
+                  throw "0.9.22 server did not answer its bundled protocol"
               }
+          }
+          finally {
+              if (-not $process.HasExited) {
+                  & taskkill.exe /PID $process.Id /T /F | Out-Null
+                  $global:LASTEXITCODE = 0
+              }
+              Start-Sleep -Seconds 2
           }

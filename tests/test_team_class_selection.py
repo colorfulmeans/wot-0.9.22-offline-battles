@@ -7,10 +7,11 @@ import sys
 from types import SimpleNamespace as NS
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/res/scripts/client'))
-from gui.mods.offline_lan_0922 import team_class_policy as p,bot_tactics
+from gui.mods.offline_lan_0922 import team_class_policy as p
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.bot_fitting_data import CLASSES as VEHICLE_CLASSES
 from test_port_0922_server_team_size import BattleState,_Connection,_hello,_attach_worker
+import bot_tactics_fixture
 
 
 def selection(tags):
@@ -138,7 +139,7 @@ class StartPreflightTests(unittest.TestCase):
         self.assertEqual('waiting', state.phase)
 
     def state(self,size=15):
-        state=BattleState(team_size=size);_attach_worker(state)
+        state=BattleState(team_size=size, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);_attach_worker(state)
         host,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1,team=1))
         names={tag:next(n for n in sorted(VEHICLE_CLASSES) if VEHICLE_CLASSES[n]==tag) for tag in p.CLASSES}
         state.vehicle_catalogs[host.player_id]=tuple([dict(name=n,level=8,tags=[t]) for t,n in names.items()]+[dict(name=host.vehicle,level=8,tags=['lightTank'])])

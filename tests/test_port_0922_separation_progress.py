@@ -13,6 +13,7 @@ import unittest
 
 import test_port_0922_bot_runtime as runtime_fixtures
 from effective_params_fixture import bot_default_crew_factors
+import bot_descriptor_resolvers
 
 
 def _flat_graph():
@@ -86,8 +87,7 @@ class SeparationProgressTests(unittest.TestCase):
         }
         adapter = runtime_fixtures._FixedAdapter(command)
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=(
-                lambda unused: runtime_fixtures._combat_descriptor()),
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: adapter,
             direction_probe=battle._direction_probe,
             ground_probe=lambda *unused: 1.1,
@@ -113,8 +113,7 @@ class SeparationProgressTests(unittest.TestCase):
                 ((0.0, 0.0, 6.0), (-6.0, 0.0, 8.0))):
             with self.subTest(neighbour=neighbour, goal=goal):
                 runtime = self.module.BotRuntime(
-                    1, descriptor_resolver=(
-                        lambda unused: runtime_fixtures._combat_descriptor()),
+                    1, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
                     direction_probe=lambda *unused: {
                         'clear': True, 'collision': False, 'slope': 0.0},
                     ground_probe=lambda *unused: 0.0,
@@ -129,7 +128,8 @@ class SeparationProgressTests(unittest.TestCase):
                     'round_id': 1, 'map': '01_karelia', 'bot_authority_id': 1,
                     'bots': [{
                         'id': slot + 1, 'team': 1, 'slot': slot,
-                        'name': 'Fixture', 'vehicle': 'fake',
+                        'name': 'Fixture',
+                        'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES['heavyTank'],
                         'profile': {
                             'class_tag': 'heavyTank', 'dominant_role': 'brawler',
                             'roles': {'brawler': 1.0}, 'shells': [],

@@ -26,28 +26,18 @@ enum class EntryCode {
     sim_control_configure, sim_control_update, sim_control_begin,
     sim_control_contacts, sim_control_contacts_materialized, sim_control_humans, sim_control_observations,
     sim_control_team_contacts, sim_control_finish, sim_control_forget,
-    sim_control_drive, sim_control_driver_event, sim_control_driver_restore,
-    sim_control_traffic, sim_control_traffic_state, sim_control_snapshot,
+    sim_control_snapshot,
     sim_control_radio, sim_control_radio_summaries, sim_control_radio_actors,
     sim_control_source_still,
-    sim_motion_configure, sim_motion_install, sim_motion_patch, sim_motion_begin,
-    sim_motion_prepare, sim_motion_advance, sim_motion_settle,
-    sim_motion_snapshot, sim_motion_patch_fields, sim_motion_after_weapon,
-    sim_motion_descriptor,
     sim_weapon_install, sim_weapon_snapshot, sim_weapon_remove,
     sim_weapon_command, sim_weapon_aim, sim_weapon_ballistic,
     sim_weapon_commit, sim_weapon_pending, sim_weapon_ack,
-    sim_navigation_install, sim_navigation_snapshot, sim_navigation_remove,
-    sim_navigation_command, sim_navigation_grid_snapshot,
-    sim_navigation_bot_snapshot, sim_navigation_grid_command,
-    sim_navigation_async_snapshot, sim_navigation_receipts,
-    sim_navigation_order_events,
-    motion_predrive_sweep, contact_solve, contact_pair_build, contact_solve_passes,
+    contact_solve, contact_pair_build, contact_solve_passes,
     rotation_current, world_run_native, parking_distances, release_drive, contact_materialize, control_pose, rotation_envelope, rotation_departure, contact_ground, release_suspension_step, driver_geometry, driver_aim, projectile_math, projectile_spatial, Count
 };
 
-enum class CallbackCode { Motion, ControlSight, ControlDriver, Navigation,
-                          World, NavigationQuery, EngineQuery, Count };
+enum class CallbackCode { ControlSight, World, NavigationQuery, EngineQuery,
+                          Count };
 enum class Phase { Parse, Body, Pack };
 enum class CounterCode { ContactActors, ContactPairs, ContactIsolated,
     ContactIslands, ContactLargestActors, ContactLargestPairs, Count };
@@ -269,7 +259,7 @@ class Entry : public Scope {
     int opcode_ = -1;
 public:
     Entry(EntryCode code, const char *name, Ledger &value = ledger()) noexcept
-        : Scope(value, false, code < EntryCode::motion_predrive_sweep), code_(code), name_(name) {}
+        : Scope(value, false, code < EntryCode::contact_solve), code_(code), name_(name) {}
     ~Entry() noexcept {
         if (!owner) return;
         const double elapsed = finish();

@@ -5,6 +5,7 @@ from unittest import mock
 import test_port_0922_bot_combat_manoeuvre as feedback
 import test_port_0922_battle_runtime as battle
 from gui.mods.offline_lan_0922 import player_critical_mechanics as mechanics
+from runtime_bundle_fixture import with_runtime
 
 
 class ExhaustedLocalActionTests(unittest.TestCase):
@@ -38,7 +39,7 @@ class ExhaustedLocalActionTests(unittest.TestCase):
 
 class PostmortemFireTests(unittest.TestCase):
     def test_late_live_snapshot_cannot_reignite_dead_vehicle_or_hud(self):
-        runtime=battle._runtime(); owner=battle.BattleRuntime(runtime)
+        runtime=battle._runtime(); owner=with_runtime(battle.BattleRuntime(), runtime)
         owner._avatar=runtime.bigworld.avatar
         entity=battle._Vehicle(10,battle._Descriptor(),battle._Vector(),(0,0,0),{'health':0})
         runtime.bigworld.entities[10]=entity

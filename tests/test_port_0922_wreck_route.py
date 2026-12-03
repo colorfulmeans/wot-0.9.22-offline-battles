@@ -13,6 +13,7 @@ import unittest
 
 import test_port_0922_bot_runtime as runtime_fixtures
 from effective_params_fixture import bot_default_crew_factors
+import bot_descriptor_resolvers
 
 
 CELL = 2.0
@@ -136,8 +137,7 @@ class WreckRouteTests(unittest.TestCase):
     def _drive_to_goal(self, wreck_at, seconds=75.0):
         """Return ``(arrival_seconds, modes, furthest_east, runtime)``."""
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=(
-                lambda unused: runtime_fixtures._combat_descriptor()),
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
             direction_probe=_direction_probe,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -152,7 +152,8 @@ class WreckRouteTests(unittest.TestCase):
             'round_id': 1, 'map': '01_karelia', 'bot_authority_id': 1,
             'bots': [{
                 'id': slot + 1, 'team': 1, 'slot': slot,
-                'name': 'Fixture', 'vehicle': 'fake',
+                'name': 'Fixture',
+                'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES['heavyTank'],
                 'profile': {
                     'class_tag': 'heavyTank', 'dominant_role': 'brawler',
                     'roles': {'brawler': 1.0}, 'shells': [],

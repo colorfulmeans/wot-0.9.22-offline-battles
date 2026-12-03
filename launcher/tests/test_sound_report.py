@@ -1,5 +1,4 @@
 """Native errors retain session-local context and exact bank membership."""
-import json
 import os
 import struct
 import tempfile

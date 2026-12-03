@@ -224,17 +224,6 @@ class WorldCollisionTests(unittest.TestCase):
                 1, _Vector(), 0.0, 2.0, descriptor, False, 0.1))
 
 
-    def test_motion_extents_include_mounted_hull_and_longer_tracks(self):
-        descriptor = _Strict1513Component(
-            hull=_Strict1513Component(hitTester=types.SimpleNamespace(bbox=(
-                (-1.0, -0.5, -2.0), (1.0, 0.8, 3.0)))),
-            chassis=_Strict1513Component(
-                hullPosition=(0.4, 1.0, 0.6),
-                hitTester=types.SimpleNamespace(bbox=(
-                    (-1.2, 0.0, -3.5), (1.2, 1.0, 2.5)))))
-        self.assertEqual((1.4, 3.5, 3.6),
-                         world_collision._vehicle_motion_extents(descriptor))
-
     def test_combat_timing_preserves_recasts_and_every_native_argument(self):
         from gui.mods.offline_lan_0922 import worker_diagnostics
 
@@ -270,12 +259,8 @@ class WorldCollisionTests(unittest.TestCase):
                 self.assertIn('motion.destroy_recast', row['stages'])
                 self.assertIsNone(worker_diagnostics.current())
 
-    def setUp(self):
-        destructibles_sensor.set_diagnostics(False)
-
     def tearDown(self):
         destructibles_sensor.set_event_sink(None)
-        destructibles_sensor.set_diagnostics(False)
         destructibles_sensor.set_catalog(None)
 
     def _soft_recast_fixture(self, centers, hard_wall=None, hard_wall_flags=0):
@@ -715,8 +700,7 @@ class WorldCollisionTests(unittest.TestCase):
                 allow_kinetic=True, kinetic_speed=20.0)
             detail = destructibles_sensor._catalog_motion_blocked(
                 1, _Vector(), 0.0, 1.0, descriptor, 10.0,
-                dt=0.04, kinetic_speed=20.0, return_detail=True,
-                kinetic_commit=True)
+                dt=0.04, kinetic_speed=20.0, kinetic_commit=True)
 
         self.assertIn(world_status, ('kinetic', False))
         self.assertIn(detail['status'], ('approach', 'clear'))

@@ -22,7 +22,7 @@ from lan_battle_server import (  # noqa: E402
 )
 from test_port_0922_server_projectiles import (  # noqa: E402
     _attach_worker_authority, _gun_checkpoint, _launch,
-    _launch_authority, _player_destructible_contact, _player_ram_contact,
+    _player_destructible_contact, _player_ram_contact,
     _resolve, _state,
 )
 

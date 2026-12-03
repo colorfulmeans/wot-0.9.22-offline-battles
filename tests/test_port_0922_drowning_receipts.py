@@ -4,11 +4,12 @@ import types
 import unittest
 from unittest import mock
 import test_port_0922_battle_runtime as fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class DrowningReceiptTests(unittest.TestCase):
     def setUp(self):
-        self.battle = fixture.BattleRuntime(fixture._runtime())
+        self.battle = with_runtime(fixture.BattleRuntime(), fixture._runtime())
         self.entity = fixture._Vehicle(10, fixture._Descriptor(), fixture._Vector(),
                                       (0, 0, 0), {'health': 500})
         self.battle._runtime.bigworld.entities[10] = self.entity

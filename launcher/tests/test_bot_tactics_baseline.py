@@ -114,7 +114,7 @@ class BaselineEditorTests(unittest.TestCase):
         self.errors=patch.start();self.addCleanup(patch.stop)
         self.editor=ui.BotTacticsEditor(self.root,store=storage.Store(self.temp.name))
         self.editor.adopt(storage.contract.default_profile('Editable fixture'))
-        self.editor.map_var.set(storage.MAP_LABELS['29_el_hallouf']);self.editor.change_map()
+        self.editor.map_var.set(labels.map_label('29_el_hallouf', 'zh'));self.editor.change_map()
         self.editor.route_class_var.set('AT-SPG');self.editor.change_route_class()
 
     def test_class_reset_restores_exact_geometry_waits_priorities_and_save(self):

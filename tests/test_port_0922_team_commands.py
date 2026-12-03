@@ -8,7 +8,8 @@ sys.path.insert(0, str(ROOT / 'server'))
 
 from lan_battle_server import (
     BattleState, CLIENT_BUILD_0922, Player, PREBATTLE_SECONDS, TICK_HZ,
-    SIMULATION_WORKER_AUTHORITY_ID, TEAM_CHAT_MAX_CHARACTERS)
+    SIMULATION_WORKER_AUTHORITY_ID)
+import bot_tactics_fixture
 
 
 class _Socket(object):
@@ -34,7 +35,7 @@ class _Planner(BotPlanner):
 
 class TeamCommandTests(unittest.TestCase):
     def setUp(self):
-        self.state = BattleState(map_name='01_karelia')
+        self.state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.state.client_build = CLIENT_BUILD_0922
         self.state.phase = 'battle'
         self.state.capture_bases = {1: [(0.0, -200.0)], 2: [(0.0, 200.0)]}
@@ -47,8 +48,9 @@ class TeamCommandTests(unittest.TestCase):
         self.state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         self.state.bot_manifest_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         self.state.bot_manifest = [
-            {'id': 11, 'team': 1}, {'id': 12, 'team': 1},
-            {'id': 21, 'team': 2},
+            {'id': 11, 'team': 1, 'skill_rating': 1.0},
+            {'id': 12, 'team': 1, 'skill_rating': 1.0},
+            {'id': 21, 'team': 2, 'skill_rating': 1.0},
         ]
         self.state.bot_states = {
             11: {'id': 11, 'team': 1, 'alive': True, 'x': 20.0, 'z': 0.0},

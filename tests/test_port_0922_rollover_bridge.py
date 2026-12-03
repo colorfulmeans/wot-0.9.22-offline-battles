@@ -7,6 +7,9 @@ from unittest import mock
 import test_port_0922_battle_runtime as fixtures
 from gui.mods.offline_lan_0922 import bot_runtime, tank_collision, vehicle_physics
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
+import bot_descriptor_resolvers
+import bot_tactics_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class RolloverBridgeTests(unittest.TestCase):
@@ -30,7 +33,7 @@ class RolloverBridgeTests(unittest.TestCase):
                             vehicle_physics.suspension_support_allowed(height, 1., flat)):
                         return height
                 return None
-            worker = bot_runtime.BotRuntime(1, suspension_ground_probe=support)
+            worker = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), wreck_ground_probe=support)
             state = dict(id=11, x=0., y=.4, z=0., yaw=0., terrain_pitch=0.,
                          roll=roll, airborne=False, _suspension_ground_plane=plane)
             battle._local_roll = roll
@@ -54,7 +57,7 @@ class RolloverBridgeTests(unittest.TestCase):
 
     def battle(self):
         runtime = fixtures._runtime()
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._local_fall_armed = True
         entity = fixtures._Vehicle(10, fixtures._suspension_descriptor(),
@@ -98,7 +101,7 @@ class RolloverBridgeTests(unittest.TestCase):
         descriptor = fixtures._suspension_descriptor()
         descriptor.hull.turretPositions = (fixtures._Vector(0, 1.4, 0),)
         params = vehicle_physics.derive_suspension_params(descriptor)
-        runtime = bot_runtime.BotRuntime(1, suspension_ground_probe=
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), wreck_ground_probe=
             lambda x, z, low, high, flat=None: self.floor(x, z, low, high))
         state = dict(id=11, x=0.0, y=8.0, z=0.0, yaw=0.0, speed=0.0,
                      terrain_pitch=0.0, roll=math.pi, vertical_speed=-4.0,
@@ -162,8 +165,8 @@ class RolloverBridgeTests(unittest.TestCase):
                             if low <= height <= high:
                                 return height
                         return None
-                    runtime = bot_runtime.BotRuntime(1,
-                        suspension_ground_probe=bridge)
+                    runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),
+                        wreck_ground_probe=bridge)
                     state = dict(id=11, x=0.0, y=5.24, z=0.0, yaw=0.0,
                         speed=0.0, terrain_pitch=0.0, roll=0.0,
                         vertical_speed=0.0, airborne=False, grounded_once=True,
@@ -194,7 +197,7 @@ class RolloverBridgeTests(unittest.TestCase):
         # window below the deck before gravity has actually lowered the hull.
         plane = dict(center_x=0., center_z=0., center_y=5.,
                      gradient_x=-1., gradient_z=0.)
-        runtime = bot_runtime.BotRuntime(1)
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         self.assertEqual(5., runtime._suspension_probe_height_for_motion(
             (2., 5., 0.), (0., 5., 0.), plane))
         self.assertEqual(7., runtime._suspension_probe_height_for_motion(
@@ -207,7 +210,7 @@ class RolloverBridgeTests(unittest.TestCase):
             battle._apply_world_contact_impact(entity, trace, speed, 0.0)
         self.assertEqual([], battle._pending_landing_impacts)
         self.assertEqual(500, entity.health)
-        runtime = bot_runtime.BotRuntime(1)
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         state = dict(id=11, yaw=0.0, airborne=False, vertical_speed=0.0,
                      health=500, max_health=500, alive=True, _world_contact_trace=trace)
         self.assertEqual(0, runtime._apply_world_contact_impact(state, 30, 10))
@@ -284,13 +287,14 @@ class RolloverBridgeTests(unittest.TestCase):
             (0.0, 0.0, -3.0), (0.0, 0.0, -10.0), (0.0, 0.0, 0.0), 123000,
             player_ram_profile=dict(spall_coefficient=1.0, ramming_bonus=0.0),
             contact_normal=(0.0, 1.0)))
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision, state.bot_state_time_us = 1, 123000
         state.human_collision_profiles[1] = dict(shape=(1.5, 3.5, -0.8, 2.0),
             ram_profile=dict(spall_coefficient=1.0, ramming_bonus=0.0))
         player = Player(1, object(), ('127.0.0.1', 1), team=1, slot=0)
-        normalized, reason = state._validate_ram_contact(player, battle._local_ram_receipt)
+        normalized, reason = state._validate_ram_contact(
+            player, list(battle._local_ram_receipts.values())[-1])
         self.assertIsNone(reason)
         self.assertIsNotNone(normalized)
         self.assertLess(abs(normalized['pitch']), 0.02)

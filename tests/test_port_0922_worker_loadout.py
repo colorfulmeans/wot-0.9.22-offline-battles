@@ -15,12 +15,8 @@ from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 
 class _Consumables(object):
 
-    def __init__(self, compact_descrs, installed):
-        self._compact_descrs = tuple(compact_descrs)
+    def __init__(self, installed):
         self._installed = tuple(installed)
-
-    def getIntCDs(self, unused_slot):
-        return self._compact_descrs
 
     def getInstalledItems(self):
         return self._installed
@@ -32,6 +28,7 @@ class WorkerGarageLoadoutTests(unittest.TestCase):
     def _battle(worker):
         battle = BattleRuntime.__new__(BattleRuntime)
         battle._worker_mode = bool(worker)
+        battle._replay_mode = False
         battle._start_message = None
         battle._runtime = types.SimpleNamespace(
             compatibility=types.SimpleNamespace(garage_state=lambda: None))
@@ -48,8 +45,7 @@ class WorkerGarageLoadoutTests(unittest.TestCase):
         return types.SimpleNamespace(
             shells=(types.SimpleNamespace(intCD=101, count=30),),
             equipment=types.SimpleNamespace(
-                regularConsumables=_Consumables(
-                    (401, 0, 403), ('ration', 'repair-kit'))),
+                regularConsumables=_Consumables(('ration', 'repair-kit'))),
             crew=tuple(crew),
             descriptor=descriptor,
             getBonusCamo=lambda: types.SimpleNamespace(id=37),
@@ -90,7 +86,6 @@ class WorkerGarageLoadoutTests(unittest.TestCase):
             snapshot = battle._garage_loadout_snapshot()
 
         self.assertIsNone(snapshot['shells'])
-        self.assertIsNone(snapshot['equipment_ids'])
         self.assertEqual((), snapshot['equipments'])
         self.assertEqual((), snapshot['crew'])
         self.assertIsNone(snapshot['camouflage_id'])
@@ -107,7 +102,6 @@ class WorkerGarageLoadoutTests(unittest.TestCase):
             snapshot = battle._garage_loadout_snapshot()
 
         self.assertEqual({101: 30}, snapshot['shells'])
-        self.assertEqual([401, 0, 403], snapshot['equipment_ids'])
         self.assertEqual(('ration', 'repair-kit'), snapshot['equipments'])
         self.assertEqual(crew, snapshot['crew'])
         self.assertEqual(37, snapshot['camouflage_id'])

@@ -3,10 +3,10 @@ import os
 import copy
 import unittest
 from unittest import mock
-from types import SimpleNamespace
 
 import test_bot_tactics_route_controls as fixture
 import bot_tactics_store as storage
+import bot_tactics_labels as labels
 from gui.mods.offline_lan_0922 import route_network
 
 
@@ -65,7 +65,7 @@ class ConnectionTests(unittest.TestCase):
 
     def test_total_view_builtin_tier_changes_only_selected_class_and_round_trips(self):
         e=self.editor;e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['63_tundra']);e.change_map()
+        e.map_var.set(labels.map_label('63_tundra', 'zh'));e.change_map()
         e.route_class_var.set('total');e.change_route_class()
         e.selection=('builtin','village@heavyTank');e._refresh_items()
         self.root.update()
@@ -103,7 +103,7 @@ class ConnectionTests(unittest.TestCase):
 
     def test_all_classes_tier_changes_only_current_team_family_metadata(self):
         e=self.editor;e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['63_tundra']);e.change_map()
+        e.map_var.set(labels.map_label('63_tundra', 'zh'));e.change_map()
         e.route_class_var.set('all');e.change_route_class()
         e.selection=('builtin','village');e._refresh_items()
         expected=copy.deepcopy(e.document)
@@ -118,7 +118,7 @@ class ConnectionTests(unittest.TestCase):
         for readonly,kind in ((True,'ordinary'),(False,'defense'),(False,'attack'),(False,'parking'),(False,'none')):
             with self.subTest(readonly=readonly,kind=kind):
                 e.adopt(storage.contract.default_profile('Default' if readonly else 'Editable'))
-                e.map_var.set(storage.MAP_LABELS['63_tundra']);e.change_map()
+                e.map_var.set(labels.map_label('63_tundra', 'zh'));e.change_map()
                 e.route_class_var.set('total');e.change_route_class()
                 e.selection=('builtin','village@heavyTank')
                 if kind=='defense':e.network_mode='defense'

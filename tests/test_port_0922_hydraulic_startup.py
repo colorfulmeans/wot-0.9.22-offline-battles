@@ -8,6 +8,7 @@ from unittest import mock
 import test_port_0922_battle_runtime as runtime_fixture
 from test_port_0922_siege_braking import local_battle
 from gui.mods.offline_lan_0922 import siege_mechanics
+from runtime_bundle_fixture import with_runtime
 
 
 class HydraulicStartupLifecycleTests(unittest.TestCase):
@@ -48,8 +49,9 @@ class HydraulicStartupLifecycleTests(unittest.TestCase):
                     self.assertEqual(3.0, battle._local_position[1])
 
     def test_start_and_idempotent_stop_retire_previous_round_support(self):
+        runtime_fixture._serve_navigation_graphs(self)
         runtime = runtime_fixture._runtime()
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._support_column = lambda x, z, y, maximum_y=None: 17.0
         descriptor = runtime_fixture._Descriptor('sweden:S22_Strv_S1')
         descriptor.isPitchHullAimingAvailable = True

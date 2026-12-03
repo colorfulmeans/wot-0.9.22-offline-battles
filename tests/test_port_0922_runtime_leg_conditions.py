@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as fixtures
+import bot_descriptor_resolvers
 
 
 GOAL = (204.146, 0., 208.395)
@@ -51,7 +52,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
         return state
 
     def runtime(self, actor, nav):
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         runtime.adapter = BotAdapter('84_winter', 1)
         runtime.navigator = nav
@@ -94,7 +95,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
                 def proof(*args):
                     self.assertEqual(7, nav._boundary_actor)
                     if deferred:
-                        nav.grid._native_proof_revision += 1
+                        nav.grid._proof_deferred = True
                     return not deferred
                 nav._boundary_actor = 7
                 with mock.patch.object(nav.grid, 'dry_segment_clear', side_effect=proof):
@@ -136,7 +137,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
         state = self.remember_passage(nav, 7)
         runtime = self.runtime(7, nav)
         def deferred(*args):
-            nav.grid._native_proof_revision += 1
+            nav.grid._proof_deferred = True
             return False
         with mock.patch.object(nav.grid, 'dry_segment_clear', side_effect=deferred):
             result = runtime._navigation_target_impl(7, ENTRY, GOAL,
@@ -155,7 +156,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
                 nav = self.navigator(7)
                 def proof(*args):
                     if refusal == 'deferred':
-                        nav.grid._native_proof_revision += 1
+                        nav.grid._proof_deferred = True
                     return False
                 with mock.patch.object(nav.grid, 'dry_segment_clear', side_effect=proof), \
                         mock.patch.object(nav.grid, 'hull_pose_clear', return_value=refusal != 'support'):

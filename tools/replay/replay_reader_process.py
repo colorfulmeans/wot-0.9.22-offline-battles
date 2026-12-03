@@ -6,7 +6,6 @@ stdout pipe. This module is not imported into the game's Python interpreter.
 import gzip
 import json
 import math
-import os
 import pickle
 import struct
 import sys

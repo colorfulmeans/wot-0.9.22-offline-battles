@@ -367,13 +367,13 @@ class RuntimeLotteryTests(unittest.TestCase):
     tearDown = editor_tests.RealRuntimeIntegrationTests.tearDown
     def runtime(self):
         runtime = editor_tests.RealRuntimeIntegrationTests.runtime(self)
-        # This suite proves allocation/handoff, not the x86 engine lifetime.
+        # This suite proves allocation, not the x86 engine lifetime.
         # Windows hosts must use the same engine-free boundary as Linux CI.
         runtime._ensure_native_simulation = mock.Mock()
         return runtime
     message = editor_tests.RealRuntimeIntegrationTests.message
 
-    def test_fresh_round_draw_is_shared_with_both_spg_allocators_and_handoff_does_not_draw(self):
+    def test_fresh_round_draw_is_shared_with_both_spg_allocators(self):
         rt=self.runtime();message=self.message()
         implementation=self.module.bot_tactics_runtime.assign_manual_positions
         source_impl=self.module.spg_positions.assign_initial_positions
@@ -382,15 +382,12 @@ class RuntimeLotteryTests(unittest.TestCase):
                 mock.patch.object(self.module.spg_positions,'assign_initial_positions',wraps=source_impl) as source, \
                 contextlib.redirect_stdout(io.StringIO()):
             entropy.return_value.getrandbits.return_value=178
-            published=rt.battle_start(message)[0]
+            rt.battle_start(message)
             self.assertEqual(178,manual.call_args.kwargs['allocation_seed'])
             self.assertEqual(178,source.call_args.kwargs['allocation_seed'])
-            restored=dict(message,bot_manifest=published['bots'])
-            rt._prepare_user_routes(restored,True)
-            rt._prepare_initial_spg_positions(restored,True)
             entropy.return_value.getrandbits.assert_called_once_with(64)
             self.assertEqual(1,manual.call_count);self.assertEqual(1,source.call_count)
-            rt._prepare_user_routes(message,False)
+            rt._prepare_user_routes(message)
             self.assertEqual(2,entropy.return_value.getrandbits.call_count)
 
     def test_training_room_allocates_the_standard_routes_and_spg_plans(self):
@@ -406,17 +403,3 @@ class RuntimeLotteryTests(unittest.TestCase):
             self.assertEqual('user_west',published[mode][12]['route']['id'])
         self.assertEqual(published['regular'][11]['spg_initial'],published['training'][11]['spg_initial'])
         self.assertEqual(published['regular'][12]['route'],published['training'][12]['route'])
-
-    def test_handoff_preserves_empty_route_and_exact_published_geometry(self):
-        rt=self.runtime();message=self.message()
-        with contextlib.redirect_stdout(io.StringIO()):
-            published=rt.battle_start(message)[0]
-            heavy=next(b for b in published['bots'] if b['id']==12)
-            heavy['route']['waypoints'][0]['x']+=2
-            expected=heavy['route']['waypoints'][0]['x']
-            rt._prepare_user_routes(dict(message,bot_manifest=published['bots']),True)
-            self.assertEqual(expected,rt.states[12]['route']['waypoints'][0][0])
-            heavy['route']['waypoints']=[]
-            rt._prepare_user_routes(dict(message,bot_manifest=published['bots']),True)
-            self.assertIsNone(rt.states[12]['route'])
-            self.assertEqual([],rt._manifest_entry(rt.states[12])['route']['waypoints'])

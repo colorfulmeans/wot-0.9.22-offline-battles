@@ -7,12 +7,14 @@ from unittest import mock
 import test_port_0922_battle_runtime as fixtures
 from gui.mods.offline_lan_0922 import bot_runtime, vehicle_physics
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class CliffAndImpactTests(unittest.TestCase):
     def battle(self):
         runtime = fixtures._runtime()
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._local_fall_armed = True
         entity = fixtures._Vehicle(
@@ -67,7 +69,7 @@ class CliffAndImpactTests(unittest.TestCase):
                                battle._local_vertical_speed)
 
     def test_shallow_ledge_uses_the_same_world_gravity_for_bot(self):
-        runtime = bot_runtime.BotRuntime(1, physics_ground_probe=lambda *args: -0.5)
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *args: -0.5)
         state = dict(id=11, x=0.0, y=0.0, z=0.0, yaw=0.0, speed=0.0,
                      grounded_once=True, airborne=False, vertical_speed=0.0)
         runtime._update_vertical_motion(state, 0.02)
@@ -205,7 +207,7 @@ class CliffAndImpactTests(unittest.TestCase):
         self.assertEqual([], battle._pending_landing_impacts)
 
     def test_bot_world_contact_changes_hp_and_consumes_only_realised_witness(self):
-        runtime = bot_runtime.BotRuntime(1)
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         state = dict(id=11, yaw=0.0, vertical_speed=0.0, airborne=True,
                      health=500, max_health=500, alive=True,
                      _world_contact_trace=dict(hit=(0, 1, 3), normal=(0, 0, -1)))
@@ -215,7 +217,7 @@ class CliffAndImpactTests(unittest.TestCase):
         self.assertEqual(0, runtime._apply_world_contact_impact(state, 20, 11))
 
     def test_bot_bridge_lookahead_does_not_turn_downward_speed_into_hp_loss(self):
-        runtime = bot_runtime.BotRuntime(1)
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         state = dict(id=11, yaw=0.0, vertical_speed=-20.0, airborne=True,
                      health=500, max_health=500, alive=True,
                      _world_contact_trace=dict(hit=(0, 1, 3), normal=(0, 1, 0)))

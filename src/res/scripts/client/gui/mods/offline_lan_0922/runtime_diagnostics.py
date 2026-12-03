@@ -92,14 +92,6 @@ def install_exit_trace():
     return count
 
 
-def remove_exit_trace():
-    """Test/explicit teardown only; do not remove halfway through native fini."""
-    while _EXIT_HOOKS:
-        owner, name, original, traced = _EXIT_HOOKS.pop()
-        if getattr(owner, name, None) is traced:
-            setattr(owner, name, original)
-
-
 def observe_replay_pump(client, operation):
     started = _WALL()
     prior = getattr(client, '_trace_pump_wall', None)

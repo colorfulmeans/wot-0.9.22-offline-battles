@@ -7,7 +7,6 @@ import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
 import unittest
-import math
 from unittest import mock
 
 import bot_tactics_navigation as nav

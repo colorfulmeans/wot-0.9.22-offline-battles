@@ -4,11 +4,12 @@ import unittest
 from unittest import mock
 import test_port_0922_server_team_size as fixture
 import lan_battle_server as server
+import bot_tactics_fixture
 
 
 class DrowningObservabilityTests(unittest.TestCase):
     def setUp(self):
-        self.state=fixture.BattleState(team_size=1)
+        self.state=fixture.BattleState(team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         fixture._attach_worker(self.state)
         self.player,error=self.state.add_player(fixture._Connection(),('10.0.0.1',1001),fixture._hello(1))
         self.assertIsNone(error)

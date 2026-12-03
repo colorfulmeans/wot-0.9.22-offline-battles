@@ -19,10 +19,11 @@ TESTS = ROOT / 'tests'
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 sys.path.insert(0, str(TESTS))
 
-from gui.mods.offline_lan_0922 import combat_rules, critical_damage, lan_client
+from gui.mods.offline_lan_0922 import critical_damage, lan_client
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.worker_diagnostics import WorkerCombatDiagnostics
 import test_port_0922_solid_collision_oracle as row_oracle
+import bot_descriptor_resolvers
 
 
 Vector = row_oracle.Vector
@@ -176,6 +177,7 @@ class SolidHitPipelineTests(unittest.TestCase):
         battle._runtime = runtime
         battle._avatar = types.SimpleNamespace(spaceID=1)
         battle._records = {}
+        battle._descriptor_cache = {}
         battle._projectile_meta = {}
         battle._projectile_terminal_data = {}
         battle._projectile_position_history = []
@@ -189,6 +191,7 @@ class SolidHitPipelineTests(unittest.TestCase):
         battle._destructibles = None
         battle._detached_turret_obstacles = None
         battle._equipment_state = None
+        battle._bots = None
         return battle
 
     def _run_first_hit(self, shooter_kind, shell_kind, target_delta,
@@ -225,6 +228,8 @@ class SolidHitPipelineTests(unittest.TestCase):
             'engine_id': 42, 'network_id': 8, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records[target_key]['state'])
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 42 else None)
         shot = {

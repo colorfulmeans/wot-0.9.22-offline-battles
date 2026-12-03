@@ -9,6 +9,7 @@ from gui.mods.offline_lan_0922 import bot_tactics_runtime as planning
 from bot_tactics_store import graph_data, Store
 from server_bot_ai import BotPlanner
 import test_port_0922_bot_runtime as native
+import bot_descriptor_resolvers
 
 
 def baseline_source(name, team=1):
@@ -103,7 +104,7 @@ class DefaultRouteTests(unittest.TestCase):
         self.assertEqual(others['2'],routes['2'])
 
     def test_worker_installs_edits_before_assignment_and_host_catalog_receives_geometry(self):
-        module=native._load();runtime=module.BotRuntime(1)
+        module=native._load();runtime=module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.baked_graph=self.graph
         runtime._bot_tactics=config.for_round(edited_profile(self.graph),'31_airfield')
         factory=mock.Mock(return_value=object());runtime.adapter_factory=factory
@@ -122,12 +123,16 @@ class DefaultRouteTests(unittest.TestCase):
         for selected in edited:
             self.assertEqual(route['waypoints'],selected['waypoints'])
         runtime._publish_equipment_state=mock.Mock()
-        # The ordinary manifest serializer is shared by first load and handoff.
+        # The ordinary manifest serializer publishes the edited geometry.
+        from gui.mods.offline_lan_0922 import bot_fittings
+        fitted=runtime.bot_descriptor_resolver('ussr:R11_MS-1','regular')
         state={k:0 for k in ('id','team','slot','name','vehicle','health','max_health','x','y','z','yaw',
             'fire_seq','shell_index','next_shell_index','ammo_remaining','ammo_reload_pending',
             'reload_time','reload_duration','clip','clip_size','siege_state','siege_time_left_ms',
             'siege_transition_total_ms','equipment_states','stun_end_server_time_ms')}
-        state.update(id=11,team=1,profile={},route=route,half_length=6,half_width=2.5)
+        state.update(id=11,team=1,vehicle='ussr:R11_MS-1',fitting=bot_fittings.context(fitted)['wire'],
+                     profile={},route=route,half_length=6,half_width=2.5)
+        runtime._descriptors[11]=fitted
         manifest=runtime._manifest_entry(state)
         from lan_battle_server import BattleState
         self.assertEqual(6.5,manifest['profile']['parking_radius'])
@@ -153,8 +158,8 @@ class DefaultRouteTests(unittest.TestCase):
                 self.assertEqual({team:[r['id'] for r in routes] for team,routes in
                                   config.baseline_routes(name).items()},meta['route_ids'])
 
-    def test_scoped_defaults_reach_matching_priority_selected_bots_and_restore_wire_geometry(self):
-        module=native._load();runtime=module.BotRuntime(1)
+    def test_scoped_defaults_reach_matching_priority_selected_bots(self):
+        module=native._load();runtime=module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.baked_graph=self.graph
         profile=edited_profile(self.graph)
         edit=profile['maps']['31_airfield']['default_routes'][0]
@@ -165,7 +170,7 @@ class DefaultRouteTests(unittest.TestCase):
         for actor,tag in ((11,'heavyTank'),(12,'mediumTank')):
             source=next(r for r in runtime._route_catalog[1] if r['id']==edit['id'])
             runtime.states[actor]=dict(id=actor,team=1,slot=actor-11,profile={'class_tag':tag},route=source)
-        runtime._prepare_user_routes(dict(map='31_airfield'),False)
+        runtime._prepare_user_routes(dict(map='31_airfield'))
         self.assertEqual(config.default_route_id(edit),runtime.states[11]['route']['id'])
         # The medium tank keeps the row this round uses for it, from the Default.
         medium=runtime.states[12]['route']
@@ -176,11 +181,6 @@ class DefaultRouteTests(unittest.TestCase):
         cfg=config.route_config(runtime._bot_tactics,'31_airfield',runtime.states[11]['route']['id'],1)
         self.assertEqual(12.5,cfg['points'][0][4][0][2])
         self.assertIsNone(config.route_config(runtime._bot_tactics,'31_airfield',cfg['id'],2))
-        restored=[dict(id=actor,team=1,route=dict(id=runtime.states[actor]['route']['id'],
-                  waypoints=[dict(x=p[0],z=p[1],hold=bool(p[2]))
-                             for p in runtime.states[actor]['route']['waypoints']])) for actor in (11,12)]
-        runtime._prepare_user_routes(dict(map='31_airfield',bot_manifest=restored),True)
-        self.assertEqual(cfg['id'],runtime.states[11]['route']['id'])
 
     def test_symmetry_metadata_and_waits_roundtrip_with_independent_team_lookup(self):
         profile=edited_profile(self.graph)

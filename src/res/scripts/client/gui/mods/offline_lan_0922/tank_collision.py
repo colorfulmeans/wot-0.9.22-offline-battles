@@ -1637,15 +1637,6 @@ def _tank_shape(tank):
     descriptor = _tank_value(tank, 'descriptor')
     if descriptor is not None:
         return chassis_shape(descriptor)
-    # Compatibility for snapshots/tests produced before the OBB port. New
-    # adapters always supply the descriptor-derived four-component shape.
-    dims = _tank_value(tank, 'dims')
-    if dims is not None:
-        try:
-            return (float(dims[0]), max(float(dims[1]), float(dims[2])),
-                    DEFAULT_SHAPE[2], DEFAULT_SHAPE[3])
-        except (IndexError, TypeError, ValueError):
-            pass
     return DEFAULT_SHAPE
 
 
@@ -1659,8 +1650,8 @@ def _same_team(first, second):
     return first_team in (1, 2) and first_team == second_team
 
 
-def resolve_tank(tank, others, now=None, ram_cooldowns=None,
-                 active_ram_contacts=None, contact_armor_probe=None, dt=0.0):
+def resolve_tank(tank, others, now=None, active_ram_contacts=None,
+                 contact_armor_probe=None, dt=0.0):
     """Resolve one hull against other hulls using only plain data.
 
     A body with ``alive`` false is a wreck: it blocks, separates and can be
@@ -1678,9 +1669,6 @@ def resolve_tank(tank, others, now=None, ram_cooldowns=None,
         ``(dvx, dvz)`` perfectly-inelastic (e=0) impulse for this tank.
     ``ram_events``
         One mapping per newly admitted ram damage event.
-    ``cooldowns``
-        A copied pair->last-event mapping retained for adapter compatibility.
-        It is diagnostic only and never suppresses a separated new impact.
     ``contacts``
         The OBB pairs in a damaging compression episode. Feed the preceding
         complete frame back as ``active_ram_contacts`` so sustained pressure
@@ -1716,7 +1704,6 @@ def resolve_tank(tank, others, now=None, ram_cooldowns=None,
     ram_events = []
     responses = []
     ram_diagnostics = []
-    cooldowns = dict(ram_cooldowns or {})
     previous_contacts = set(active_ram_contacts or ())
     overlap_pairs = set()
     newly_damaging_pairs = set()
@@ -1866,13 +1853,12 @@ def resolve_tank(tank, others, now=None, ram_cooldowns=None,
             bool(other_velocity_x or other_velocity_y or other_velocity_z))
         if not damage_other and not damage_self:
             continue
-        newly_damaging_pairs.add(pair)
         # A retail ram consumes the relative kinetic impulse at contact.  A
         # pair remains armed until the hulls separate, even if compression
         # briefly falls below the damage threshold. A harmless initial touch
         # is not an impact and must not suppress a later acceleration into the
         # other hull.
-        cooldowns[pair] = float(now)
+        newly_damaging_pairs.add(pair)
         ram_events.append({
             'pair': pair,
             'self_id': self_id,
@@ -1913,7 +1899,6 @@ def resolve_tank(tank, others, now=None, ram_cooldowns=None,
         'responses': tuple(responses),
         'ram_events': tuple(ram_events),
         'ram_diagnostics': tuple(ram_diagnostics),
-        'cooldowns': cooldowns,
         'contacts': frozenset(
             (previous_contacts & overlap_pairs) | newly_damaging_pairs),
     }
@@ -1931,8 +1916,8 @@ def contact_roster(tanks, owner_ids, dt, previous_ram_contacts):
     return native_math.contact_roster(tanks, owner_ids, dt, previous_ram_contacts)
 
 
-def finalize_contact_row(tank, by_id, row, now=None, ram_cooldowns=None,
-                         active_ram_contacts=None, contact_armor_probe=None):
+def finalize_contact_row(tank, by_id, row, now=None, active_ram_contacts=None,
+                         contact_armor_probe=None):
     """Settle native ram candidates at the original synchronous engine boundary.
 
     Geometry uses frozen bodies. Only proven, nonzero damage latches a new
@@ -1949,7 +1934,6 @@ def finalize_contact_row(tank, by_id, row, now=None, ram_cooldowns=None,
     own_shape = _tank_shape(tank)
     ram_events = []
     ram_diagnostics = []
-    cooldowns = dict(ram_cooldowns or {})
     previous_contacts = set(active_ram_contacts or ())
     newly_damaging_pairs = set()
     retained_contacts = set(row[6]) if now is not None else set()
@@ -2005,13 +1989,12 @@ def finalize_contact_row(tank, by_id, row, now=None, ram_cooldowns=None,
             candidate[4], candidate[5])
         if not damage_other and not damage_self:
             continue
-        newly_damaging_pairs.add(pair)
         # A retail ram consumes the relative kinetic impulse at contact.  A
         # pair remains armed until the hulls separate, even if compression
         # briefly falls below the damage threshold. A harmless initial touch
         # is not an impact and must not suppress a later acceleration into the
         # other hull.
-        cooldowns[pair] = float(now)
+        newly_damaging_pairs.add(pair)
         ram_events.append({
             'pair': pair,
             'self_id': self_id,
@@ -2052,6 +2035,5 @@ def finalize_contact_row(tank, by_id, row, now=None, ram_cooldowns=None,
         'delta_yaw': row[3],
         'ram_events': tuple(ram_events),
         'ram_diagnostics': tuple(ram_diagnostics),
-        'cooldowns': cooldowns,
         'contacts': frozenset(retained_contacts | newly_damaging_pairs),
     }

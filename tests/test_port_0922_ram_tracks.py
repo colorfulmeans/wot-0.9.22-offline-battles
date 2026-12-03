@@ -1,5 +1,6 @@
 import unittest
 from gui.mods.offline_lan_0922 import ram_tracks
+from runtime_bundle_fixture import with_runtime
 
 class RamTrackTests(unittest.TestCase):
     def test_only_contacted_side_loses_hp_and_duplicate_contact_is_one_loss(self):
@@ -31,7 +32,7 @@ class RamTrackTests(unittest.TestCase):
         import math,types
         from unittest import mock
         import test_port_0922_battle_runtime as f
-        battle=f.BattleRuntime(f._runtime())
+        battle=with_runtime(f.BattleRuntime(), f._runtime())
         battle._collision_shape=lambda td:(1.,1.,0.,1.)
         vehicle=types.SimpleNamespace(typeDescriptor=object(),position=(0.,0.,0.))
         matrix=types.SimpleNamespace(translation=(0.,0.,0.))
@@ -57,7 +58,7 @@ class RamTrackTests(unittest.TestCase):
         import math,types
         from unittest import mock
         import test_port_0922_battle_runtime as f
-        battle=f.BattleRuntime(f._runtime());battle._collision_shape=lambda td:(1.,1.,0.,1.)
+        battle=with_runtime(f.BattleRuntime(), f._runtime());battle._collision_shape=lambda td:(1.,1.,0.,1.)
         first=types.SimpleNamespace(id=1,typeDescriptor=object(),position=(0.,0.,0.))
         second=types.SimpleNamespace(id=2,typeDescriptor=object(),position=(2.,0.,0.))
         a=types.SimpleNamespace(translation=f._Vector(0.,0.,0.))

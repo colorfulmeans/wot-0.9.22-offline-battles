@@ -6,6 +6,7 @@ import unittest
 
 import test_port_0922_bot_runtime as fixture
 from test_port_0922_separation_progress import _flat_graph
+import bot_descriptor_resolvers
 
 
 class RotationRecoveryTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class RotationRecoveryTests(unittest.TestCase):
             return 'clear' if rear_clear else 'hard'
 
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: fixture._combat_descriptor(),
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: fixture._combat_descriptor()),
             direction_probe=direction, rotation_resolver=rotation,
             motion_resolver=motion, ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,

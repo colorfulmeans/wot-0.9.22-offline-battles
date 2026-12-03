@@ -53,10 +53,6 @@ CLEAR = '__clear__'
 INDIVIDUAL = '__individual__'
 
 
-def _skill_label(skill):
-    return next((label for value, label in SKILL_CHOICES if value == skill), SKILL_CHOICES[0][1])
-
-
 class BotLineupEditorWindow:
     def __init__(self, parent, game_root, profile_name, store, on_save,
                  tk_module, ttk_module, messagebox_module, log=None, language='zh'):

@@ -1357,17 +1357,8 @@ class _RemoteShotPresenter(object):
 
     def _direction(self, vehicle):
         # The regular aim matrix uses negative pitch to raise the barrel.
-        # A bot_shot event can temporarily provide the already-dispersed
-        # physical ray, whose pitch is positive upward.  The tracer and
-        # authority collision resolver must consume that same ray.
-        shot_pitch = getattr(vehicle, '_offlineLANShotPitch', None)
-        if shot_pitch is None:
-            pitch = -float(getattr(vehicle, '_gun_pitch', 0.0) or 0.0)
-        else:
-            pitch = float(shot_pitch)
-        yaw = float(getattr(
-            vehicle, '_offlineLANShotYaw',
-            getattr(vehicle, '_aim_yaw', vehicle.yaw)) or 0.0)
+        pitch = -float(getattr(vehicle, '_gun_pitch', 0.0) or 0.0)
+        yaw = float(getattr(vehicle, '_aim_yaw', vehicle.yaw) or 0.0)
         horizontal = math.cos(pitch)
         direction = self._math.Vector3(
             math.sin(yaw) * horizontal, math.sin(pitch),
@@ -2179,18 +2170,12 @@ class RemoteVehicle(object):
         self._shot_presenter = shot_presenter
         self._gun_recoil = None
         self._collision_obstacle = None
-        self.track_filter = None
-        self.track_scroll = None
-        self.track_flying_info = None
-        self.fashions = None
-        self._track_mode = None
         self._offlineLANShotIndex = int(
             getattr(descriptor, 'activeGunShotIndex', 0) or 0)
         # Stock BigWorld.entity()/entities are presentation/AOI lookups. The
         # LAN authority uses RemoteVehicleFactory.get() explicitly, so an
         # unspotted enemy never leaks into native aiming or ProjectileMover.
         self._spot_visible = False
-        self._postmortem_visible = False
         # helpers.EntityExtra stores each running stock extra on the entity.
         # Without this dictionary the #1513 shoot extra cannot start.
         self.extras = {}
@@ -2256,16 +2241,6 @@ class RemoteVehicle(object):
         self.isStarted = True
         self.inWorld = True
 
-    def attach_track_animation(self, vehicle_filter, scroll, fashions,
-                               flying_info=None):
-        """Adopt the native belt animation assembled for this bot."""
-        self.track_filter = vehicle_filter
-        self.track_scroll = scroll
-        self.track_flying_info = flying_info
-        self.fashions = fashions
-        self._track_mode = None
-        return True
-
     def attach_stickers(self, stickers):
         self._vehicle_stickers = stickers
         return True
@@ -2279,62 +2254,11 @@ class RemoteVehicle(object):
         return stickers is not None
 
     def update_tracks(self, left, right, mode):
-        """Feed one frame of belt speed through the stock PyTrackScroll path.
-
-        ``PyTrackScroll`` owns the filter's belt-speed override, because its
-        own 20 Hz updater writes those fields every tick.  ``setMode`` and
-        ``setExternal`` are the only sanctioned writers, the same pair
-        #1513 uses in ``CompoundAppearance.changeEngineMode`` and
-        ``updateTracksScroll``.
-        """
-        scroll = self.track_scroll
-        if scroll is None:
-            return False
-        if mode != self._track_mode:
-            scroll.setMode(mode)
-            self._track_mode = mode
-        scroll.setExternal(float(left), float(right))
-        return True
+        """A client-created compound owns no belt controller."""
+        return False
 
     def track_scroll_readback(self):
-        """Call the four #1513 ``PyTrackScroll`` readers and return their values."""
-        scroll = self.track_scroll
-        if scroll is None:
-            return None
-        values = []
-        for name in ('leftScroll', 'rightScroll', 'leftContact',
-                     'rightContact'):
-            reader = getattr(scroll, name, None)
-            if callable(reader):
-                try:
-                    values.append(reader())
-                    continue
-                except Exception as error:
-                    values.append('%s!%s' % (name, error))
-                    continue
-            values.append(reader)
-        return tuple(values)
-
-    def _release_track_animation(self, engine_alive=True):
-        """Retire the scroll controller before the filter reference goes.
-
-        ``setData`` keeps a raw, non-owning pointer to the native filter and
-        ``activate`` registers a 20 Hz updater that dereferences it, so the
-        controller must be deactivated and cleared while the filter is still
-        alive.  Once the engine has torn the space down, drop both references
-        without calling into either object.
-        """
-        scroll = self.track_scroll
-        released = scroll is not None
-        if released and engine_alive:
-            scroll.deactivate()
-            scroll.setData(None)
-        self.track_scroll = None
-        self.track_filter = None
-        self.track_flying_info = None
-        self.fashions = None
-        self._track_mode = None
-        return released
+        return None
 
     def retain_wreck_model(self):
         """Freeze the loaded compound as non-blocking wreck cover.
@@ -2365,10 +2289,6 @@ class RemoteVehicle(object):
         self.appearance.gear = 0
         self.filter.update(
             self.position, self._math.Vector3(0.0, 0.0, 0.0))
-        try:
-            self.update_tracks(0.0, 0.0, self.engineMode)
-        except Exception:
-            pass
         sys.stdout.write(
             '[Offline LAN 0.9.22] WRECK retained id=%s '
             'pose=(%.1f, %.1f, %.1f)\n' % (
@@ -2376,37 +2296,9 @@ class RemoteVehicle(object):
                 self.position.z))
         return True
 
-    def attach_wreck_model(self, model):
-        """Swap this vehicle onto its loaded #1513 destroyed compound."""
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK swap id=%s pose=(%.1f, %.1f, %.1f)\n'
-            % (self.bw_entity_id, self.position.x, self.position.y,
-               self.position.z))
-        self._stop_extras()
-        self._release_stickers()
-        previous = self.model
-        self.appearance.detach()
-        self.appearance.gunRecoil = None
-        self._gun_recoil = None
-        # CompoundAppearance.deactivate detaches the compound from the entity
-        # before it severs the live matrix provider, and __linkCompound clears
-        # entity.model before it attaches the replacement.
-        self.bw_entity.model = None
-        if previous is not None:
-            previous.matrix = self._math.Matrix()
-        self.bw_entity.model = model
-        self.model = model
-        self.model.matrix = self.matrix
-        self.appearance.attach(model)
-        self.appearance.damageState.isCurrentModelDamaged = True
-        if self._shot_presenter is not None:
-            self._shot_presenter.setup_turret_rotations(self)
-        return True
-
     def detach_visual(self):
         self._stop_extras()
         self._release_stickers()
-        self._release_track_animation()
         model = self.model
         entity = self.bw_entity
         if entity is not None:
@@ -2429,10 +2321,9 @@ class RemoteVehicle(object):
         """Forget every native object without touching one of them.
 
         BigWorld resets the entity manager and clears every space before
-        ``guiModsFini`` reaches this mod, so by then the compound, the filter
-        and the scroll controller this vehicle points at are already freed.
+        ``guiModsFini`` reaches this mod, so by then the compound and the
+        stickers this vehicle points at are already freed.
         """
-        self._release_track_animation(engine_alive=False)
         self._release_stickers(engine_alive=False)
         self.extras.clear()
         self._collision_obstacle = None
@@ -2736,18 +2627,6 @@ def _native_visible(vehicle):
         getattr(vehicle, 'model', None) is not None and alive)
 
 
-def _postmortem_visible(vehicle):
-    if vehicle is None:
-        return False
-    alive = getattr(vehicle, 'isAlive', None)
-    alive = alive() if callable(alive) else bool(alive)
-    return bool(
-        getattr(vehicle, '_postmortem_visible', False) and
-        getattr(vehicle, 'isStarted', False) and
-        getattr(vehicle, 'inWorld', False) and
-        getattr(vehicle, 'model', None) is not None and alive)
-
-
 class _EntitiesView(object):
 
     def __init__(self, original, registry):
@@ -2759,8 +2638,7 @@ class _EntitiesView(object):
             return self._original[key]
         except KeyError:
             vehicle = self._registry.get(key)
-            if (_native_visible(vehicle) or
-                    _postmortem_visible(vehicle)):
+            if _native_visible(vehicle):
                 return vehicle
             raise
 
@@ -2781,21 +2659,10 @@ class _EntitiesView(object):
         # test.
         if self._original.get(key) is not None:
             return True
-        vehicle = self._registry.get(key)
-        return (_native_visible(vehicle) or
-                _postmortem_visible(vehicle))
+        return _native_visible(self._registry.get(key))
 
     def keys(self):
-        result = list(self._original.keys())
-        # PostMortemControlMode.__changeVehicle checks ``entities.keys()``
-        # before publishing its camera-change event.  Expose only the one
-        # runtime-validated observed ally; ordinary AOI enumeration remains
-        # the native registry and does not leak other synthetic identities.
-        for entity_id, vehicle in self._registry.items():
-            if (_postmortem_visible(vehicle) and
-                    self._original.get(entity_id) is None):
-                result.append(entity_id)
-        return result
+        return list(self._original.keys())
 
     def values(self):
         return self._original.values()
@@ -2823,22 +2690,15 @@ class RemoteVehicleFactory(object):
     """Load, register and destroy authoritative remote presentations."""
 
     def __init__(self, bigworld, math_module, model_assembler, space_id,
-                 camouflages=None, vehicular=None, data_links=None,
-                 enable_track_animation=True, outfit_factory=None,
-                 vehicle_stickers_factory=None,
-                 prewarm_wreck_resources=False):
+                 camouflages=None, outfit_factory=None,
+                 vehicle_stickers_factory=None):
         self._bigworld = bigworld
         self._math = math_module
         self._model_assembler = model_assembler
         self._camouflages = camouflages
-        self._vehicular = vehicular
-        self._data_links = data_links
-        self._enable_track_animation = bool(enable_track_animation)
-        self._prewarm_wreck_resources = bool(prewarm_wreck_resources)
         self._outfit_factory = outfit_factory
         self._vehicle_stickers_factory = vehicle_stickers_factory
-        self.track_animation_error = None
-        self._track_animation_reported = False
+        self._fashion_setup_reported = False
         self._space_id = int(space_id)
         self._vehicles = {}
         self._next_id = 1000
@@ -2848,16 +2708,7 @@ class RemoteVehicleFactory(object):
         self._entities_wrapper = None
         self._hit_testers = {}
         self._descriptors = {}
-        self._wreck_descriptor_paths = {}
-        self._wreck_requested_paths = set()
-        self._wreck_pending_paths = set()
-        self._wreck_ready_paths = set()
-        self._wreck_failed_paths = set()
-        self._wreck_resource_refs = []
         self._wreck_requested_entities = set()
-        self._wreck_waiting_entities = set()
-        self._wreck_loading_entities = set()
-        self._wreck_loading_started = {}
         self._shot_presenter = _RemoteShotPresenter(
             bigworld, math_module, model_assembler, self._space_id)
         self.install()
@@ -2874,8 +2725,7 @@ class RemoteVehicleFactory(object):
             if original is not None:
                 return original
             vehicle = factory._vehicles.get(entity_id)
-            if (_native_visible(vehicle) or
-                    _postmortem_visible(vehicle)):
+            if _native_visible(vehicle):
                 return vehicle
             return None
 
@@ -2936,178 +2786,7 @@ class RemoteVehicleFactory(object):
         if owned is not None and owned is not descriptor:
             raise RuntimeError('#1513 vehicle descriptor identity collided')
         self._descriptors[key] = descriptor
-        if self._prewarm_wreck_resources:
-            self.prewarm_wreck_descriptor(descriptor)
         return descriptor
-
-    def prewarm_wreck_descriptor(self, descriptor):
-        """Keep this descriptor's destroyed part resources hot for battle."""
-        key = id(descriptor)
-        paths = self._wreck_descriptor_paths.get(key)
-        if paths is not None:
-            return bool(paths)
-        getter = getattr(
-            self._model_assembler, 'getPartModelsFromDesc', None)
-        if not callable(getter):
-            self._wreck_descriptor_paths[key] = ()
-            return False
-        try:
-            unique_paths = []
-            seen_paths = set()
-            for path in getter(descriptor, 'destroyed'):
-                if not path or path in seen_paths:
-                    continue
-                seen_paths.add(path)
-                unique_paths.append(path)
-            paths = tuple(unique_paths)
-        except Exception as error:
-            self._wreck_descriptor_paths[key] = ()
-            sys.stdout.write(
-                '[Offline LAN 0.9.22] wreck resource prewarm unavailable '
-                'for %s: %s\n' % (getattr(descriptor, 'name', key), error))
-            return False
-        self._wreck_descriptor_paths[key] = paths
-        pending = tuple(path for path in paths
-                        if path not in self._wreck_requested_paths)
-        if not pending:
-            return bool(paths)
-        self._wreck_requested_paths.update(pending)
-        self._wreck_pending_paths.update(pending)
-        started = time.time()
-        descriptor_name = getattr(descriptor, 'name', key)
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK prewarm submit vehicle=%s '
-            'paths=%d pending=%d\n' % (
-                descriptor_name, len(pending),
-                len(self._wreck_pending_paths)))
-        call_started = time.time()
-        try:
-            self._bigworld.loadResourceListBG(
-                pending, lambda resources:
-                self._wreck_resources_loaded(
-                    pending, resources, descriptor_name, started))
-        except Exception as error:
-            self._wreck_pending_paths.difference_update(pending)
-            self._wreck_failed_paths.update(pending)
-            sys.stdout.write(
-                '[Offline LAN 0.9.22] wreck resource prewarm failed '
-                'for %s: %s\n' % (getattr(descriptor, 'name', key), error))
-            return False
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK prewarm return vehicle=%s '
-            'call_ms=%.3f\n' % (
-                descriptor_name,
-                max(0.0, time.time() - call_started) * 1000.0))
-        return True
-
-    def prewarm_wrecks_enabled(self):
-        return self._prewarm_wreck_resources
-
-    def wreck_prewarm_pending_count(self):
-        """Return how many unique destroyed resources still block loading."""
-        return len(self._wreck_pending_paths)
-
-    def abandon_pending_wreck_prewarm(self):
-        """Stop waiting for resources which missed the startup deadline."""
-        pending = tuple(self._wreck_pending_paths)
-        if not pending:
-            return False
-        self._wreck_pending_paths.clear()
-        self._wreck_failed_paths.update(pending)
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK prewarm abandoned paths=%d\n' %
-            len(pending))
-        self._resume_waiting_wrecks()
-        return True
-
-    def _wreck_resources_loaded(self, paths, resources,
-                                descriptor_name=None, started=None):
-        if self._wreck_resource_refs is None:
-            return
-        # A startup timeout deliberately closes this batch before combat.
-        # Ignore its late callback instead of turning it into a mid-battle
-        # resource residency change and a delayed wreck-model request.
-        active_paths = tuple(
-            path for path in paths if path in self._wreck_pending_paths)
-        if not active_paths:
-            return
-        failed = set(getattr(resources, 'failedIDs', ()) or ())
-        self._wreck_pending_paths.difference_update(active_paths)
-        self._wreck_failed_paths.update(
-            path for path in active_paths if path in failed)
-        self._wreck_ready_paths.update(
-            path for path in active_paths if path not in failed)
-        # ResourceRefs owns the native resources.  Retain the exact callback
-        # object until battle teardown instead of relying on an engine cache
-        # eviction policy that is not exposed to Python.
-        self._wreck_resource_refs.append(resources)
-        elapsed_ms = (0.0 if started is None else
-                      max(0.0, time.time() - started) * 1000.0)
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK prewarm callback vehicle=%s '
-            'paths=%d failed=%d elapsed_ms=%.3f pending=%d\n' % (
-                descriptor_name or '-', len(active_paths),
-                len(tuple(path for path in active_paths if path in failed)),
-                elapsed_ms, len(self._wreck_pending_paths)))
-        self._resume_waiting_wrecks()
-
-    def _wreck_resources_ready(self, descriptor):
-        paths = self._wreck_descriptor_paths.get(id(descriptor), ())
-        return bool(paths) and all(
-            path in self._wreck_ready_paths for path in paths)
-
-    def _wreck_resources_failed(self, descriptor):
-        paths = self._wreck_descriptor_paths.get(id(descriptor), ())
-        return not paths or any(
-            path in self._wreck_failed_paths for path in paths)
-
-    def _resume_waiting_wrecks(self):
-        for entity_id in tuple(self._wreck_waiting_entities):
-            vehicle = self._vehicles.get(entity_id)
-            if (vehicle is None or vehicle.model is None or
-                    vehicle.typeDescriptor is None):
-                self._wreck_waiting_entities.discard(entity_id)
-                continue
-            descriptor = vehicle.typeDescriptor
-            if self._wreck_resources_ready(descriptor):
-                self._wreck_waiting_entities.discard(entity_id)
-                self._start_hot_wreck_load(entity_id, descriptor)
-            elif self._wreck_resources_failed(descriptor):
-                self._wreck_waiting_entities.discard(entity_id)
-
-    def _start_hot_wreck_load(self, entity_id, descriptor):
-        vehicle = self._vehicles.get(entity_id)
-        if (vehicle is None or vehicle.model is None or
-                entity_id in self._wreck_loading_entities):
-            return False
-        self._wreck_loading_entities.add(entity_id)
-        self._wreck_loading_started[entity_id] = time.time()
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK hot submit id=%s vehicle=%s\n' % (
-                entity_id, getattr(descriptor, 'name', '-')))
-        prepare_started = time.time()
-        try:
-            assembler = self._model_assembler.prepareCompoundAssembler(
-                descriptor, 'destroyed', self._space_id, False)
-            prepared = time.time()
-            self._bigworld.loadResourceListBG(
-                (assembler,), lambda resources:
-                self._wreck_loaded(entity_id, descriptor, resources))
-        except Exception as error:
-            self._wreck_loading_entities.discard(entity_id)
-            self._wreck_loading_started.pop(entity_id, None)
-            sys.stdout.write(
-                '[Offline LAN 0.9.22] hot wreck assembly failed for %s: '
-                '%s\n' % (getattr(descriptor, 'name', entity_id), error))
-            return False
-        returned = time.time()
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK hot return id=%s prepare_ms=%.3f '
-            'load_call_ms=%.3f\n' % (
-                entity_id,
-                max(0.0, prepared - prepare_started) * 1000.0,
-                max(0.0, returned - prepared) * 1000.0))
-        return True
 
     def create(self, descriptor, properties, position, rotation):
         entity_id = self._allocate_id()
@@ -3126,19 +2805,17 @@ class RemoteVehicleFactory(object):
             vehicle.load_error = error
         return entity_id
 
-    def _assemble_track_animation(self, vehicle, descriptor, model):
-        """Apply retail fashions, then optionally build native belt animation.
+    def _setup_fashions(self, vehicle, descriptor, model):
+        """Apply retail fashions; a compound bot never gets belt animation.
 
-        A client-only vehicle gets no engine-owned filter, so the belts stay
-        still whatever is fed to them.  Camouflage and paint still need the
-        same fashion setup when that optional controller is disabled.
+        A client-only vehicle gets no engine-owned filter, so its belts stay
+        still.  Camouflage and paint still need the stock fashion setup.
         """
         camouflages = self._camouflages
         if camouflages is None:
-            self._report_track_animation('disabled', None)
-            return False
+            self._report_fashion_setup('disabled', None)
+            return
         step = 'prepareFashions'
-        scroll = None
         try:
             fashions = camouflages.prepareFashions(False)
             step = 'setupVehicleFashion'
@@ -3155,42 +2832,10 @@ class RemoteVehicleFactory(object):
                     fashions, descriptor, False, outfit)
             step = 'setupFashions'
             model.setupFashions(fashions)
-            if not self._enable_track_animation:
-                self._report_track_animation('disabled', None)
-                return False
-            step = 'createVehicleFilter'
-            vehicle_filter = self._model_assembler.createVehicleFilter(
-                descriptor)
-            step = 'PyTrackScroll'
-            scroll = self._bigworld.PyTrackScroll()
-            step = 'setFlyingInfo'
-            flying = self._attach_flying_info(scroll)
-            step = 'activate'
-            scroll.activate()
-            step = 'setData'
-            scroll.setData(vehicle_filter)
-            step = 'movementInfo'
-            fashions[0].movementInfo = vehicle_filter.movementInfo
         except Exception as error:
-            if scroll is not None:
-                # ``activate`` registers a native 20 Hz callback and
-                # ``setData`` keeps a raw filter pointer.  Unwind both sides
-                # when any later initialization step fails.
-                try:
-                    scroll.deactivate()
-                except Exception:
-                    pass
-                try:
-                    scroll.setData(None)
-                except Exception:
-                    pass
-            if self.track_animation_error is None:
-                self.track_animation_error = '%s: %s' % (step, error)
-            self._report_track_animation(step, error)
-            return False
-        self._report_track_animation('assembled', None)
-        return vehicle.attach_track_animation(
-            vehicle_filter, scroll, fashions, flying)
+            self._report_fashion_setup(step, error)
+            return
+        self._report_fashion_setup('disabled', None)
 
     def _vehicle_outfit(self, vehicle):
         if vehicle._offline_outfit_valid is not None:
@@ -3242,23 +2887,11 @@ class RemoteVehicleFactory(object):
                 'unavailable: %s\n' % (vehicle.id, error))
             return False
 
-    def _attach_flying_info(self, scroll):
-        """Give PyTrackScroll the two side-flying links retail always sets."""
-        vehicular = self._vehicular
-        data_links = self._data_links
-        if vehicular is None or data_links is None:
-            return None
-        provider = vehicular.FlyingInfoProvider()
-        scroll.setFlyingInfo(
-            data_links.createBoolLink(provider, 'isLeftSideFlying'),
-            data_links.createBoolLink(provider, 'isRightSideFlying'))
-        return provider
-
-    def _report_track_animation(self, step, error):
-        """Say once per battle where the belt assembly stopped."""
-        if self._track_animation_reported:
+    def _report_fashion_setup(self, step, error):
+        """Say once per battle where the fashion setup stopped."""
+        if self._fashion_setup_reported:
             return False
-        self._track_animation_reported = True
+        self._fashion_setup_reported = True
         sys.stdout.write(
             '[Offline LAN 0.9.22] bot track assembly %s%s\n' % (
                 step, '' if error is None else ' failed: %s' % error))
@@ -3294,7 +2927,7 @@ class RemoteVehicleFactory(object):
                 visual = self._original_entity(visual_id)
             if visual is None:
                 raise RuntimeError('OfflineEntity did not enter the space')
-            self._assemble_track_animation(vehicle, descriptor, model)
+            self._setup_fashions(vehicle, descriptor, model)
             visual.model = model
             vehicle.attach_visual(visual, visual_id, model)
             self._attach_vehicle_stickers(vehicle, descriptor, model)
@@ -3321,62 +2954,14 @@ class RemoteVehicleFactory(object):
             vehicle.load_error = error
 
     def request_wreck(self, entity_id):
-        """Swap to a wreck only after all destroyed parts were prewarmed."""
+        """Keep a dead vehicle's loaded compound as its wreck."""
         vehicle = self._vehicles.get(entity_id)
         if (vehicle is None or vehicle.model is None or
-                vehicle.typeDescriptor is None or
-                entity_id in self._wreck_requested_entities or
-                vehicle.appearance.damageState.isCurrentModelDamaged):
+                entity_id in self._wreck_requested_entities):
             return False
-        descriptor = vehicle.typeDescriptor
         self._wreck_requested_entities.add(entity_id)
         vehicle.retain_wreck_model()
-        if self._wreck_resources_ready(descriptor):
-            self._start_hot_wreck_load(entity_id, descriptor)
-        elif not self._wreck_resources_failed(descriptor):
-            # The prewarm began before the countdown. If a very early death
-            # wins the race, keep the full compound until its own exact paths
-            # are resident, then perform the hot destroyed-model swap.
-            self._wreck_waiting_entities.add(entity_id)
-        # Failed or unavailable paths deliberately stay on the full compound;
-        # never retry them through a cold mid-battle resource request.
         return True
-
-    def _wreck_loaded(self, entity_id, descriptor, resources):
-        self._wreck_loading_entities.discard(entity_id)
-        started = self._wreck_loading_started.pop(entity_id, None)
-        callback_started = time.time()
-        vehicle = self._vehicles.get(entity_id)
-        if (vehicle is None or vehicle.bw_entity is None or
-                vehicle.model is None):
-            sys.stdout.write(
-                '[Offline LAN 0.9.22] WRECK hot callback id=%s dropped=1 '
-                'elapsed_ms=%.3f\n' % (
-                    entity_id, 0.0 if started is None else
-                    max(0.0, callback_started - started) * 1000.0))
-            return
-        model = self._resource(resources, descriptor.name)
-        if model is None:
-            model = self._resource(resources, 'chassis')
-        if model is None:
-            sys.stdout.write(
-                '[Offline LAN 0.9.22] WRECK hot callback id=%s missing=1 '
-                'elapsed_ms=%.3f\n' % (
-                    entity_id, 0.0 if started is None else
-                    max(0.0, callback_started - started) * 1000.0))
-            return
-        try:
-            vehicle.attach_wreck_model(model)
-        except Exception as error:
-            vehicle.load_error = error
-            return
-        finished = time.time()
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] WRECK hot callback id=%s missing=0 '
-            'elapsed_ms=%.3f swap_ms=%.3f\n' % (
-                entity_id, 0.0 if started is None else
-                max(0.0, callback_started - started) * 1000.0,
-                max(0.0, finished - callback_started) * 1000.0))
 
     def get(self, entity_id):
         return self._vehicles.get(entity_id)
@@ -3470,9 +3055,6 @@ class RemoteVehicleFactory(object):
                     raise
         self._vehicles.pop(entity_id, None)
         self._wreck_requested_entities.discard(entity_id)
-        self._wreck_waiting_entities.discard(entity_id)
-        self._wreck_loading_entities.discard(entity_id)
-        self._wreck_loading_started.pop(entity_id, None)
         return True
 
     def destroy_all(self):
@@ -3504,16 +3086,7 @@ class RemoteVehicleFactory(object):
                     first_error = error
             else:
                 self._hit_testers.pop(key, None)
-        self._wreck_descriptor_paths = {}
-        self._wreck_requested_paths = set()
-        self._wreck_pending_paths = set()
-        self._wreck_ready_paths = set()
-        self._wreck_failed_paths = set()
-        self._wreck_resource_refs = None
         self._wreck_requested_entities = set()
-        self._wreck_waiting_entities = set()
-        self._wreck_loading_entities = set()
-        self._wreck_loading_started = {}
         try:
             self._shot_presenter.destroy()
         except Exception as error:

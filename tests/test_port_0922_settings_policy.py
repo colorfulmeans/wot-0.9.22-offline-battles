@@ -1,6 +1,5 @@
 """Unavailable stock settings cannot be re-enabled by an apply/default diff."""
 import unittest
-from test_port_0922_tank_collision import tank_collision
 from gui.mods.offline_lan_0922 import settings_policy
 
 

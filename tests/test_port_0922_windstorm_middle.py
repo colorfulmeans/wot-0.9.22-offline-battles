@@ -6,10 +6,14 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT/'tools'), str(ROOT/'src/res/scripts/client')]
-from verify_windstorm_middle_mesh import CASES
+sys.path[:0] = [str(ROOT/'src/res/scripts/client')]
 from gui.mods.offline_lan_0922 import prebaked_navigation as pn
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
+
+# Point pairs on either side of the city bridge; each is planned both ways.
+CASES = (((94., -9., -172.), (148., -9., -150.)),
+         ((98., -9., -174.), (144., -9., -146.)),
+         ((100., -9., -168.), (142., -9., -154.)))
 
 
 class MiddleBridgeTests(unittest.TestCase):

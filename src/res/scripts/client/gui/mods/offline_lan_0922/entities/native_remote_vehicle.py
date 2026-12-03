@@ -4,8 +4,8 @@ The retail entity owns its CompoundAppearance, WGVehicleFilter and
 PyTrackScroll.  The LAN server still owns gameplay poses: #1513 exposes no
 legal transform setter for a client-created remote Vehicle, so the copied
 physics pose is published through the same narrow compatibility overlay used
-by the local tank. The compound-only implementation remains an explicit
-fallback for diagnostics and clients that cannot provide the pinned ABI.
+by the local tank. Only the visible client presents remote vehicles this way;
+the hidden worker uses the compound-only implementation in remote_vehicle.py.
 """
 
 from __future__ import print_function
@@ -20,10 +20,6 @@ from gui.mods.offline_lan_0922.entities.remote_vehicle import (
     clear_ground_decal_visibility_state, close_stock_presentation_extras,
     set_model_attachment_visibility)
 
-
-_MINIMUM_KEYFRAME_SECONDS = 0.001
-_SIEGE_ENABLED = 2
-_SIEGE_SWITCHING_OFF = 3
 
 
 def _activate_revealed_engine(entity, detailed):
@@ -123,18 +119,12 @@ def set_engine_audible(entity, audible):
     appearance = getattr(entity, 'appearance', None)
     if appearance is None:
         return False
-    from gui.mods.offline_lan_0922 import engine_audio_probe as probe
-    if probe.preserve_friendly_owner(entity, audible):
-        probe.note(appearance, 'D_preserve_friendly_owner', requested_audible=False,
-                   draw_visibility_unchanged=True, enemy_gate_unchanged=True)
-        return False
     saved = getattr(appearance, '_offlineLANMutedEngine', None)
     audition = getattr(appearance, 'engineAudition', None)
     detailed = getattr(appearance, 'detailedEngineState', None)
     if not audible:
         if audition is None:
             return saved is not None
-        probe.note(appearance, 'before_audio_remove', requested_audible=False)
         # Publish ownership before the ComponentDescriptor can re-enter.
         from gui.mods.offline_lan_0922 import engine_audio
         engine_audio.install_appearance_cleanup(type(appearance))
@@ -143,7 +133,6 @@ def set_engine_audible(entity, audible):
         if detailed is not None:
             engine_audio.suspend(appearance)
         appearance.engineAudition = None
-        probe.note(appearance, 'after_audio_remove', requested_audible=False)
         return True
     if saved is None:
         return False
@@ -161,7 +150,6 @@ def set_engine_audible(entity, audible):
         return False
     # Consume the request before a native assembly call can re-enter Python.
     appearance._offlineLANMutedEngine = None
-    probe.note(appearance, 'before_audio_rebuild', requested_audible=True)
     try:
         from vehicle_systems import model_assembler
         import DataLinks
@@ -182,7 +170,6 @@ def set_engine_audible(entity, audible):
             audition = getattr(appearance, 'engineAudition', None)
             raise
         audition = appearance.engineAudition
-        probe.note(appearance, 'after_audio_assemble', requested_audible=True)
         # Complete the stock vehicle_assembler / __startSystems bindings.
         audition.setIsUnderwaterInfo(underwater)
         audition.setIsInWaterInfo(in_water)
@@ -209,7 +196,6 @@ def set_engine_audible(entity, audible):
             relay.bind(audition, detailed)
             if relay.last_start is None:
                 _activate_revealed_engine(entity, detailed)
-        probe.note(appearance, 'after_audio_rebuild', requested_audible=True)
         # These are availability checks, NOT a claim that the audio device
         # played an event. Failure of diagnostics does not remove the owner.
         sources = {}
@@ -224,7 +210,6 @@ def set_engine_audible(entity, audible):
                            receiver_present=appearance.engineAudition is audition,
                            sources=sources, audible_not_verified=True)
     except Exception as error:
-        probe.note(appearance, 'audio_rebuild_error', error_type=type(error).__name__)
         # A Python-side assembly/binding failure is local to this sound
         # owner. Retire any partial component and let a later reveal retry;
         # never put an old wrapper back or abort the model visibility edge.
@@ -341,14 +326,12 @@ class _AimTarget(object):
 class _NativeRemoteState(object):
 
     def __init__(self, bigworld, math_module, compatibility, data_links,
-                 position, rotation, interpolate_motion=True,
-                 authority_geometry=False, capability_report=None):
+                 position, rotation, capability_report=None):
         self._bigworld = bigworld
         self._capability_report = capability_report
         self._math = math_module
         self._compatibility = compatibility
         self._data_links = data_links
-        self._authority_geometry = bool(authority_geometry)
         self.position = math_module.Vector3(position)
         self.yaw, self.pitch, self.roll = _native_ypr(
             (rotation[2], rotation[1], rotation[0]))
@@ -362,32 +345,15 @@ class _NativeRemoteState(object):
         self.velocity = math_module.Vector3(0.0, 0.0, 0.0)
         self.acceleration = math_module.Vector3(0.0, 0.0, 0.0)
         self._last_pose_time = None
+        # The model is bound directly to this matrix: SnapshotSync already
+        # supplies a remote pose on every render frame.
         self.matrix = math_module.Matrix()
         self._write_matrix(self.matrix)
         self._identity_placing_compensation = math_module.Matrix()
         self._identity_placing_compensation.setIdentity()
-        self._key_from = math_module.Matrix(self.matrix)
-        self._key_to = math_module.Matrix(self.matrix)
-        self._render_pose = (
-            float(self.position.x), float(self.position.y),
-            float(self.position.z), self.yaw, self.pitch, self.roll)
-        self._render_from = None
-        self._render_to = None
-        self._render_started = 0.0
-        self._render_duration = 0.0
-        animation_factory = getattr(math_module, 'MatrixAnimation', None)
-        self.animation = (animation_factory()
-                          if (interpolate_motion and
-                              callable(animation_factory)) else None)
-        self.provider = self.animation or self.matrix
-        if self.animation is not None:
-            self._rekey(_MINIMUM_KEYFRAME_SECONDS)
         self.aim = _AimTarget(math_module)
         self._aim_relative_yaw = None
         self._aim_gun_pitch = None
-        self._aim_desired_gun_pitch = None
-        self._siege_relative_body_matrix = None
-        self._siege_body_matrix = None
         self.entity = None
         self.model_changed = None
         self.track_scroll = None
@@ -409,59 +375,6 @@ class _NativeRemoteState(object):
             matrix, self.position, (self.yaw, self.pitch, self.roll),
             previous)
 
-    def _matrix_product(self, first, second=None):
-        product_type = getattr(self._math, 'MatrixProduct', None)
-        if not callable(product_type):
-            raise RuntimeError('#1513 Math.MatrixProduct is unavailable')
-        product = product_type()
-        product.a = first
-        if second is not None:
-            product.b = second
-        return product
-
-    def _prepare_siege_pose(self):
-        """Relate native hydraulic body pitch to the canonical LAN ground."""
-        entity = self.entity
-        descriptor = getattr(entity, 'typeDescriptor', None)
-        if not bool(getattr(descriptor, 'hasSiegeMode', False)):
-            return False
-        if self._siege_relative_body_matrix is not None:
-            return True
-        inverse_type = getattr(self._math, 'MatrixInverse', None)
-        if not callable(inverse_type):
-            raise RuntimeError('#1513 Math.MatrixInverse is unavailable')
-        vehicle_filter = getattr(entity, 'filter', None)
-        native_body = getattr(vehicle_filter, 'bodyMatrix', None)
-        native_ground = getattr(vehicle_filter, 'groundPlacingMatrix', None)
-        if native_body is None or native_ground is None:
-            raise RuntimeError(
-                '#1513 hydraulic vehicle matrices are unavailable')
-        # Exact #1513 Vehicle.getComponents() uses body * inverse(ground) for
-        # the hull/turret/gun while the chassis keeps groundPlacingMatrix.
-        self._siege_relative_body_matrix = self._matrix_product(
-            native_body, inverse_type(native_ground))
-        self._siege_body_matrix = self._matrix_product(
-            self._siege_relative_body_matrix, self.matrix)
-        return True
-
-    @staticmethod
-    def _absolute_gun_pitch_limits(descriptor):
-        gun = getattr(descriptor, 'gun', None)
-        limits = getattr(gun, 'pitchLimits', None)
-        if isinstance(limits, dict):
-            limits = limits.get('absolute')
-        else:
-            limits = getattr(limits, 'absolute', None)
-        try:
-            minimum = float(limits[0])
-            maximum = float(limits[1])
-        except (AttributeError, IndexError, TypeError, ValueError):
-            raise RuntimeError(
-                '#1513 hydraulic gun pitch limits are unavailable')
-        if minimum > maximum:
-            raise RuntimeError('#1513 hydraulic gun pitch limits are invalid')
-        return minimum, maximum
-
     def _write_aim_pitch(self, gun_pitch):
         gun_pitch = float(gun_pitch)
         if gun_pitch == self._aim_gun_pitch:
@@ -470,86 +383,12 @@ class _NativeRemoteState(object):
         self._aim_gun_pitch = gun_pitch
         return True
 
-    def update_siege_pose(self):
-        """Feed #1513 hydraulics and preserve its body/ground split."""
-        if not self._authority_geometry:
-            return False
-        entity = self.entity
-        descriptor = getattr(entity, 'typeDescriptor', None)
-        if not bool(getattr(descriptor, 'hasSiegeMode', False)):
-            return False
-        self._prepare_siege_pose()
-        active = getattr(entity, 'siegeState', 0) in (
-            _SIEGE_ENABLED, _SIEGE_SWITCHING_OFF)
-        desired_pitch = self._aim_desired_gun_pitch
-        visible_pitch = desired_pitch
-        pitch_delta = 0.0
-        if active and desired_pitch is not None:
-            local_desired = float(desired_pitch) - float(self.pitch)
-            minimum, maximum = self._absolute_gun_pitch_limits(descriptor)
-            visible_pitch = max(minimum, min(maximum, local_desired))
-            pitch_delta = ((local_desired - visible_pitch + math.pi) %
-                           (2.0 * math.pi) - math.pi)
-        if visible_pitch is not None:
-            self._write_aim_pitch(visible_pitch)
-        vehicle_filter = getattr(entity, 'filter', None)
-        get_physics = getattr(vehicle_filter, 'getVehiclePhysics', None)
-        if not callable(get_physics):
-            raise RuntimeError(
-                '#1513 Siege vehicle physics boundary is unavailable')
-        physics = get_physics()
-        if physics is None:
-            return False
-        set_delta = getattr(physics, 'setHullAimingAnglesDelta', None)
-        if not callable(set_delta):
-            raise RuntimeError(
-                '#1513 hydraulic aiming input boundary is unavailable')
-        # The exact x86 wrapper takes yaw first and pitch second.
-        set_delta(0.0, pitch_delta)
-        return True
-
-    def collision_matrices(self, ground_matrix=None):
-        """Return authority body and chassis matrices at one ground pose."""
-        canonical_ground = self.matrix if ground_matrix is None else \
-            ground_matrix
-        if not self._authority_geometry:
-            return canonical_ground, canonical_ground
-        entity = self.entity
-        descriptor = getattr(entity, 'typeDescriptor', None)
-        active = bool(
-            getattr(descriptor, 'hasSiegeMode', False) and
-            getattr(entity, 'siegeState', 0) in (
-                _SIEGE_ENABLED, _SIEGE_SWITCHING_OFF))
-        if not active:
-            return canonical_ground, canonical_ground
-        self._prepare_siege_pose()
-        body = (self._siege_body_matrix if ground_matrix is None else
-                self._matrix_product(
-                    self._siege_relative_body_matrix, canonical_ground))
-        return body, canonical_ground
-
-    def _rekey(self, relax_time):
-        if self.animation is None:
-            return False
-        try:
-            self.animation.keyframes = (
-                (0.0, self._key_from),
-                (max(float(relax_time), _MINIMUM_KEYFRAME_SECONDS),
-                 self._key_to))
-            self.animation.time = 0.0
-        except Exception as error:
-            self.animation = None
-            self.provider = self.matrix
-            self._rebind_provider()
-            return False
-        return True
-
     def _rebind_provider(self):
-        """Move every stock motion consumer to the current pose provider."""
+        """Move every stock motion consumer to this pose matrix."""
         entity = getattr(self, 'entity', None)
         if entity is None or getattr(entity, 'model', None) is None:
             return False
-        entity.model.matrix = self.provider
+        entity.model.matrix = self.matrix
         self._track_feed = None
         self._bind_stock_motion()
         self._publish_pose()
@@ -578,7 +417,7 @@ class _NativeRemoteState(object):
             return False
         def point(value):
             return (float(value.x), float(value.y), float(value.z))
-        expected = self._math.Matrix(self.provider)
+        expected = self._math.Matrix(self.matrix)
         actual = self._math.Matrix(model.matrix)
         target = point(expected.translation)
         before = point(actual.translation)
@@ -591,7 +430,7 @@ class _NativeRemoteState(object):
             return False
         # Death/model callbacks can replace or copy the provider after the
         # final pose was deduplicated. Bind the current model, never an old one.
-        model.matrix = self.provider
+        model.matrix = self.matrix
         after = self._math.Matrix(model.matrix)
         after_position = point(after.translation)
         verified = (all(abs(a-b) <= .001 for a,b in zip(after_position,target)) and
@@ -602,90 +441,8 @@ class _NativeRemoteState(object):
         write_json_record('WRECK POSE',dict(entity=int(entity.id),phase='rebind',
             expected=target,before=before,after=after_position,
             position_error=position_error,axis_error=axis_error,verified=verified,
-            forced=bool(force),provider=type(self.provider).__name__))
+            forced=bool(force),provider=type(self.matrix).__name__))
         return verified
-
-    def set_interpolate_motion(self, enabled):
-        """Follow live bot-authority handoffs without retaining two filters."""
-        enabled = bool(enabled)
-        if enabled == (self.animation is not None):
-            return False
-        previous = self.provider
-        pose = (
-            float(self.position.x), float(self.position.y),
-            float(self.position.z), self.yaw, self.pitch, self.roll)
-        self._render_pose = pose
-        self._render_from = None
-        self._render_to = None
-        self._render_duration = 0.0
-        self._write_pose(self._key_from, pose)
-        self._write_pose(self._key_to, pose)
-        if enabled:
-            animation_factory = getattr(
-                self._math, 'MatrixAnimation', None)
-            if callable(animation_factory):
-                self.animation = animation_factory()
-                self.provider = self.animation
-                self._rekey(_MINIMUM_KEYFRAME_SECONDS)
-        else:
-            self.animation = None
-            self.provider = self.matrix
-        if self.provider is not previous:
-            self._rebind_provider()
-            return True
-        return False
-
-    @staticmethod
-    def _write_pose(matrix, pose):
-        matrix.setRotateYPR(_native_ypr((pose[3], pose[4], pose[5])))
-        matrix.translation = (pose[0], pose[1], pose[2])
-
-    def _mirror_pose(self, now):
-        target = self._render_to
-        if target is None:
-            return self._render_pose
-        source = self._render_from
-        if source is None or now is None or self._render_duration <= 0.0:
-            return target
-        ratio = (float(now) - self._render_started) / self._render_duration
-        if ratio >= 1.0:
-            return target
-        ratio = max(0.0, ratio)
-        return (
-            source[0] + (target[0] - source[0]) * ratio,
-            source[1] + (target[1] - source[1]) * ratio,
-            source[2] + (target[2] - source[2]) * ratio,
-            _blend_angle(source[3], target[3], ratio),
-            _blend_angle(source[4], target[4], ratio),
-            _blend_angle(source[5], target[5], ratio))
-
-    def _retarget(self, relax_time, now):
-        target = (
-            float(self.position.x), float(self.position.y),
-            float(self.position.z), self.yaw, self.pitch, self.roll)
-        relax_time = float(relax_time or 0.0)
-        if self.animation is None:
-            self._render_pose = target
-            # set_interpolate_motion seeds both keys on the enable edge.
-            return False
-        current = self._mirror_pose(now)
-        if relax_time <= 0.0 or current is None:
-            self._render_from = None
-            self._render_to = None
-            self._render_pose = target
-            self._write_pose(self._key_from, target)
-            self._write_pose(self._key_to, target)
-            return self._rekey(0.0)
-        if current == target:
-            return False
-        self._write_pose(self._key_from, current)
-        self._write_pose(self._key_to, target)
-        self._render_from = current
-        self._render_to = target
-        self._render_pose = current
-        self._render_started = float(now or 0.0)
-        self._render_duration = relax_time
-        return self._rekey(relax_time)
 
     def _engine_owns_entity(self):
         entity = self.entity
@@ -788,14 +545,14 @@ class _NativeRemoteState(object):
                     swinging.placingCompensationMatrix,
                     swinging.worldMatrix)
                 # CompoundAppearance initially binds this to the entity's
-                # native filter matrices.  Our model is driven by a copied
-                # LAN MatrixAnimation whose root already contains the
+                # native filter matrices.  Our model is driven by the copied
+                # LAN pose matrix whose root already contains the
                 # authoritative ground pitch and roll.  Keep acceleration
                 # rocking on that provider, but replace the stale native
                 # placing compensation so ground placement is applied once.
                 swinging.placingCompensationMatrix = \
                     self._identity_placing_compensation
-                swinging.worldMatrix = self.provider
+                swinging.worldMatrix = self.matrix
                 self._record_capability('body_swinging', True)
             except Exception as error:
                 rollback_errors = []
@@ -832,7 +589,7 @@ class _NativeRemoteState(object):
         lod_ready = False
         if callable(link_translation) and callable(setup_position):
             try:
-                setup_position(link_translation(self.provider))
+                setup_position(link_translation(self.matrix))
                 lod_ready = True
             except Exception as error:
                 self._record_capability(
@@ -865,7 +622,7 @@ class _NativeRemoteState(object):
         if entity is None:
             return False
         self._compatibility.set_vehicle_pose_overlay(
-            entity, self.position, self.yaw, self.provider,
+            entity, self.position, self.yaw, self.matrix,
             self.speed, self.turn_speed, self.velocity, self.acceleration)
         return True
 
@@ -927,7 +684,7 @@ class _NativeRemoteState(object):
         entity.update_tracks = self.update_tracks
         entity.track_scroll_readback = self.track_scroll_readback
         entity.track_feed_state = self.track_feed_state
-        entity.model.matrix = self.provider
+        entity.model.matrix = self.matrix
         self._publish_pose()
         appearance = entity.appearance
         self.track_scroll = getattr(
@@ -939,10 +696,6 @@ class _NativeRemoteState(object):
                 '#1513 CompoundAppearance aim-target boundary is unavailable')
         setup(self.aim)
         self._bind_stock_motion()
-        if (self._authority_geometry and
-                bool(getattr(entity.typeDescriptor, 'hasSiegeMode', False))):
-            self._prepare_siege_pose()
-            self.update_siege_pose()
 
         def on_model_changed(*unused_args, **unused_kwargs):
             if self.entity is not None and self.entity.appearance is not None:
@@ -973,7 +726,7 @@ class _NativeRemoteState(object):
             self.model_changed = on_model_changed
         return entity
 
-    def set_pose(self, position, rotation, relax_time=None, now=None):
+    def set_pose(self, position, rotation, unused_relax_time=None, now=None):
         yaw, pitch, roll = _native_ypr(
             (rotation[2], rotation[1], rotation[0]))
         previous_position = self.position
@@ -983,14 +736,10 @@ class _NativeRemoteState(object):
         self.pitch = pitch
         self.yaw = yaw
         self._write_matrix(self.matrix)
-        self._retarget(relax_time, now)
         self._update_motion(previous_position, previous_yaw, now)
         entity = self.entity
         if entity is not None:
             entity._aim_yaw = getattr(entity, '_aim_yaw', self.yaw)
-            if (self._authority_geometry and bool(getattr(
-                    entity.typeDescriptor, 'hasSiegeMode', False))):
-                self.update_siege_pose()
             self._publish_pose()
         return True
 
@@ -1005,14 +754,8 @@ class _NativeRemoteState(object):
             self.aim.turretMatrix.setRotateYPR((
                 component_yaw, 0.0, 0.0))
             self._aim_relative_yaw = component_yaw
-        self._aim_desired_gun_pitch = component_pitch
+        self._write_aim_pitch(component_pitch)
         entity = self.entity
-        if (self._authority_geometry and bool(getattr(
-                getattr(entity, 'typeDescriptor', None),
-                'hasSiegeMode', False))):
-            self.update_siege_pose()
-        else:
-            self._write_aim_pitch(component_pitch)
         if entity is not None:
             entity._aim_yaw = float(aim_yaw)
             entity._gun_pitch = raw_gun_pitch
@@ -1183,27 +926,19 @@ class _NativeRemoteState(object):
 class NativeRemoteVehicleFactory(object):
     """Create only real #1513 Vehicle entities; never synthetic compounds."""
 
-    native_entities = True
-
     def __init__(self, bigworld, math_module, model_assembler, space_id,
-                 binding, compatibility, data_links=None,
-                 interpolate_motion=True, authority_geometry=False,
-                 **unused_kwargs):
+                 binding, compatibility, data_links=None):
         self._space_id = int(space_id)
         self._bigworld = bigworld
         self._math = math_module
         self._binding = binding
         self._compatibility = compatibility
         self._data_links = data_links
-        self._interpolate_motion = bool(interpolate_motion)
-        self._authority_geometry = bool(authority_geometry)
         self._states = {}
         self._vehicles = {}
         self._failed_creates = set()
         self._descriptors = {}
-        self._hit_testers = {}
         self._reported_capabilities = set()
-        self.track_animation_error = None
         self._shot_presenter = _RemoteShotPresenter(
             bigworld, math_module, model_assembler, self._space_id)
 
@@ -1251,8 +986,6 @@ class NativeRemoteVehicleFactory(object):
         self._states[int(entity_id)] = _NativeRemoteState(
             self._bigworld, self._math, self._compatibility,
             self._data_links, position, rotation,
-            interpolate_motion=self._interpolate_motion,
-            authority_geometry=self._authority_geometry,
             capability_report=self.report_capabilities)
         self._vehicles[int(entity_id)] = None
         try:
@@ -1303,42 +1036,6 @@ class NativeRemoteVehicleFactory(object):
 
     def error(self, unused_entity_id):
         return None
-
-    def set_entity_interpolate_motion(self, entity_id, enabled):
-        """Switch one native presentation at an authority handoff."""
-        state = self._states.get(int(entity_id))
-        if state is None:
-            return False
-        return state.set_interpolate_motion(enabled)
-
-    def projectile_collision_matrix(self, entity_id):
-        """Return the canonical pose, never the authority-only render blend.
-
-        The simulation worker eases its own compounds between copied-physics
-        samples so its hidden renderer stays smooth.  Projectile authority is
-        already swept against the copied pose timeline and must therefore use
-        the state's unblended matrix.  Visible clients do not call this seam;
-        their reticle and tracer continue to follow the rendered provider.
-        """
-        matrices = self.projectile_collision_matrices(entity_id)
-        return None if matrices is None else matrices[0]
-
-    def projectile_collision_matrices(self, entity_id, ground_matrix=None):
-        """Return unblended hydraulic body and ground authority poses."""
-        state = self._states.get(int(entity_id))
-        if state is None or state.entity is None:
-            return None
-        getter = getattr(state, 'collision_matrices', None)
-        if callable(getter):
-            return getter(ground_matrix)
-        canonical = state.matrix if ground_matrix is None else ground_matrix
-        return canonical, canonical
-
-    def update_entity_siege_pose(self, entity_id):
-        state = self._states.get(int(entity_id))
-        if state is None or state.entity is None:
-            return False
-        return state.update_siege_pose()
 
     def present_hit_impulse(self, entity_id, direction, impulse):
         state = self._states.get(int(entity_id))

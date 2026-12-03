@@ -3,6 +3,7 @@ import types
 import unittest
 
 import test_port_0922_offline_services_ui as ui_fixture
+from runtime_bundle_fixture import with_runtime
 crew_voice = ui_fixture.fixture._load_port_module('crew_voice')
 
 
@@ -13,7 +14,7 @@ class CrewVoiceTests(unittest.TestCase):
         module = runtime_fixture._mounted_current_vehicle_module()
         module.g_currentVehicle.item.crew = ((0, types.SimpleNamespace(
             descriptor=types.SimpleNamespace(role='commander', group=13))),)
-        battle = runtime_fixture.BattleRuntime(runtime_fixture._runtime())
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime_fixture._runtime())
         with mock.patch.dict('sys.modules', {'CurrentVehicle': module}):
             self.assertEqual(13, battle._garage_loadout_snapshot()['crew_group'])
             module.g_currentVehicle.isPresent = lambda: False

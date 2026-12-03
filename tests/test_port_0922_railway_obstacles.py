@@ -1,5 +1,5 @@
 """Stock railway identities agree in cold/warm planning and kinetic gates."""
-import collections,json,sys,types,unittest
+import json,sys,types,unittest
 from pathlib import Path
 from unittest import mock
 ROOT=Path(__file__).resolve().parents[1]

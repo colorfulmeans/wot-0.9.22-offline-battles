@@ -8,6 +8,8 @@ from unittest import mock
 
 import test_port_0922_battle_runtime as fixture
 from gui.mods.offline_lan_0922 import bot_runtime
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class LatencyRepairsTests(unittest.TestCase):
@@ -68,7 +70,7 @@ class LatencyRepairsTests(unittest.TestCase):
         self.assertTrue(diagnostic.enabled)
 
     def test_hit_diagnostic_names_bot_and_player_targets(self):
-        battle = fixture.BattleRuntime(fixture._runtime())
+        battle = with_runtime(fixture.BattleRuntime(), fixture._runtime())
         output = io.StringIO()
         with mock.patch('sys.stdout', output):
             for event in ({'target_bot': 25}, {'target': 1}):
@@ -109,7 +111,7 @@ class LatencyRepairsTests(unittest.TestCase):
             self.assertAlmostEqual(.002, origin[0] - impact[0])
 
     def test_chassis_feedback_does_not_call_nonexistent_stock_sticker_owner(self):
-        battle = fixture.BattleRuntime(fixture._runtime())
+        battle = with_runtime(fixture.BattleRuntime(), fixture._runtime())
         target = fixture._Vehicle(10, fixture._Descriptor(), fixture._Vector(),
                                   (0., 0., 0.), {'health': 500})
         battle._runtime.bigworld.entities[10] = target
@@ -125,7 +127,7 @@ class LatencyRepairsTests(unittest.TestCase):
         target.appearance.addDamageSticker.assert_not_called()
 
     def test_sticker_uses_resolved_plate_after_penetrated_track(self):
-        battle = fixture.BattleRuntime(fixture._runtime())
+        battle = with_runtime(fixture.BattleRuntime(), fixture._runtime())
         descriptor = fixture._Descriptor()
         descriptor.hull.hitTester.localHitTest = lambda *unused: [object()]
         target = fixture._Vehicle(10, descriptor, fixture._Vector(),
@@ -154,7 +156,7 @@ class LatencyRepairsTests(unittest.TestCase):
             encode.assert_not_called()
 
     def test_bot_launch_age_uses_only_simulation_clock(self):
-        battle = fixture.BattleRuntime(fixture._runtime())
+        battle = with_runtime(fixture.BattleRuntime(), fixture._runtime())
         descriptor = fixture._Descriptor()
         battle._runtime.bigworld.entities[10] = fixture._Vehicle(
             10, descriptor, fixture._Vector(), (0., 0., 0.), {'health': 500})
@@ -176,7 +178,7 @@ class LatencyRepairsTests(unittest.TestCase):
 
     def test_countdown_native_commit_retains_frozen_publication_until_live(self):
         from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
-        battle = fixture.BattleRuntime(fixture._runtime())
+        battle = with_runtime(fixture.BattleRuntime(), fixture._runtime())
         battle._worker_mode = True
         battle._battle_live = False
         battle.client = types.SimpleNamespace(send_destructible=mock.Mock(return_value=True))
@@ -208,7 +210,7 @@ class LatencyRepairsTests(unittest.TestCase):
         state.tick = 0
         self.assertFalse(state._combat_accepting())
         runtime = fixture._runtime()
-        battle = fixture.BattleRuntime(runtime)
+        battle = with_runtime(fixture.BattleRuntime(), runtime)
         battle._worker_mode = True
         battle._battle_live = False
         wire = []
@@ -240,7 +242,7 @@ class LatencyRepairsTests(unittest.TestCase):
 
     def test_verdict_retry_never_replays_physical_commit_and_round_fences_cache(self):
         runtime = fixture._runtime()
-        battle = fixture.BattleRuntime(runtime)
+        battle = with_runtime(fixture.BattleRuntime(), runtime)
         battle._worker_mode = True
         battle._avatar = runtime.bigworld.avatar
         battle._start_message = {'round_id': 7}
@@ -266,7 +268,7 @@ class LatencyRepairsTests(unittest.TestCase):
 
     def test_selected_lanes_rotate_without_increasing_native_budget(self):
         probes = []
-        runtime = bot_runtime.BotRuntime(1, firing_lane_probe=lambda source, target: (
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), firing_lane_probe=lambda source, target: (
             probes.append(source['id']) or True))
         runtime.states = dict((actor, dict(id=actor, team=1, alive=True,
             x=0., y=0., z=0.)) for actor in range(1, 13))

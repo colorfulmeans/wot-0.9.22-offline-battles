@@ -312,7 +312,6 @@ Keep the documentation small. These files have owners; do not duplicate them:
 - Root `CLAUDE.md`: repository-wide agent guidance; `AGENTS.md` only links to
   it.
 - Root `README.md`: what the project is, how a player runs it, how to build it.
-- Root `INSTALL.txt`: what the client package contains and how to play.
 - Root `COMPATIBILITY_REVIEW.md`: exact-client interfaces and lifecycle
   evidence for the #1513 port.
 - `launcher/LAUNCHER_README.txt`: the text shipped inside the launcher
@@ -385,8 +384,8 @@ the stated acceptance requires native Windows evidence.
 For the 0.10.0 native architecture integration, preserve the release's driver,
 traffic, navigation orchestration and vertical/support motion owners. Native
 perception and weapons are installed; geometry, contact rosters and background
-searches use native primitive frontiers. Do not install the older persistent
-native control/motion/navigation laws merely because their APIs are present.
+searches use native primitive frontiers. The older persistent native
+control/motion/navigation laws have been deleted; do not reintroduce them.
 New rule migrations require parity with the current release before replacing
 those owners. Preserve camera-based decision cadence; nearest-human throttling
 is a separate product behavior change and is not enabled in this integration.

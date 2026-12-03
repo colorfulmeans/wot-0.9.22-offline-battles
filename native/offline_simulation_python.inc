@@ -3,13 +3,6 @@ using SimulationContext = offline_simulation::Context;
 
 // Numeric payloads use exactly representable doubles across Win32 CPython's
 // 32-bit PyInt boundary. Actor identities and handles keep identity() guards.
-std::int64_t simulation_wide_number(PyObject *value) {
-    const double number = finite_number(value);
-    if (std::floor(number) != number || std::abs(number) > 9007199254740991.)
-        throw Unsupported();
-    return static_cast<std::int64_t>(number);
-}
-
 PyObject *simulation_wide_result(std::int64_t value) {
     if (value < -9007199254740991LL || value > 9007199254740991LL)
         throw Unsupported();

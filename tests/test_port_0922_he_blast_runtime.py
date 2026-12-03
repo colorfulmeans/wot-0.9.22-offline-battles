@@ -14,6 +14,7 @@ sys.path.insert(0, str(CLIENT_SCRIPTS))
 from gui.mods.offline_lan_0922 import battle_runtime as battle_runtime_module  # noqa: E402
 from gui.mods.offline_lan_0922 import combat_rules, critical_damage  # noqa: E402
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime  # noqa: E402
+from runtime_bundle_fixture import with_runtime
 
 
 def _xyz(value):
@@ -190,17 +191,17 @@ def _runtime():
     runtime = types.SimpleNamespace(
         bigworld=bigworld,
         math=types.SimpleNamespace(Vector3=_Vector, Matrix=_Matrix))
-    battle = BattleRuntime(runtime)
+    battle = with_runtime(BattleRuntime(), runtime)
     battle._avatar = types.SimpleNamespace(spaceID=1)
     battle._destructibles = None
     battle._worker_mode = True
     return battle, bigworld
 
 
-def _record(network_id=17, native_remote=True):
+def _record(network_id=17):
     return {
         'engine_id': 55, 'network_id': network_id, 'kind': 'bot',
-        'local': False, 'native_remote': bool(native_remote), 'ready': True,
+        'local': False, 'ready': True,
         'state': {'health': 1000, 'alive': True,
                   'combat_base_revision': 0, 'combat_ack_seq': 0},
     }
@@ -220,6 +221,9 @@ class HEBlastSurfaceRuntimeTests(unittest.TestCase):
 
     def test_surface_search_selects_best_visible_real_hit_after_blocked_best(self):
         battle, unused_bigworld = _runtime()
+        # Only the visible client presents remote vehicles as native Vehicles
+        # with one copied body and chassis pose.
+        battle._worker_mode = False
         target = _target()
         record = _record()
         body_matrix = object()
@@ -315,7 +319,7 @@ class HEBlastSurfaceRuntimeTests(unittest.TestCase):
                   _Vector((2.5, 1.0, 1.0)), None),
             localHitTest=plane_hit)
         shot = _shot(radius=3.0, damage=390.0)
-        record = _record(native_remote=False)
+        record = _record()
 
         # Exercise the bbox directions, component adapter, HE law and scenery
         # query together. Only the native localHitTest plane itself is a fake.

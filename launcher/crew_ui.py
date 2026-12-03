@@ -6,7 +6,6 @@ except ImportError:
     import nation_choices
 
 ROLE_NAMES=dict(commander='Commander',gunner='Gunner',driver='Driver',loader='Loader',radioman='Radio operator')
-NATION_NAMES=nation_choices.EN_NAMES
 CLASS_NAMES={'all':'All','lightTank':'Light tank','mediumTank':'Medium tank','heavyTank':'Heavy tank','AT-SPG':'Tank destroyer','SPG':'Self-propelled gun'}
 HELP='Choose a vehicle and its actual crew seat. The skill limit includes its combined roles, with shared skills counted once. Below 100% training, ordinary skills are unavailable. Female crew always have zero-skill Brothers in Arms; it counts as one selected skill. At 100%, choose the other skills in the client. Grants belong to the member and are not renewed by moving seats. Close the game before adding; delivery and a system message occur next startup. Insufficient barracks space leaves the request pending.'
 

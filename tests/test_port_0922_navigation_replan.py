@@ -1,13 +1,22 @@
 """A completed local escape retires only its consumer's old route work."""
 import unittest
 
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import (
+    TerrainNavigator, baked_flat_graph, review_all_cells)
+
+
+def blocked_navigator():
+    """Every corridor takes a native proof that refuses it."""
+    nav = TerrainNavigator(lambda *unused: 0.0, lambda *unused: True,
+                           baked_graph=baked_flat_graph(
+                               ((0.0, 0.0, -8.2), (0.0, 0.0, 40.0)), cell_size=4.0))
+    review_all_cells(nav.grid)
+    return nav
 
 
 class NavigationReplanTests(unittest.TestCase):
     def test_local_escape_restarts_from_real_pose_without_erasing_physical_evidence(self):
-        nav = TerrainNavigator(lambda *unused: 0.0,
-                               lambda *unused: True, cell_size=4.0)
+        nav = blocked_navigator()
         start, goal = (0.0, 0.0, 0.0), (0.0, 0.0, 40.0)
         request = ('route', 1, 'shared')
         nav.begin_frame(0.0)
@@ -61,13 +70,13 @@ class NavigationReplanTests(unittest.TestCase):
         nav.end_frame()
 
     def test_unknown_consumer_does_not_change_shared_work(self):
-        nav = TerrainNavigator(lambda *unused: 0.0)
+        nav = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0),)))
         self.assertFalse(nav.request_replan(99, (0.0, 0.0, 0.0), 1.0))
         self.assertFalse(nav.bot_states)
 
     def test_deferred_search_preserves_exact_request_origin_after_motion(self):
-        nav = TerrainNavigator(lambda *unused: 0.0,
-                               lambda *unused: True, cell_size=4.0)
+        nav = blocked_navigator()
         goal, request = (0.0, 0.0, 40.0), ('route', 1, 'deferred')
         nav.begin_frame(0.0)
         nav.next_target(7, (0.0, 0.0, 0.0), goal, request, 0.0)

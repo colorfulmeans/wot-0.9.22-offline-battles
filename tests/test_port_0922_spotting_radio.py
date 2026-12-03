@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922 import spotting, radio
 import test_port_0922_battle_runtime as fixtures
+from runtime_bundle_fixture import with_runtime
 
 
 class LegacyDetectionPointsTests(unittest.TestCase):
@@ -58,7 +59,7 @@ class LegacyDetectionPointsTests(unittest.TestCase):
 
     def battle(self):
         runtime = fixtures._runtime()
-        battle = fixtures.BattleRuntime(runtime)
+        battle = with_runtime(fixtures.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._clock = lambda: 0.0
         return runtime, battle
@@ -72,10 +73,9 @@ class LegacyDetectionPointsTests(unittest.TestCase):
         runtime.bigworld.wg_collideSegment = ridge
         descriptor = self.descriptor()
         descriptor.computeBaseInvisibility = lambda *args: (0.0, 0.0)
-        self.assertFalse(battle._spot_segment_clear((0, 0, 0), (100, 0, 0)))
         self.assertTrue(battle._spot_line_of_sight(
             ((0, 0, 0), descriptor, None), (100, 0, 0), descriptor))
-        self.assertEqual(2, len(rays))  # Open first native checkpoint short-circuits.
+        self.assertEqual(1, len(rays))  # Open first native checkpoint short-circuits.
 
     def test_blocked_pairs_have_a_six_ray_bound(self):
         runtime, battle = self.battle()
@@ -257,7 +257,7 @@ class LegacyRadioNetworkTests(unittest.TestCase):
 class ClientRadioPresentationTests(unittest.TestCase):
     def battle(self):
         runtime = fixtures._runtime()
-        battle = fixtures.BattleRuntime(runtime)
+        battle = with_runtime(fixtures.BattleRuntime(), runtime)
         battle.client = fixtures._Client()
         battle._avatar = runtime.bigworld.avatar
         battle._records = {

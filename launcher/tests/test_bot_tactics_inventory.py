@@ -1,9 +1,7 @@
 """Effective checks, draft geometry and real editor report interactions."""
 import copy
-import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import tkinter as tk
 from tkinter import ttk

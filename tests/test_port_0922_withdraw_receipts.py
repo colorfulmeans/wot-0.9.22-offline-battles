@@ -135,6 +135,7 @@ class RouteLeaseEvidenceTests(unittest.TestCase):
         manifest = [_bot(41, 1, 0, source, 'mediumTank', {'support': 1.}),
                     _bot(42, 1, 1, source, 'mediumTank', {'support': .9}),
                     _bot(43, 1, 2, target, 'SPG', {'artillery': 1.})]
+        self.manifest = manifest
         self.bots = self.planner._alive_bots(manifest, [
             _state(41, 1, -100, 0), _state(42, 1, -100, 0), _state(43, 1, 100, 0)])
         self.contacts = [dict(position=dict(x=100., y=0., z=250.),

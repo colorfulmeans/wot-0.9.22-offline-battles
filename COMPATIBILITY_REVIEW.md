@@ -472,11 +472,11 @@ module triangles/picking, and camera rotation.
 
 ### Test baseline review and evidence boundary
 
-`tools/audit_test_baselines.py` inventories all test files, literal battle-start
-inputs and current-profile references. The
-October 30 inventory examined 484 files and flagged 45 for input-boundary
-review. A missing literal `bot_tactics` is not by itself a defect: many are
-isolated solver/ownership tests or receive their start message through helpers.
+The October 30 inventory of all test files, literal battle-start inputs and
+current-profile references examined 484 files and flagged 45 for input-boundary
+review; its one-off inventory tool has since been deleted. A missing literal
+`bot_tactics` is not by itself a defect: many are isolated solver/ownership
+tests or receive their start message through helpers.
 
 | Boundary | Current treatment |
 | --- | --- |
@@ -636,16 +636,16 @@ also observe the actual target. There are no map-name checks, traffic locks,
 new recovery budgets or direct pedal overrides.
 
 Every proposal still requires supported hull terrain and a fresh existing
-static/private-edge, arena-boundary and dry-segment proof. Water, deferred
-proofs or a changed native proof revision refuse the proposal. Existing
-friendly/wreck collision and final native motion retain authority. The new
-bounded passage receipt and timing counter join existing detailed-entry-only
-diagnostics; the normal entry gains no verbose output.
+static/private-edge, arena-boundary and dry-segment proof. Water or deferred
+proofs refuse the proposal. Existing friendly/wreck collision and final
+native motion retain authority. The new bounded passage receipt and timing
+counter join existing detailed-entry-only diagnostics; the normal entry gains
+no verbose output.
 
 Regression coverage includes the original captured 29-Bot opposed-gate scene
 with the adopted Default, finite local-leg handoff, vertical and diagonal
 passages, tail clearance, direction changes, fixed endpoints, nearby goals,
-owned corners, static/private/native/deferred/revision/water refusals and
+owned corners, static/private/native/deferred/water refusals and
 actor-scoped boundary proof. The captured configured gate now passes its
 original 30-second exit and maximum five-second traffic-hold assertions.
 All-map route/parking authoring checks verify the new shared baseline. These
@@ -1778,8 +1778,7 @@ Bot `shell_index`, `next_shell_index`, `ammo_reload_pending` and
 physically loaded round at launch and may promote only the previously planned
 round at a completed reload boundary.
 The server checks inventory shape, exact one-round conservation and the
-loaded/next transition; canonical snapshots preserve all fields for authority
-takeover. This is trusted-LAN Bot admission, not a new player reload validator
+loaded/next transition. This is trusted-LAN Bot admission, not a new player reload validator
 or a reconstruction of retail store economics.
 
 Lakeville's compiled space contains CTF and assault2 base instances with
@@ -2026,9 +2025,8 @@ Karelia `(31610, 0)` as a control that is identical under either reading.
 Lakeville, Westfield and Fishing Bay still require exact-Windows confirmation.
 Local-player movement does not infer a dynamic prop from a nearby pivot: its
 swept OBB must intersect the exact item OBB, then the stock mass/speed/health
-kinetic gate decides whether native destruction may be requested. Native
-fragile/module acceptance retains a synthetic block through the stock
-0.2-second hiding delay. Falling items refresh their catalog OBB from the
+kinetic gate decides whether native destruction may be requested. Falling
+items refresh their catalog OBB from the
 native animator only until the first touchdown callback; that coarse OBB then
 retires while the moving/final native BSP and ground support remain
 authoritative. Static world rays and backing collision remain authoritative
@@ -2485,15 +2483,6 @@ Bot's own search. Pure-helper observation is bound only during synchronous owned
 calls on the current thread and restored on return, exception or reentry; it
 installs no native hooks and retains no entities or native vectors.
 
-`tools/benchmark_bot_workload.py --scenario combat` runs the real copied Bot,
-world-collision, ground and destructible-scan Python paths with deterministic
-native test seams, a finite hard wall, and nearby opposing teams. It includes
-spotting, lanes and acknowledged fire admission; projectile terminal processing
-has separate human/Bot pipeline parity tests. `--diagnostics` enables the shipped
-one-in-four detail sample; `--diagnostic-stride 1` measures full-detail overhead.
-Identical snapshot output includes every native collision call's geometry. This
-synthetic workload is not a captured-battle replay or a Windows performance test.
-
 The supplemental-lane shadow ledger retains at most 1024 identities and
 records actual enqueue-to-completion wait separately from phase-deadline
 overdue time and the existing whole-refresh-cycle overdue metric. It counts
@@ -2534,13 +2523,9 @@ projection, and direct/explosion critical proposals. Cold preparation can be
 moved out of a first hit, but this does not establish the cause of a captured
 Windows terminal spike.
 
-`tools/benchmark_bot_workload.py` exercises the copied 29-Bot control loop
-with real local drivers and a selected shipped navgraph. It can record complete
-outputs for cross-checkout parity and optional cProfile data. Native queries
-use deterministic test seams, so its CPU results do not measure Windows FPS
-or native collision cost. Baked A* reads each expanded cell's link mask once,
-preserving neighbour order, costs, hazards and expansion budgets; empty
-failed-edge tables no longer require per-edge key construction.
+Baked A* reads each expanded cell's link mask once, preserving neighbour order,
+costs, hazards and expansion budgets; empty failed-edge tables no longer
+require per-edge key construction.
 Hidden contact projections reuse the removal of live pose fields only within
 one authority slice and template/remembered-pose identity. Each observer keeps
 its own contact object and visibility flags; new poses and slices invalidate
@@ -2965,8 +2950,7 @@ again. No unproved route reaches the driver. This uses extra inexpensive
 background searches when obstacles reject a candidate, while avoiding one
 render-frame round trip per A* expansion. The main thread services queries
 fairly within its existing search budget and rejects newly obstructed wreck
-paths before publication. Non-baked engine-free callers keep their existing
-resumable Python search seam.
+paths before publication.
 
 Spotting projects the exact descriptor-local checkpoints and evaluates all
 foliage volumes for an admitted observer/target pair in the background. Static
@@ -5112,7 +5096,7 @@ Human/Bot contact momentum is separate from the armour-damage receipt ledger.
 The visible integrator reports cumulative opposite momentum from its own
 mass-weighted contact, and the worker divides only the unseen increment by
 the canonical Bot mass. Its acknowledgement travels atomically with Bot
-road speed and residual push, including combat-containment and takeover paths.
+road speed and residual push, including combat-containment paths.
 The visible contact solver includes only the unacknowledged momentum in its
 peer velocity and does not differentiate positional separation into kinetic
 velocity. Input/snapshot coalescing therefore preserves physical impulses
@@ -7055,13 +7039,15 @@ exit or a completed path can immediately resume travel. Healthy A* work is
 retained rather than canceled by another short escape lease.
 
 A separate real-callback fixture proves that deferred native review retired
-an otherwise complete cached route and queued a new search. Normal destruction
-events and failed-search retries can invalidate native receipts, so this is
-not limited to manually clearing a cache. Unknown review now retains the
-route object and holds its current index/target without creating another job;
-fresh proof resumes that route, while a definite stock-physics rejection
-still retires it. This does not authorize motion through an unproved edge.
-The report lacks per-event deferred-review evidence, so this independent
+an otherwise complete cached route and queued a new search. Any segment
+without a cached receipt, whether never reviewed or evicted from the bounded
+cache, can defer, so this is not limited to manually clearing a cache.
+Destruction events have not invalidated receipts since September 23. Unknown
+review now retains the route object and holds its current index/target
+without creating another job; fresh proof resumes that route, while a
+definite stock-physics rejection still retires it. This does not authorize
+motion through an unproved edge. The report lacks per-event deferred-review
+evidence, so this independent
 defect is not asserted to explain every recorded turn loop.
 
 The closed-loop regression uses the report's three vehicle mobility samples,
@@ -7131,8 +7117,8 @@ receipt caches still limit work. Distinct kinetic capabilities can require
 additional cold proofs, so these bounds do not establish unchanged native
 search latency or frame rate with a full room. Capability changes also retire
 the affected vehicle's old private work when its new request takes the direct
-path; a new round invalidates the previous world's native receipts even when
-the map and vehicle capabilities are unchanged.
+path. Each round builds a fresh Bot runtime and navigator, so no path or native
+receipt from the previous round is reused, even on the same map.
 
 The existing stalled-motion diagnostics retain the last native refusal from
 the actual search query, including its edge, capability, available catalog
@@ -8250,8 +8236,8 @@ velocity and suppressing subsequent reciprocal pushes. The previous coupled
 tests shared the worker object, concealing this lifecycle defect.
 
 The replica now derives parameters from the presented entity's installed
-descriptor, published rating and round tactics through the same crew/physics
-adapter as the worker. A per-record descriptor/rating/slot cache avoids repeated
+descriptor, the rating every process resolves from the lineup pin or room
+preset, and round tactics through the same crew/physics adapter as the worker. A per-record descriptor/rating/slot cache avoids repeated
 native crew evaluation. Prediction, ground reaction and powered traverse share
 those parameters; a compact first-contact witness records mass and power.
 The replica creates no authority state, changes no vehicle coefficients and
@@ -9217,10 +9203,9 @@ sum both. A diagnostic failure does not replay or reject simulation work.
 The release behavior owners remain authoritative: BotAdapter, LocalDriver,
 TrafficCoordinator, TerrainNavigator, support/vertical motion and the server
 Bot planner retain their 0.10.0 rules. NativeSimulation installs perception and
-weapons, but does not install the performance branch's older persistent driver,
-traffic, navigation-grid or motion state machines. Those APIs are not evidence
-that their older laws execute in this package. Expensive collision/world
-geometry, contact rosters, copied asynchronous A* searches, sight/foliage work,
+weapons. The performance branch's older persistent driver, traffic,
+navigation-grid and motion state machines have been deleted. Expensive
+collision/world geometry, contact rosters, copied asynchronous A* searches, sight/foliage work,
 radio reduction and gun/ammunition/ballistic computation cross native
 frontiers while the updated rule orchestration retains its existing owners.
 
@@ -9228,10 +9213,9 @@ The copied background A* law now uses the release's absolute ascent/descent
 setup guard (22.5-degree grade and 45-degree bend), no legal-slope comfort
 surcharge, and the same authored-route corridor deviation cost. Explicit
 slip-safe corridor proofs retain their stricter grade and at-most-one-metre
-sampling spacing. Proof revision changes remain unknown and are not cached as
-clear. Search receipts retain the progress metadata read by the release's
-publication/diagnostic boundary. A map or round change cancels native jobs;
-same-map rounds retain the navigator while invalidating its world proofs.
+sampling spacing. Search receipts retain the progress metadata read by the
+release's publication/diagnostic boundary. Each round builds a new navigator,
+and closing a round's Bot runtime cancels its native jobs.
 
 Translation acceleration returns the ordered first-contact fractions required
 by human ram settlement, including append semantics and selected peer IDs.
@@ -9245,9 +9229,8 @@ completed TCP write as their base, preserve one-shot event order, and keep full
 lifecycle/repair checkpoints. The launcher, server and client must be built
 from this same integration commit, including its rebuilt x86 native module.
 
-Host checks distinguish live native primitive/perception/weapon stages from
-the uninstalled older persistent motion/navigation controllers. Existing
-0.10.0 behavior regressions remain enabled. Host conformance, Python 2 source
+Host checks cover the live native primitive, perception and weapon stages.
+Existing 0.10.0 behavior regressions remain enabled. Host conformance, Python 2 source
 compilation and package inspection do not prove embedded #1513 lifetime safety,
 frame pacing or gameplay feel. Those boundaries require the matching test
 launcher on the exact Chinese HD Windows client.
@@ -9272,10 +9255,10 @@ the Python 2 C API. Those checks do not replace exact-client play acceptance.
 
 ### Passive Bot bridge fall and support-layer ownership (2026-10-14)
 
-The active Bot build uses Test8L basic support (BOT_FULL_SUPPORT_ENABLED=False);
-the retained ten-spring branch is not the current production owner. Player
-suspension remains under the sampled ten-spring adapter. Do not infer active
-Bot behavior from detailed-support tests which override that build switch.
+Every Bot and wreck uses Test8L basic four-point support. Only an edge-support
+hull, whose basic footprint lost a support point (for example a shoved ledge),
+runs the ten-spring solver until all five points are supported again. Player
+suspension remains under the sampled ten-spring adapter.
 
 An already airborne Bot's basic centre/straddle query previously selected an
 upward-facing bridge deck up to two metres above its model origin. The raised
@@ -10289,9 +10272,9 @@ passed 2,015 quarter-metre original-geometry samples at half-widths 1.2/1.8/2.15
 Bridge hull prechecks cover both directions and those widths. All 4,871 fine water
 and 1,006 wet-edge samples retain their final-pose veto. Tests cover the actual
 runtime precheck, final-pose admission, both mouths, fine hazard identity and
-unknown legacy patch fallback. Reproducers are `tools/build_windstorm_bridge_mesh.py`
-and `tools/verify_windstorm_bridge_mesh.py`; the latter refuses unchanged coarse
-shortcuts that disagree with the new mesh rather than skipping a failed passage.
+unknown legacy patch fallback. The builder and verifier used for this
+validation have since been deleted: the later Windstorm meshes and the 1.2 m
+water rebake changed the graph they rebuilt and checked.
 
 No throttle, target, avoidance, C cost, route retry/switching, magazine, physical
 body shape, support-switch threshold or independent crushing layout changes.
@@ -10371,8 +10354,10 @@ every committed segment and quarter-metre final-pose checks; a remote crossing
 is not accepted as proof of this bridge. One isolated run measured native p95
 .2158 ms before / .3715 ms after, maximum .6109 / 3.6994 ms.
 These are search costs, not BigWorld frame-rate or total hidden-worker latency.
-Reproducers: `tools/build_windstorm_north_mesh.py`,
-`tools/verify_windstorm_north_mesh.py`, and `tools/check_windstorm_navigation.py`.
+Reproducers: `tools/build_windstorm_north_mesh.py` and
+`tools/check_windstorm_navigation.py`. The north-mesh verifier used then has
+since been deleted: the middle mesh and the 1.2 m water rebake changed the
+graph it checked.
 
 Navigation strategy, C/avoidance, retry/switching, target selection, real collision,
 water limits, crushing and live suspension rules remain unchanged. Support still
@@ -11637,8 +11622,8 @@ error: the renderer subtracted hull yaw from world barrel yaw while projectile
 geometry used the actual hull-relative traverse. World yaw already contains
 pitch/roll projection, so those expressions differ on tilted bodies. Authority
 presentation now uses the same retained relative traverse as collision. The
-positional Bot codec, server admission/contained-combat motion, takeover and
-remote interpolation retain that angle explicitly so visible peers use the
+positional Bot codec, server admission/contained-combat motion and remote
+interpolation retain that angle explicitly so visible peers use the
 same geometry. Player pose messages retain their existing convention. This
 covers live Bots and corpses; it does not change gun rotation or shot policy.
 
@@ -12645,7 +12630,7 @@ release-note content changes in this repair. No v1.1.1 tag was rewritten.
 ## v1.1.3 Testing tab and single launch entry (November 25)
 
 The launcher EXE is now the only player entry; START_DIAGNOSTIC_TEST.bat is no
-longer packaged (its source stays in tools/ for development). Detailed logging
+longer packaged. Detailed logging
 is a saved Testing-tab choice, off by default. Each game launch snapshots it in
 its planned session, and a launcher room snapshots it at room start. The
 launcher passes `WOT_OFFLINE_DIAGNOSTICS` explicitly as "1" or "0" to that
@@ -12654,8 +12639,7 @@ the launcher process or an earlier launch cannot leak into a child. A
 `--diagnostics` entry still forces the mode for its launcher process without
 changing the saved choice. The checkbox is disabled while a game or launcher
 room runs, so one room's server, worker and joining game share one mode.
-`verify_current_archive` requires the EXE as the sole root launch entry;
-`verify_archive` remains for releases up to 1.1.2.
+`verify_current_archive` requires the EXE as the sole root launch entry.
 
 Launcher tests with a fake Tk prove the wiring, the persisted choice, the
 locked states and the per-child environment. Real Tk layout and a detailed-log

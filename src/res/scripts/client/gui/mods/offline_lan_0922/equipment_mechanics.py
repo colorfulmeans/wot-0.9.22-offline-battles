@@ -528,25 +528,6 @@ def _validated_snapshot_state(snapshot, contract):
     return uses_left, cooldown, active, pending
 
 
-def canonical_bot_equipment_states(snapshots):
-    """Return one validated Bot ledger without constructing mutable state."""
-    contracts = bot_consumable_contracts(None, snapshot=snapshots)
-    if len(snapshots) != len(contracts):
-        raise ValueError('equipment snapshot count changed')
-    result = []
-    for contract, snapshot in zip(contracts, snapshots):
-        uses_left, cooldown, active, pending = _validated_snapshot_state(
-            snapshot, contract)
-        result.append((contract, uses_left, cooldown, active, tuple(pending)))
-    return tuple(result)
-
-
-def validate_bot_equipment_states(snapshots):
-    """Validate one complete Bot ledger without constructing throwaway state."""
-    canonical_bot_equipment_states(snapshots)
-    return True
-
-
 def effect_policy(equipment, critical=None, selected=None,
                   requested_active=None, active=False, stunned=False):
     """Return the exact battle mutation requested by one valid activation."""

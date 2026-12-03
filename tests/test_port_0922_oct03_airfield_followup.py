@@ -10,6 +10,7 @@ import test_port_0922_airfield_spawn as spawn_fixture
 from test_port_0922_server_bot_ai import BotPlanner
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver, RECOVERY_YAW_OFFSET
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
+import bot_descriptor_resolvers
 
 
 class AirfieldFollowupTests(unittest.TestCase):
@@ -173,7 +174,7 @@ class CloseRouteAndAcquisitionTests(unittest.TestCase):
 
     def test_close_direct_target_prioritizes_acquisition_without_authorizing_fire(self):
         from test_port_0922_bot_runtime import _load
-        runtime=_load().BotRuntime(1)
+        runtime=_load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         source=dict(id=9,team=1,x=193.,y=-14.,z=-225.)
         target=dict(id=1000001,network_id=1,kind='human',team=2,alive=True,
                     position=(196.,-14.,-222.),direct_visible=True)
@@ -188,7 +189,7 @@ class CloseRouteAndAcquisitionTests(unittest.TestCase):
 
     def test_urgent_acquisition_keeps_budget_and_negative_native_receipt(self):
         from test_port_0922_bot_runtime import _load
-        runtime=_load().BotRuntime(1)
+        runtime=_load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         source=dict(id=9,team=1,x=193.,y=-14.,z=-225.)
         target=dict(id=1000001,network_id=1,kind='human',team=2,alive=True,
                     position=(196.,-14.,-222.))

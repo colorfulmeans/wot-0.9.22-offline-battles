@@ -1,9 +1,7 @@
 """Continuous support at the mode boundary and stock module refresh rollback."""
 import contextlib
 import io
-import types
 import unittest
-from unittest import mock
 import test_port_0922_contact_support_navigation as support
 import test_port_0922_battle_runtime as battle_fixture
 

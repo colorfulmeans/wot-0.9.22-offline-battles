@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as bot_fixture
+import bot_descriptor_resolvers
 
 
 class NavigationWaitRuntimeTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class NavigationWaitRuntimeTests(unittest.TestCase):
             # still a continuous plane, so a checked short backout can exist.
             graph['heights_mm'][15 * graph['width'] + 15] = None
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: bot_fixture._combat_descriptor(),
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: bot_fixture._combat_descriptor()),
             direction_probe=direction_probe or (
                 lambda *unused: {'clear': True, 'slope': 0.0}),
             visibility_probe=lambda *unused: False,

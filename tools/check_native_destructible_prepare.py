@@ -1,13 +1,11 @@
 """Full CPython 2.7 streamed-chunk preparation parity and lifecycle checks."""
 from __future__ import print_function
-import copy
 import gc
 import imp
 import json
 import math
 import os
 import random
-import struct
 import sys
 import types
 
@@ -59,8 +57,7 @@ def registry(count, seed=7, fanout=4):
         for part in range(fanout):
             extended.setdefault((cell[0] + part % 2, cell[1] + part // 2), []).append(row)
     return {'bins': origins, 'extended_bins': extended, 'count': count,
-            'native_count': count, 'max_radius': 4., 'tree_health': {},
-            'slot_diagnostics': {}}, rows
+            'native_count': count, 'max_radius': 4., 'tree_health': {}}, rows
 
 
 def responses(owner, chunk=22):

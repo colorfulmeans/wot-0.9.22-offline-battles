@@ -22,7 +22,6 @@ from gui.mods.offline_lan_0922 import burst_mechanics
 from gui.mods.offline_lan_0922 import equipment_mechanics
 from gui.mods.offline_lan_0922 import friendly_fire
 from gui.mods.offline_lan_0922 import mission_events
-from gui.mods.offline_lan_0922 import siege_mechanics
 from gui.mods.offline_lan_0922 import spotting
 from gui.mods.offline_lan_0922 import turret_obstacle_schema
 
@@ -102,10 +101,6 @@ MAX_PROJECTILE_DISTANCE = 10000.0
 MAX_PROJECTILE_TIME_MS = 20000
 MAX_PROJECTILE_SPLASH_RADIUS = 100.0
 MAX_PLAYER_DISPERSION_ANGLE = 0.5
-# A displayed Bot trails authority by 60-90 ms normally and by 160-200 ms
-# after a worker stall.  One second is the wire bound the server enforces; a
-# record further behind than that is not evidence of a normal presentation.
-MAX_PRESENTATION_LAG_US = 1000000
 MAX_PLAYER_CLIP_SIZE = 255
 MAX_PLAYER_RELOAD_SECONDS = 3600.0
 # The exact ordered-input wire contract enforced by the bundled LAN
@@ -412,12 +407,9 @@ def _team_choice(value, default=0):
     return parsed if parsed in (0, 1, 2) else default
 
 
-def _team_sizes(value, legacy=None, default=None, allow_empty=False):
-    """Validate the asymmetric shape, with the old scalar as fallback."""
+def _team_sizes(value, default=None, allow_empty=False):
+    """Validate the asymmetric per-team capacity shape."""
     if value is None:
-        parsed = _exact_int(legacy)
-        if parsed is not None and 1 <= parsed <= 15:
-            return {1: parsed, 2: parsed}
         return dict(default or {1: 15, 2: 15})
     if not isinstance(value, dict):
         return None
@@ -573,13 +565,6 @@ def _valid_player_equipment_contract(state, required=False):
     return True
 
 
-
-
-def _mapping_list(value, limit=30):
-    if not isinstance(value, (list, tuple)):
-        return []
-    return [dict(item) for item in value[:limit]
-            if isinstance(item, dict)]
 
 
 def _strict_mapping_list(value, limit=30):
@@ -1353,6 +1338,10 @@ def _valid_active_projectiles(value, authority_epoch, server_time_ms):
     return True
 
 
+OPTIONAL_RECEIPT_STATS = frozenset((
+    'internal_crits_at_end', 'max_piercing_series'))
+
+
 def _valid_battle_receipt(message):
     """Validate the bounded JSON receipt before it reaches persistent state."""
     if not isinstance(message, dict):
@@ -1400,9 +1389,10 @@ def _valid_battle_receipt(message):
     reward_names = ('credits', 'xp', 'free_xp', 'repair_cost', 'ammo_cost')
     if not isinstance(stats, dict) or not isinstance(rewards, dict):
         return False
-    # Missing optional statistics are valid legacy wire data. Evidence-bearing
-    # mission fields remain absent when the durable store normalizes them.
-    if any(_exact_int(stats.get(name, 0)) is None or
+    # The server omits only evidence it did not observe: end-state crits, and
+    # the piercing series of a receipt its durable store recorded before it.
+    if any((name not in stats and name not in OPTIONAL_RECEIPT_STATS) or
+           _exact_int(stats.get(name, 0)) is None or
            _exact_int(stats.get(name, 0)) < 0 for name in stat_names):
         return False
     if 'max_piercing_series' in stats:
@@ -1496,7 +1486,9 @@ def _valid_battle_receipt(message):
                 bool(killer_kind) != bool(killer_id) or
                 not isinstance(row_stats, dict)):
             return False
-        if any(_exact_int(row_stats.get(stat_name, 0)) is None or
+        if any((stat_name not in row_stats and
+                stat_name not in OPTIONAL_RECEIPT_STATS) or
+               _exact_int(row_stats.get(stat_name, 0)) is None or
                _exact_int(row_stats.get(stat_name, 0)) < 0
                for stat_name in stat_names):
             return False
@@ -1506,8 +1498,7 @@ def _valid_battle_receipt(message):
                     _exact_int(row_stats.get('shots', 0)),
                     _exact_int(row_stats.get('piercings', 0)))):
                 return False
-        # Receipts recorded before offline achievements shipped omit the list.
-        achievements = row.get('achievements', [])
+        achievements = row.get('achievements')
         if (not isinstance(achievements, list) or
                 len(achievements) > len(AWARDABLE_ACHIEVEMENTS) or
                 len(set(achievements)) != len(achievements) or
@@ -2206,16 +2197,6 @@ class LANClient(object):
                 player_id] = params
             self._published_player_effective_params[player_id] = params
         return players
-
-    def _remember_player_outfits(self, players):
-        """Canonicalize static player inputs and inherit lean snapshots."""
-        return self._commit_player_static_inputs(
-            self._prepare_player_static_inputs(players, allow_lean=True))
-
-    def is_room_host(self):
-        return (self.ready and self.phase == 'waiting' and
-                self.player_id is not None and
-                self.player_id == self.host_player_id)
 
     def leave_battle(self, voluntary=True):
         """Retire this round; native failures do not confirm desertion."""
@@ -3321,11 +3302,6 @@ class LANClient(object):
 
     def has_projectile_ledger(self):
         return PROJECTILE_LEDGER_CAPABILITY in self.capabilities
-
-    def has_ricochet_continuation(self):
-        return (RICOCHET_CONTINUATION_CAPABILITY in self.capabilities and
-                RICOCHET_CONTINUATION_CAPABILITY in
-                self.server_capabilities)
 
     def has_projectile_hit_vehicle(self):
         return (PROJECTILE_HIT_VEHICLE_CAPABILITY in
@@ -4794,7 +4770,7 @@ class LANClient(object):
             effective_params = _canonical_effective_params(
                 message.get('effective_params'))
             team_sizes = _team_sizes(
-                message.get('team_sizes'), message.get('team_size'),
+                message.get('team_sizes'),
                 self.team_sizes, allow_empty=bool(message.get("lineup_locked", self.lineup_locked)))
             bot_tier_mode = _safe_text(
                 message.get('bot_tier_mode'), self.bot_tier_mode, 32)
@@ -4896,7 +4872,7 @@ class LANClient(object):
             authority_epoch = _projectile_int_range(
                 message.get('authority_epoch'), 0, MAX_PROJECTILE_ID)
             team_sizes = _team_sizes(
-                message.get('team_sizes'), message.get('team_size'),
+                message.get('team_sizes'),
                 self.team_sizes, allow_empty=bool(message.get("lineup_locked", self.lineup_locked)))
             bot_tier_mode = _safe_text(
                 message.get('bot_tier_mode'), self.bot_tier_mode, 32)
@@ -5062,7 +5038,7 @@ class LANClient(object):
             authority_epoch = _projectile_int_range(
                 message.get('authority_epoch'), 0, MAX_PROJECTILE_ID)
             team_sizes = _team_sizes(
-                message.get('team_sizes'), message.get('team_size'),
+                message.get('team_sizes'),
                 self.team_sizes, allow_empty=bool(message.get("lineup_locked", self.lineup_locked)))
             start_server_time = None
             if 'server_time_ms' in message:
@@ -5171,7 +5147,7 @@ class LANClient(object):
             team = _team_choice(message.get('team'), None)
             code = _safe_text(message.get('code'), '', 32)
             team_sizes = _team_sizes(
-                message.get('team_sizes'), None, self.team_sizes, allow_empty=bool(message.get("lineup_locked", self.lineup_locked)))
+                message.get('team_sizes'), self.team_sizes, allow_empty=bool(message.get("lineup_locked", self.lineup_locked)))
             if (round_id is None or round_id != self.round_id or
                     team not in (0, 1, 2) or
                     code not in ('team_full', 'invalid_team', 'not_waiting') or
@@ -5191,7 +5167,7 @@ class LANClient(object):
             size = _exact_int(message.get('size'))
             code = _safe_text(message.get('code'), '', 32)
             team_sizes = _team_sizes(
-                message.get('team_sizes'), None, self.team_sizes, allow_empty=bool(message.get("lineup_locked", self.lineup_locked)))
+                message.get('team_sizes'), self.team_sizes, allow_empty=bool(message.get("lineup_locked", self.lineup_locked)))
             if (round_id is None or round_id != self.round_id or
                     team not in (1, 2) or size is None or
                     not 1 <= size <= 15 or
@@ -5364,8 +5340,6 @@ class LANClient(object):
                 if previous_snapshot is not None else None)
             lean_manifest_valid = bool(
                 'bot_manifest' not in message and
-                LEAN_SNAPSHOT_MANIFEST_CAPABILITY in
-                self.server_capabilities and
                 isinstance(retained_manifest, list))
             # The server records a manifest as delivered when it writes it to
             # the socket, so a replica that could not consume that one frame is

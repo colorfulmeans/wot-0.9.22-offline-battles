@@ -14,7 +14,7 @@ ENTRY = 'res/scripts/client/gui/mods/mod_offline_lan_0922.pyc'
 SOURCE_ROOT = Path(__file__).resolve().parents[1] / 'src'
 REPLAY_READER = 'res/offline_replay/replay_reader_process.py'
 REPLAY_RESOURCES = {
-    REPLAY_READER: '650232176cf0080ea7c3fe4e8c97c9ffea0884acabed33f9731640a7dbdc37e6',
+    REPLAY_READER: '7f319f36ed592acf87aa067ebf19a1877e615945d38813ac9e3a5513c34a6300',
     'res/offline_replay/recorder-runtime.zip':
         '8b9db9977d43f45c5153edf1f7c9084f1c1190f85daaf1d8b77df5bdb5311d14',
 }

@@ -11,7 +11,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 import build_local_navigation_meshes as meshes
-import bake_navigation_0922 as baker
 
 REGION = (202, 170, 322, 274)
 BANK = (260, 210, 284, 230)

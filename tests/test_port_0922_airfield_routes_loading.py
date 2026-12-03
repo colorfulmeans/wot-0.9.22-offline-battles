@@ -13,6 +13,7 @@ from gui.mods.offline_lan_0922 import bot_tactics_runtime as planning
 from gui.mods.offline_lan_0922 import spg_positions
 import bake_navigation_0922 as bake
 import test_port_0922_battle_runtime as native
+from runtime_bundle_fixture import with_runtime
 
 
 def tiny_graph(width=8, height=8):
@@ -90,7 +91,7 @@ class AirfieldDefaultRoadTests(unittest.TestCase):
 
 class NavigationOwnershipTests(unittest.TestCase):
     def test_navigation_uses_bounded_destroyed_skin_adapter_and_retains_its_wall_hit(self):
-        battle=native.BattleRuntime(native._runtime())
+        battle=with_runtime(native.BattleRuntime(), native._runtime())
         battle._avatar=types.SimpleNamespace(spaceID=7)
         collision_filter=lambda unused,material: material!=73
         wall=((0,0,5),(0,0,-1),2)

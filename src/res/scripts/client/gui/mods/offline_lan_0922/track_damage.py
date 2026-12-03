@@ -73,11 +73,6 @@ def reset_diagnostics():
     _reported_signatures.clear()
 
 
-def reset_caches():
-    """Drop resolved raw-resource values (round change or test isolation)."""
-    _bulk_health_cache.clear()
-
-
 def report(signature, message):
     """Write one bounded ``[Offline LAN 0.9.22] TRACK`` diagnostic line."""
     try:

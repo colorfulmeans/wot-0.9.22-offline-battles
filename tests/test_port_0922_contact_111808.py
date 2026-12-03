@@ -3,13 +3,13 @@ import json
 import math
 import types
 import unittest
-from unittest import mock
 
 import test_port_0922_battle_runtime as runtime_tests
 import test_port_0922_sloped_fence as sloped
 from test_port_0922_destructibles import ROOT, _Vector as V
 from test_port_0922_world_collision import _miss_mat_info_1513
 from gui.mods.offline_lan_0922 import bot_runtime, vehicle_physics, world_collision
+from runtime_bundle_fixture import with_runtime
 
 
 class RemainingFenceTests(unittest.TestCase):
@@ -129,7 +129,7 @@ class ConcreteSupportTests(unittest.TestCase):
     @staticmethod
     def battle(row, scene):
         runtime = runtime_tests._runtime()
-        battle = runtime_tests.BattleRuntime(runtime)
+        battle = with_runtime(runtime_tests.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._local_fall_armed = True
         battle._local_pitch, battle._local_roll = row['pitch'], row['roll']

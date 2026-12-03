@@ -1,6 +1,5 @@
 """Incoming contact evidence, including Bot -> stationary player admission."""
 import contextlib
-import copy
 import io
 import json
 import math
@@ -15,6 +14,8 @@ from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 from test_port_0922_battle_runtime import BattleRuntime, _runtime
 from test_port_0922_server_projectiles import (
     _state, _update_player_input, _player_ram_contact, SIMULATION_WORKER_AUTHORITY_ID)
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 # Server and worker of one admitted human ram transaction.
 TRANSACTION_PAIR = [100, 1000000, 102, 1200000]
@@ -65,10 +66,11 @@ def transaction_worker(bids=(30, 20)):
     w._ram_seq = 0
     w._ram_wait_log_key = None
     w._ram_wait_log_next = 0.
+    w._frame_ram_track_contacts = {}
     w._player_collision_profile = lambda raw: dict(
         mass=130260., shape=TRANSACTION_PLAYER_SHAPE, ram_profile=dict(TRANSACTION_PROFILE))
     w.states = dict((i, transaction_body(i)) for i in bids)
-    b = BattleRuntime(_runtime())
+    b = with_runtime(BattleRuntime(), _runtime())
     b._bots = w
     return b, w
 
@@ -87,7 +89,7 @@ def motion(peer=1, seq=7, stamp=1000000, vz=-15.8):
 class CaptureTests(unittest.TestCase):
     def scene(self, player_team=1, player_y=0.):
         module = bots._load()
-        rt = module.BotRuntime(1)
+        rt = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         rt.states = {22: dict(id=22, team=2, slot=0, alive=True,
             x=0., y=0., z=4.5, yaw=math.pi, pitch=0., roll=0.,
             speed=15.8, mass=37400., collision_shape=SHAPE)}
@@ -219,7 +221,7 @@ class TransportTests(unittest.TestCase):
                 (player.health,s.bot_states[message['bot_id']]['health'],len(s.pending_events)))
 
     def test_stationary_render_history_reads_paired_incoming_sample(self):
-        b = visible.BattleRuntime(visible._runtime())
+        b = with_runtime(visible.BattleRuntime(), visible._runtime())
         b._bots = types.SimpleNamespace(states={})
         for revision, stamp in ((1, 1000000), (2, 1200000)):
             b._remember_ram_bot_snapshot(dict(bot_state_revision=revision,
@@ -232,7 +234,7 @@ class TransportTests(unittest.TestCase):
 
 class VisibleAdmissionTests(unittest.TestCase):
     def scene(self, witness=True):
-        b = visible.BattleRuntime(visible._runtime())
+        b = with_runtime(visible.BattleRuntime(), visible._runtime())
         state = dict(id=22, alive=True, team=2, x=0., y=0., z=6.,
                      yaw=math.pi, speed=0., mass=37400., collision_shape=SHAPE)
         b._bots = types.SimpleNamespace(states={22: state},

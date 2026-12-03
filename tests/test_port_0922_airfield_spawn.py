@@ -15,6 +15,7 @@ import test_port_0922_server_bot_ai as server_fixture
 from gui.mods.offline_lan_0922 import world_collision
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
+from runtime_bundle_fixture import with_runtime
 
 
 class AirfieldSpawnTests(unittest.TestCase):
@@ -47,7 +48,7 @@ class AirfieldSpawnTests(unittest.TestCase):
         vector = destructible_fixture._Vector
         scene = self.cleanup._tree_motion_fixture((vector(0, 0, 0),), streamed=streamed)
         manager, area, bigworld, math_module, tree_descriptor, authority, destroyed, calls = scene
-        battle = runtime_fixture.BattleRuntime(runtime_fixture._runtime())
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime_fixture._runtime())
         battle._worker_mode = True
         battle._config = {'map': '31_airfield'}
         battle._formation_pose = lambda team, slot: ((0., 0., -2.), 0.)
@@ -61,7 +62,8 @@ class AirfieldSpawnTests(unittest.TestCase):
             states={s['id']: s for s in states},
             _ordered_states=lambda: states,
             _descriptors={s['id']: tree_descriptor for s in states},
-            _turn_speeds={}, motion_world_corridor_reusable=lambda *unused: True)
+            _turn_speeds={}, motion_world_corridor_reusable=lambda *unused: True,
+            _descriptor_pairs={})
         battle._records = {'bot:%d' % s['id']: dict(ready=True) for s in states}
         with mock.patch.dict(sys.modules, {'AreaDestructibles': area,
                 'BigWorld': bigworld, 'Math': math_module}), \
@@ -210,7 +212,7 @@ class AirfieldSpawnTests(unittest.TestCase):
 
     def test_bot_pivot_checks_real_static_wall_before_any_structure_breaks(self):
         runtime = runtime_fixture._runtime()
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._bots = types.SimpleNamespace(states={25: {'alive': True}})
         battle._destructibles = types.SimpleNamespace(

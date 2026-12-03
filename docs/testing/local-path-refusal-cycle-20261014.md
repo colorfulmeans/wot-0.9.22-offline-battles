@@ -18,7 +18,9 @@ New refusals and a twelve-second retry interval are required before another
 request. No shared terrain penalty or synthetic collision is introduced.
 
 Proof budget deferral, including a deferred flag without a revision change,
-keeps the issued short leg and pauses motion; it is not refusal evidence.
-Search receipts expose retry age, failure count and replan count. Recorded
-coordinates and controlled proof replies exercise these contracts; only a
-new Windows playtest can establish actual escape from these map pockets.
+keeps the issued short leg and pauses motion; it is not refusal evidence. The
+proof revision has since been deleted (December 2026); the deferred flag alone
+now marks deferral. Search receipts expose retry age, failure count and replan
+count. Recorded coordinates and controlled proof replies exercise these
+contracts; only a new Windows playtest can establish actual escape from these
+map pockets.

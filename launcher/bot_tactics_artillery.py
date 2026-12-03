@@ -1,5 +1,4 @@
 """Parking selection and ordinary defense-view navigation."""
-import copy
 
 
 class ArtilleryEditorMixin:
@@ -8,12 +7,6 @@ class ArtilleryEditorMixin:
         rows={p['id']:p for p in self.spg_defaults}
         rows.update((p['id'],p) for p in self.entry()['positions'])
         return [p for p in rows.values() if p['team']==self.team and p['id'] not in deleted]
-
-    def _store_parking(self, item):
-        rows=self._ensure_entry()['positions']
-        current=next((p for p in rows if p['id']==item['id']),None)
-        if current is None:rows.append(item)
-        else:current.clear();current.update(item)
 
     def edit_defense(self):
         if not (self._selected_parent() or {}).get('defense'):return

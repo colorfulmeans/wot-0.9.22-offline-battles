@@ -310,7 +310,7 @@ class BotLineupIntegrationTests(unittest.TestCase):
         self.assertEqual("veteran", assignments[0]["skill"])
 
         environment = launcher_core.server_environment(
-            launcher_core.PORT_0_9_22, "/game", {},
+            "/game", {},
             bot_lineup=assignments, bot_excluded_vehicles=[expected_name])
         server_lineup = windows_server._bot_lineup_from_environment(
             environment)

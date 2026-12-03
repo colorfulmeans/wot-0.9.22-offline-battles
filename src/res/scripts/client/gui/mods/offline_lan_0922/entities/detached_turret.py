@@ -34,7 +34,7 @@ import sys
 from gui.mods.offline_lan_0922 import shot_geometry
 from gui.mods.offline_lan_0922 import turret_detachment
 from gui.mods.offline_lan_0922.entities.turret_obstacles import (
-    DetachedTurretObstacles, rest_on_component_bounds, turret_components)
+    DetachedTurretObstacles, turret_components)
 
 
 # One detached turret owns a turret plus gun compound for the rest of the
@@ -608,30 +608,3 @@ def freeze_visual_plan(entity, pose, seed, collide):
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return None
     return {'flight': flight, 'attitude': plan['attitude'], 'spin': impulse['spin']}
-
-
-def freeze_obstacle_plan(entity, pose, seed, collide):
-    """Freeze the initial body; worker substeps own all subsequent contacts."""
-    plan = detachment_plan(entity, pose)
-    if plan is None:
-        return None
-    try:
-        descriptor = plan['descriptor']
-        components = turret_components(descriptor)
-        if any(DetachedTurretPresentation._exploded_model(component) is None
-               for unused_name, component, unused_offset, unused_bounds in components):
-            return None
-        impulse = turret_detachment.launch_impulse(seed)
-        from gui.mods.offline_lan_0922 import rigid_turret
-        spin = impulse['spin']
-        body = rigid_turret.Body(components, dict(
-            position=plan['launch'], attitude=plan['attitude'],
-            velocity=impulse['velocity'], angular_velocity=(spin[1], spin[0], spin[2])))
-        # Pre-casting a second, complete throw here was immediately superseded
-        # by the rigid body. It blocked the death callback and made the first
-        # visible arc switch ownership as soon as the first body row arrived.
-        flight = rigid_turret.revision({}, body, 0)['flight']
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return None
-    return {'flight': flight, 'attitude': plan['attitude'],
-            'spin': (0.0, 0.0, 0.0)}

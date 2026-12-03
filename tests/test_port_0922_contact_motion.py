@@ -5,6 +5,7 @@ from unittest import mock
 
 from test_port_0922_tank_collision import tank_collision as contact, _tank
 import test_port_0922_bot_runtime as bot_tests
+from runtime_bundle_fixture import with_runtime
 
 
 class TranslationSweepTests(unittest.TestCase):
@@ -88,7 +89,7 @@ class TranslationSweepTests(unittest.TestCase):
         for alive in (True, False):
             for hz in (25,60,144):
                 runtime = t._runtime()
-                battle = t.BattleRuntime(runtime)
+                battle = with_runtime(t.BattleRuntime(), runtime)
                 battle.client = t._Client()
                 battle._avatar = runtime.bigworld.avatar
                 battle._local_physics = dict(t._effective_params_snapshot()['physics'],mass=100575.)
@@ -309,7 +310,7 @@ class WorkerSolidMotionTests(unittest.TestCase):
                 mass=100575., shape=contact.DEFAULT_SHAPE, ram_profile={},
                 physics=worker._physics_params_for(11))
             native = t._runtime()
-            battle = t.BattleRuntime(native)
+            battle = with_runtime(t.BattleRuntime(), native)
             battle.client = t._Client()
             battle._avatar = native.bigworld.avatar
             battle._bots = types.SimpleNamespace(states={},

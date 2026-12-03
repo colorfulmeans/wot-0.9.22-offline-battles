@@ -1,9 +1,7 @@
 """SPG target/driver/arc feedback regressions, not native-map acceptance."""
 import contextlib
-import copy
 import io
 import math
-from pathlib import Path
 import sys
 import types
 import unittest
@@ -12,6 +10,7 @@ from unittest import mock
 import test_port_0922_bot_runtime as harness
 from test_port_0922_server_bot_ai import _bot, _contact, _route, _state
 from server_bot_ai import BotPlanner
+import bot_descriptor_resolvers
 
 
 class SPGTrackingTests(unittest.TestCase):
@@ -74,7 +73,8 @@ class SPGTrackingTests(unittest.TestCase):
             reload_time=15, clip=(1, 0), turret_yaw_limits=(-.15, .15),
             turret_speed=.3, gun_speed=.3, dispersion=.03, max_ammo=30)
         descriptor.chassis.rotationSpeed = .25
-        descriptor.type = types.SimpleNamespace(name='test:SPG', tags=frozenset(('SPG',)))
+        descriptor.type = types.SimpleNamespace(
+            name=bot_descriptor_resolvers.CLASS_VEHICLES['SPG'], tags=frozenset(('SPG',)))
         descriptor.gun.pitchLimits = {'absolute': (-.9, .15)}
         descriptor.gun.shots = ({'shell': {'effectsIndex': 0, 'kind': 'HIGH_EXPLOSIVE'}, 'speed': 425.,
                                 'gravity': 143., 'maxDistance': 10000.},)
@@ -103,7 +103,7 @@ class SPGTrackingTests(unittest.TestCase):
             return None
 
         runtime = self.runtime_module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *args: {'clear': True, 'slope': 0.},
             visibility_probe=lambda *args: True,
             firing_lane_probe=lane, ballistic_solution_probe=controller.solution,
@@ -114,7 +114,8 @@ class SPGTrackingTests(unittest.TestCase):
         runtime.battle_start({
             'round_id': 7, 'map': '01_karelia', 'bot_authority_id': 1,
             'bot_skill_mode': 'brutal', 'bots': [{
-                'id': 11, 'team': 1, 'slot': 0, 'vehicle': 'test:SPG', 'name': 'SPG',
+                'id': 11, 'team': 1, 'slot': 0,
+                'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES['SPG'], 'name': 'SPG',
                 'profile': {'class_tag': 'SPG', 'speed': 12., 'dominant_role': 'artillery',
                             'desired_range': 650., 'fire_range': 1250., 'shells': []}}]})
         player = harness._admit_player({'id': 2, 'team': 2, 'alive': True,
@@ -161,7 +162,7 @@ class SPGTrackingTests(unittest.TestCase):
         self.assertFalse(runtime._artillery_intents)
 
     def _position_fixture(self):
-        runtime = self.runtime_module.BotRuntime(1)
+        runtime = self.runtime_module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         state = {'id': 11, 'x': 0., 'y': 0., 'z': 0., 'yaw': 0., 'speed': 0.,
                  'profile': {'class_tag': 'SPG'},
                  'route': {'waypoints': ((0., -30., False), (0., 0., False), (0., 200., False))},

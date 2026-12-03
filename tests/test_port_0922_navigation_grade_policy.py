@@ -8,23 +8,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/res/scripts/cl
 from gui.mods.offline_lan_0922.ai import driver
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
 from gui.mods.offline_lan_0922 import vehicle_physics
+from test_port_0922_navigation import baked_flat_graph
 
 
 class NavigationGradePolicyTests(unittest.TestCase):
     def test_uphill_and_downhill_have_one_25_degree_limit(self):
-        grid = TerrainGrid(lambda x, z, hint: 0.)
+        grid = TerrainGrid(lambda x, z, hint: 0., baked_graph=baked_flat_graph(
+            ((0., 0., 0.),)))
         self.assertAlmostEqual(math.tan(math.radians(25.)), grid.max_grade_up)
         self.assertEqual(grid.max_grade_up, grid.max_grade_down)
 
     def test_straight_segments_reject_both_steep_directions(self):
+        graph = baked_flat_graph(((0., 0., 0.), (0., 0., 20.)), cell_size=4.)
         for degrees, admitted in ((22.5, True), (24.99, True),
                                   (25.01, False), (26., False), (27.5, False)):
             for sign in (-1., 1.):
                 with self.subTest(degrees=degrees, sign=sign):
                     grade = sign * math.tan(math.radians(degrees))
                     grid = TerrainGrid(lambda x, z, hint: grade * z,
-                                       cell_size=4.)
-                    self.assertEqual(admitted, grid.segment_clear(
+                                       lambda *unused: False, baked_graph=graph)
+                    self.assertEqual(admitted, grid._native_segment_clear(
                         (0., 0., 0.), (0., grade * 20., 20.)))
 
     def test_alignment_still_starts_at_22_point_5_and_45_degree_bend(self):

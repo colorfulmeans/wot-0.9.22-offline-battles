@@ -230,9 +230,6 @@ class NativeSurface(object):
         position = self._gui.mcursor().position
         return float(position[0]), float(position[1])
 
-    def cursor_is_active(self):
-        return bool(self._gui.mcursor().active)
-
     def show_cursor(self):
         """Activate the native cursor without painting it.
 
@@ -574,13 +571,6 @@ class WaitingRoomUI(object):
     @staticmethod
     def _set(component, name, value):
         setattr(component, name, value)
-
-    @staticmethod
-    def _set_optional(component, name, value):
-        try:
-            setattr(component, name, value)
-        except (AttributeError, TypeError, ValueError):
-            _log('LAN waiting room skipped the %s property' % name)
 
     def _make_control(self, role, position, width, height, panel=None,
                       controls=None, surface=None):

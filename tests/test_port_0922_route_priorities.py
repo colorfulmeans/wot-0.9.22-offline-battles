@@ -55,18 +55,6 @@ class RoutePriorityTests(unittest.TestCase):
                 canonical,'31_airfield',graph,[state],catalog,7)
             self.assertEqual(expected,plans[1]['id'] in (central['id'],'class_lt_'+central['id']))
 
-    def test_custom_default_five_matches_a_current_baked_route_and_four_does_not(self):
-        graph,doc=profile()
-        route=dict(id='join',label='Join',team=1,classes=['lightTank'],slots=[],policy='preferred',
-                   capacity=1,weight=1.,points=[[-100.,-100.,0],[100.,100.,0]])
-        doc['maps']['31_airfield']['routes']=[route]
-        states=[dict(id=1,team=1,slot=0,x=0.,y=0.,z=0.,profile=dict(class_tag='lightTank'),route={'id':'baked'})]
-        with mock.patch.object(planning,'graph_view') as grid,mock.patch.object(planning,'validate_route',return_value=None),mock.patch.object(planning,'_route_reachable',return_value=True):
-            grid.return_value.closest.return_value=1
-            self.assertIn(1,planning.assign_routes(config.canonical(doc),'31_airfield',graph,states,1)[0])
-            route['class_priorities']={'lightTank':4}
-            self.assertEqual({},planning.assign_routes(config.canonical(doc),'31_airfield',graph,states,1)[0])
-
     def test_invalid_geometry_does_not_install_priority(self):
         graph,doc=profile();north=sources()[0]
         doc['maps']['31_airfield']['default_routes']=[edit(north,'lightTank',9)]
@@ -83,25 +71,6 @@ class RoutePriorityTests(unittest.TestCase):
                              for r in routes['1']))
         self.assertEqual('waypoints_disconnected',status['1:class_lt_'+north['id']])
         self.assertEqual('baked_route_connected',status['1:'+north['id']])
-
-    def test_custom_priorities_rank_before_weight_and_preserve_class_and_capacity(self):
-        graph,doc=profile();entry=doc['maps']['31_airfield']
-        entry['routes']=[dict(id='low',label='Low',team=1,classes=['lightTank','heavyTank'],slots=[],policy='preferred',capacity=1,weight=10.,points=[[-100.,-100.,0],[100.,100.,0]],class_priorities={'lightTank':0,'heavyTank':9}),
-                         dict(id='high',label='High',team=1,classes=['lightTank','heavyTank'],slots=[],policy='preferred',capacity=1,weight=.01,points=[[-100.,-100.,0],[100.,100.,0]],class_priorities={'lightTank':9,'heavyTank':0})]
-        doc=config.canonical(doc)
-        states=[dict(id=i,team=1,slot=i-1,x=0.,y=0.,z=0.,profile=dict(class_tag='lightTank')) for i in (1,2)]
-        with mock.patch.object(planning,'graph_view') as grid,mock.patch.object(planning,'validate_route',return_value=None),mock.patch.object(planning,'_route_reachable',return_value=True):
-            grid.return_value.closest.return_value=1
-            plans,_=planning.assign_routes(doc,'31_airfield',graph,states,1)
-            self.assertEqual('user_high',plans[1]['id']);self.assertEqual('user_low',plans[2]['id'])
-            states[0]['profile']['class_tag']='heavyTank'
-            plans,_=planning.assign_routes(doc,'31_airfield',graph,states[:1],1)
-            self.assertEqual('user_low',plans[1]['id'])
-            states[0]['route']={'class_priorities':{'heavyTank':9}}
-            entry=config.canonical(doc)['maps']['31_airfield'];entry['routes']=entry['routes'][:1]
-            entry['routes'][0]['class_priorities']['heavyTank']=0
-            doc['maps']['31_airfield']=entry
-            self.assertEqual({},planning.assign_routes(doc,'31_airfield',graph,states[:1],1)[0])
 
     def test_deleted_defaults_are_excluded_by_class_and_allow_empty_sides(self):
         graph,doc=profile();original=copy.deepcopy(graph);north=sources()[0]

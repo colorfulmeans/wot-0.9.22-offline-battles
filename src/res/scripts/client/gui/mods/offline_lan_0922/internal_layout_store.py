@@ -3,9 +3,9 @@ import json
 import time
 
 try:
-    from gui.mods.offline_lan_0922.user_config import atomic_write_user_file, user_data_path
+    from gui.mods.offline_lan_0922.user_config import user_data_path
 except Exception:
-    from user_config import atomic_write_user_file, user_data_path
+    from user_config import user_data_path
 
 
 STORE_FILE_NAME = 'internal_layout_overrides.json'
@@ -39,10 +39,6 @@ def _zone_key(target_or_kind, entity=None, parent=None, zone_id=None):
     return '%s|%s|%s|%s' % (
         _safe_text(kind), _safe_text(entity), _safe_text(parent),
         _safe_text(zone_id))
-
-
-def zone_key(target):
-    return _zone_key(target)
 
 
 def _empty_document():
@@ -139,34 +135,6 @@ def load_document(force=False):
     if force or _CACHE[0] is None:
         _CACHE[0] = _read_document()
     return _CACHE[0]
-
-
-def _validate_path(path):
-    handle = open(path, 'rb')
-    try:
-        document = json.loads(handle.read().decode('utf-8'))
-    finally:
-        handle.close()
-    if not isinstance(document, dict):
-        raise ValueError('Internal layout override root must be an object')
-    value = document.get('format', 0)
-    if not value:
-        for key, item in document.items():
-            if str(key).lower().startswith('schema'):
-                value = item
-                break
-    if int(value or 0) != _FORMAT_KEY:
-        raise ValueError('Unsupported internal layout data')
-
-
-def save_document(document):
-    document = _normalise_document(document)
-    document['updated_at'] = _now()
-    payload = json.dumps(document, ensure_ascii=True, indent=2,
-        sort_keys=True).encode('utf-8')
-    path = atomic_write_user_file(STORE_FILE_NAME, payload, _validate_path)
-    _CACHE[0] = document
-    return path
 
 
 def get_override(fingerprint, target):
@@ -463,72 +431,6 @@ def apply_target_override(fingerprint, target, bounds=None):
     return target
 
 
-def save_target_override(fingerprint, vehicle_type, target,
-        model_signatures=None):
-    _require_adjustable(target)
-    document = copy.deepcopy(load_document())
-    vehicles = document.setdefault('vehicles', {})
-    fingerprint = _safe_text(fingerprint)
-    vehicle_record = vehicles.setdefault(fingerprint, {
-        'vehicle_type': _safe_text(vehicle_type),
-        'model_signatures': {},
-        'updated_at': _now(),
-        'zones': {},
-        'custom_zones': {},
-    })
-    vehicle_record['vehicle_type'] = _safe_text(vehicle_type)
-    if model_signatures:
-        vehicle_record['model_signatures'] = dict(model_signatures)
-    vehicle_record['updated_at'] = _now()
-    vehicle_record.setdefault('zones', {})[_zone_key(target)] = {
-        'kind': _safe_text(target.get('kind', 'module')),
-        'entity': _safe_text(target.get('entity', '')),
-        'parent': _safe_text(target.get('parent', '')),
-        'zone_id': _safe_text(target.get('zone_id', '')),
-        'center': tuple(float(value) for value in target.get('center', (0, 0, 0))),
-        'half_extents': tuple(float(value) for value in target.get(
-            'half_extents', (0.1, 0.1, 0.1))),
-        'model_signature': _safe_text(target.get('model_signature', '')),
-        'rotation_yaw_degrees': _normalise_yaw(target.get('rotation_yaw_degrees', 0.0)),
-        'updated_at': _now(),
-        'source': 'manual',
-    }
-    return save_document(document)
-
-
-def reset_target_override(fingerprint, target):
-    document = copy.deepcopy(load_document())
-    vehicle_record = document.get('vehicles', {}).get(_safe_text(fingerprint))
-    if not isinstance(vehicle_record, dict):
-        return False
-    zones = vehicle_record.get('zones', {})
-    removed = zones.pop(_zone_key(target), None)
-    if not zones:
-        document.get('vehicles', {}).pop(_safe_text(fingerprint), None)
-    if removed is None:
-        return False
-    save_document(document)
-    return True
-
-
-def _vehicle_record(document, fingerprint, vehicle_type=''):
-    vehicles = document.setdefault('vehicles', {})
-    fingerprint = _safe_text(fingerprint)
-    record = vehicles.setdefault(fingerprint, {
-        'vehicle_type': _safe_text(vehicle_type),
-        'model_signatures': {},
-        'updated_at': _now(),
-        'zones': {},
-        'custom_zones': {},
-    })
-    record.setdefault('zones', {})
-    record.setdefault('custom_zones', {})
-    if vehicle_type:
-        record['vehicle_type'] = _safe_text(vehicle_type)
-    record['updated_at'] = _now()
-    return record
-
-
 def custom_zone_records(fingerprint):
     document = load_document()
     vehicle_record = document.get('vehicles', {}).get(_safe_text(fingerprint))
@@ -596,89 +498,6 @@ def append_custom_targets(fingerprint, targets, bounds_by_parent):
         result.append(target)
     return tuple(result)
 
-
-def create_custom_zone(fingerprint, vehicle_type, source_target,
-        model_signatures=None):
-    _require_adjustable(source_target)
-    document = copy.deepcopy(load_document())
-    vehicle_record = _vehicle_record(document, fingerprint, vehicle_type)
-    if model_signatures:
-        vehicle_record['model_signatures'] = dict(model_signatures)
-    custom = vehicle_record.setdefault('custom_zones', {})
-    entity = _safe_text(source_target.get('entity', 'module'))
-    parent = _safe_text(source_target.get('parent', 'hull'))
-    kind = _safe_text(source_target.get('kind', 'module'))
-    base = 'custom_%s_%s' % (entity, parent)
-    index = 1
-    existing_ids = set(_safe_text(record.get('zone_id', ''))
-        for record in custom.values() if isinstance(record, dict))
-    zone_id = '%s_%02d' % (base, index)
-    while zone_id in existing_ids:
-        index += 1
-        zone_id = '%s_%02d' % (base, index)
-    key = _zone_key(kind, entity, parent, zone_id)
-    custom[key] = {
-        'kind': kind,
-        'entity': entity,
-        'parent': parent,
-        'zone_id': zone_id,
-        'center': tuple(float(value) for value in source_target.get(
-            'center', (0.0, 0.0, 0.0))),
-        'half_extents': tuple(float(value) for value in source_target.get(
-            'half_extents', (0.1, 0.1, 0.1))),
-        'model_signature': _safe_text(source_target.get('model_signature', '')),
-        'rotation_yaw_degrees': _normalise_yaw(source_target.get('rotation_yaw_degrees', 0.0)),
-        'subtype': _safe_text(source_target.get('subtype', '')),
-        'fire_eligible': bool(source_target.get('fire_eligible', True)),
-        'updated_at': _now(),
-        'source': 'manual',
-    }
-    path = save_document(document)
-    return path, zone_id
-
-
-def save_custom_zone(fingerprint, vehicle_type, target,
-        model_signatures=None):
-    document = copy.deepcopy(load_document())
-    vehicle_record = _vehicle_record(document, fingerprint, vehicle_type)
-    if model_signatures:
-        vehicle_record['model_signatures'] = dict(model_signatures)
-    custom = vehicle_record.setdefault('custom_zones', {})
-    key = _safe_text(target.get('custom_store_key', ''))
-    if not key:
-        key = _zone_key(target)
-    custom[key] = {
-        'kind': _safe_text(target.get('kind', 'module')),
-        'entity': _safe_text(target.get('entity', '')),
-        'parent': _safe_text(target.get('parent', '')),
-        'zone_id': _safe_text(target.get('zone_id', '')),
-        'center': tuple(float(value) for value in target.get('center', (0, 0, 0))),
-        'half_extents': tuple(float(value) for value in target.get(
-            'half_extents', (0.1, 0.1, 0.1))),
-        'model_signature': _safe_text(target.get('model_signature', '')),
-        'rotation_yaw_degrees': _normalise_yaw(target.get('rotation_yaw_degrees', 0.0)),
-        'subtype': _safe_text(target.get('subtype', '')),
-        'fire_eligible': bool(target.get('fire_eligible', True)),
-        'updated_at': _now(),
-        'source': 'manual',
-    }
-    return save_document(document)
-
-
-def delete_custom_zone(fingerprint, target):
-    document = copy.deepcopy(load_document())
-    vehicle_record = document.get('vehicles', {}).get(_safe_text(fingerprint))
-    if not isinstance(vehicle_record, dict):
-        return False
-    custom = vehicle_record.get('custom_zones', {})
-    key = _safe_text(target.get('custom_store_key', '')) or _zone_key(target)
-    removed = custom.pop(key, None)
-    if removed is None:
-        return False
-    if not custom and not vehicle_record.get('zones'):
-        document.get('vehicles', {}).pop(_safe_text(fingerprint), None)
-    save_document(document)
-    return True
 
 def clear_cache():
     _CACHE[0] = None

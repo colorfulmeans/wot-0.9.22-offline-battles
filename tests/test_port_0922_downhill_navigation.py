@@ -6,6 +6,7 @@ budget and grade gate; they do not prove native Windows terrain behaviour.
 import unittest
 import math
 from test_port_0922_battle_runtime import _runtime, _Vector, BattleRuntime
+from runtime_bundle_fixture import with_runtime
 
 
 class DownhillDirectionTests(unittest.TestCase):
@@ -31,7 +32,7 @@ class DownhillDirectionTests(unittest.TestCase):
                         lanes.append((start, end))
                         return None
                     runtime.bigworld.wg_collideSegment = collide
-                    battle = BattleRuntime(runtime)
+                    battle = with_runtime(BattleRuntime(), runtime)
                     battle._avatar = runtime.bigworld.avatar
                     result = battle._direction_probe(
                         (0.0, 40.0, 0.0), 0.0, 6.0, None, distance)
@@ -60,7 +61,7 @@ class DownhillDirectionTests(unittest.TestCase):
                         return (end,)
                     return None
                 runtime.bigworld.wg_collideSegment = collide
-                battle = BattleRuntime(runtime)
+                battle = with_runtime(BattleRuntime(), runtime)
                 battle._avatar = runtime.bigworld.avatar
                 if obstacle == 'water':
                     battle._water_depth = lambda p: 2.0 if p[2] > 0.0 else -1.0

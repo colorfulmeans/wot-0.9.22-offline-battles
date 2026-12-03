@@ -1,5 +1,4 @@
 """Ownership retirement precedes stock model-manager shutdown, including errors."""
-import gc
 import sys
 import unittest
 import weakref

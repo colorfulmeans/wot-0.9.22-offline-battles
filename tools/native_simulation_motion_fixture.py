@@ -6,7 +6,6 @@ This fixture does not establish BigWorld/Windows behaviour or frame performance.
 from __future__ import print_function
 import collections
 import imp
-import json
 import math
 import os
 import sys
@@ -149,6 +148,8 @@ if not hasattr(types, 'SimpleNamespace'):
 from gui.mods.offline_lan_0922 import bot_runtime, bot_tactics, native_math
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 bot_runtime.loadout.attribute_factors = _plain_attribute_factors
+bot_descriptor_resolvers = imp.load_source('bot_descriptor_resolvers', os.path.join(
+    REPO, 'tests', 'bot_descriptor_resolvers.py'))
 fixture = sys.modules[__name__]
 
 class Vec(object):
@@ -375,33 +376,35 @@ class HostScene(object):
         self.owner = BattleRuntime.__new__(BattleRuntime)
         self.owner._runtime = fixture.Namespace(bigworld=self.engine, math=self.math)
         self.owner._avatar = fixture.Namespace(spaceID=1)
+        self.owner._generation = 0
+        self.owner._stack_context = None
+        self.owner._local_tree_diagnostics = None
+        self.owner._local_tree_diagnostic_error = False
         self.owner._destructibles = None
         self.owner._combat_diagnostics = None
         self.owner._bot_motion_kinds = {}
         self.owner._vector = lambda point: Vec(point)
         self.owner._water_depth = lambda point: -1.
         self.owner._detached_turret_obstacles = None
+        self.owner._native_world_query = None
         klass = runtime_class or bot_runtime.BotRuntime
         self.runtime = klass(1,
-            descriptor_resolver=lambda unused: self.descriptor,
-            player_descriptor_resolver=lambda unused: self.descriptor,
             direction_probe=self.owner._direction_probe,
             ground_probe=self.owner._navigation_ground,
             physics_ground_probe=self.owner._support_column,
             motion_resolver=self.owner._resolve_bot_motion,
-            motion_report=self.owner._report_bot_destructible_contact,
             wreck_rotation_probe=self.owner._resolve_bot_rotation,
             water_depth_probe=self.owner._water_depth,
             turret_motion_probe=self.owner._turret_motion_is_clear,
             spawn_resolver=self.spawn,
-            baked_graph=graph(), control_seconds=bot_runtime.WORKER_CONTROL_SECONDS)
+            baked_graph=graph(), control_seconds=bot_runtime.WORKER_CONTROL_SECONDS,
+            **bot_descriptor_resolvers.resolvers(lambda unused: self.descriptor))
         self.owner._bots = self.runtime
         self.runtime.battle_start(dict(round_id=5, map='01_karelia',
             bot_authority_id=1, bot_skill_mode='brutal', bot_tactics=scene_tactics(), bots=[
                 dict(id=11+i, team=1 if i<14 else 2,
                      slot=i if i<14 else i-14, name='HostBot-%d'%i)
                 for i in range(29)]))
-        self.runtime.debug_logging = False
         for state in self.runtime.states.values():
             point, yaw = self.spawn(state['team'], state['slot'])
             state.update(x=point[0],y=point[1],z=point[2],yaw=yaw,

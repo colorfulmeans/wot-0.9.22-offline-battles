@@ -26,7 +26,7 @@ from gui.mods.offline_lan_0922.lan_client import (
     WORKER_AUTHORITY_ID, LANClient,
     _canonical_effective_params, _canonical_vehicle_compact_descr,
     _exact_int, _monotonic_time, _projectile_int_range, _safe_text,
-    _strict_capabilities, _strict_mapping_list)
+    _strict_capabilities, _strict_mapping_list, _team_sizes)
 
 
 WORKER_ROLE = 'simulation_worker'
@@ -338,7 +338,9 @@ class AuthorityWorkerLANClient(LANClient):
         if 'server_time_ms' in message:
             server_time_ms = _projectile_int_range(
                 message.get('server_time_ms'), 0, MAX_PROJECTILE_ID)
-        team_size = _exact_int(message.get('team_size'))
+        team_sizes = _team_sizes(
+            message.get('team_sizes'), self.team_sizes,
+            allow_empty=bool(message.get('lineup_locked', self.lineup_locked)))
         authority_id = _authority_id(message.get('bot_authority_id'))
         phase = _safe_text(message.get('phase'), '', 16)
         map_name = _safe_text(message.get('map'), '', 80)
@@ -372,7 +374,7 @@ class AuthorityWorkerLANClient(LANClient):
                 round_id is None or round_id < 0 or
                 (host_player_id is not None and host_player_id <= 0) or
                 authority_epoch is None or server_time_ms is None or
-                team_size is None or not 1 <= team_size <= 15 or
+                team_sizes is None or
                 authority_id != WORKER_AUTHORITY_ID or
                 phase not in ('waiting', 'loading', 'battle') or
                 not map_name):
@@ -878,12 +880,11 @@ class WorkerSession(object):
         now = time.time()
         if now < self._next_progress_time:
             return False
-        sampler = getattr(runtime, '_authority_worker_probe_sample', None)
         sender = getattr(self.client, 'send_simulation_progress', None)
-        if not callable(sampler) or not callable(sender):
+        if not callable(sender):
             raise RuntimeError(
                 'worker simulation progress boundary is unavailable')
-        sample = sampler() or {}
+        sample = runtime._authority_worker_probe_sample() or {}
         if sample.get('round_finished') is True:
             return False
         frame_seq = _projectile_int_range(
@@ -934,13 +935,7 @@ class WorkerSession(object):
                 except Exception as error:
                     self._worker_failure(error)
                     return
-                ready_for_draw = getattr(
-                    runtime, 'authority_worker_ready_for_draw_off', None)
-                if not callable(ready_for_draw):
-                    self._worker_failure(RuntimeError(
-                        'worker draw-off readiness boundary is unavailable'))
-                    return
-                if not ready_for_draw():
+                if not runtime.authority_worker_ready_for_draw_off():
                     self.state = 'loading_models'
                     self._write_status()
                     self._schedule_monitor()
@@ -1017,8 +1012,6 @@ class WorkerSession(object):
         config = dict(self._config)
         config.update({
             'worker_mode': True,
-            'native_remote_vehicles': False,
-            'bot_track_animation': False,
             'map': message.get('map'),
             'spawn': {
                 'x': dummy['x'], 'y': dummy['y'], 'z': dummy['z'],
@@ -1182,7 +1175,7 @@ class WorkerSession(object):
             else:
                 self.state = 'standby'
         elif kind in ('snapshot', 'events', 'battle_live',
-                      'bot_observation', 'player_destructible_contact'):
+                      'player_destructible_contact'):
             if (self.runtime is not None and
                     not self.client.is_bot_authority()):
                 self._retire_or_fail('authority_lost')
@@ -1198,10 +1191,8 @@ class WorkerSession(object):
                 self.runtime.on_events(message)
             elif kind == 'battle_live':
                 self.runtime.on_battle_live(message)
-            elif kind == 'player_destructible_contact':
-                self.runtime.on_player_destructible_contact(message)
             else:
-                self.runtime.on_bot_observation(message)
+                self.runtime.on_player_destructible_contact(message)
         elif kind == 'battle_failed':
             self._worker_failure(RuntimeError(
                 message.get('message') or 'worker battle failed'))
@@ -1347,10 +1338,10 @@ class WorkerSession(object):
 
     def _runtime_status(self, now):
         runtime = self.runtime
-        sampler = getattr(runtime, '_authority_worker_probe_sample', None)
-        if runtime is None or not callable(sampler):
+        if runtime is None:
             self._reset_probe_window()
             return {}
+        sampler = runtime._authority_worker_probe_sample
         try:
             sample = dict(sampler() or {})
         except Exception:

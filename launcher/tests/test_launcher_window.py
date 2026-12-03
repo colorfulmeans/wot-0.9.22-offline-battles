@@ -615,8 +615,8 @@ class WindowTest(unittest.TestCase):
         self.assertTrue(core.load_settings().get(
             wot_launcher.FULL_CRASH_DUMPS_SETTING))
 
-    def test_old_host_setting_migrates_to_the_online_tab(self):
-        core.save_settings({"mode": "host"})
+    def test_unknown_saved_mode_opens_the_online_tab(self):
+        core.save_settings({"mode": "spectate"})
 
         reopened = wot_launcher.LauncherWindow(
             _FakeTk, _FakeTtk, self.dialog)
@@ -782,7 +782,6 @@ class WindowTest(unittest.TestCase):
         self._game()
         self.window.join_address.set("10.0.0.5:1234")
         session = {
-            "client": core.PORT_0_9_22,
             "mode": core.MODE_JOIN,
             "host": "10.0.0.5",
             "tcp_port": 1234,
@@ -803,7 +802,6 @@ class WindowTest(unittest.TestCase):
         self.window._server = _Process(exit_code=None)
         self.window._server_persistent = True
         session = {
-            "client": core.PORT_0_9_22,
             "mode": core.MODE_JOIN,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
@@ -872,11 +870,10 @@ class WindowTest(unittest.TestCase):
                     break
                 time.sleep(0.01)
 
-        install.assert_called_once_with(game_root, core.PORT_0_9_22)
+        install.assert_called_once_with(game_root)
         prepare.assert_called_once_with(game_root, None)
         start_server.assert_called_once_with(
-            game_root, core.PORT_0_9_22, persistent=True, require_owned=True,
-            diagnostics=False)
+            game_root, persistent=True, diagnostics=False)
         start_worker.assert_called_once_with(
             game_root, core.LOCAL_HOST, core.DEFAULT_SERVER_PORT,
             room_owned=True, diagnostics=False)
@@ -939,7 +936,7 @@ class WindowTest(unittest.TestCase):
 
         prepare.assert_called_once_with(game_root, "Fast MS-1")
         start_server.assert_called_once_with(
-            game_root, core.PORT_0_9_22, persistent=True, require_owned=True,
+            game_root, persistent=True,
             diagnostics=False, bot_excluded_vehicles=["ussr:R11_MS-1"])
         self.assertIn("pins vehicle profile", self._log_text())
         self.assertIn("Fast MS-1", self._log_text())
@@ -1134,7 +1131,6 @@ class WindowTest(unittest.TestCase):
         reopened = wot_launcher.LauncherWindow(
             _FakeTk, _FakeTtk, self.dialog)
         session = {
-            "client": core.PORT_0_9_22,
             "mode": core.MODE_SINGLE,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
@@ -1164,7 +1160,6 @@ class WindowTest(unittest.TestCase):
         reopened = wot_launcher.LauncherWindow(
             _FakeTk, _FakeTtk, self.dialog)
         session = {
-            "client": core.PORT_0_9_22,
             "mode": core.MODE_SINGLE,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
@@ -1899,7 +1894,6 @@ class WindowTest(unittest.TestCase):
 
     def test_single_player_profile_is_removed_after_a_launch_failure(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": False,
@@ -1936,7 +1930,6 @@ class WindowTest(unittest.TestCase):
 
     def test_session_report_boundary_wraps_every_game_launch(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": "10.0.0.5",
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": False,
@@ -2010,7 +2003,6 @@ class WindowTest(unittest.TestCase):
 
     def test_join_installs_the_host_vehicle_overlay(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": "10.0.0.5",
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": False,
@@ -2051,7 +2043,6 @@ class WindowTest(unittest.TestCase):
 
     def test_owned_room_keeps_its_pinned_vehicle_data(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": False,
@@ -2097,7 +2088,6 @@ class WindowTest(unittest.TestCase):
 
     def test_owned_room_refuses_when_local_data_changed(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": False,
@@ -2139,15 +2129,12 @@ class WindowTest(unittest.TestCase):
         run_game.assert_not_called()
         self.assertIn("pinned to the vehicle profile", self._log_text())
 
-    def _run_join_session_with_crash_result(
-            self, crashed, collect=True, client=core.PORT_0_9_22):
+    def _run_join_session_with_crash_result(self, crashed, collect=True):
         session = {
-            "client": client,
             "host": "10.0.0.5",
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": False,
             "mode": core.MODE_JOIN,
-            "team_size": core.DEFAULT_TEAM_SIZE,
             "vehicle_profile": None,
             wot_launcher.COLLECT_CRASH_REPORTS_SETTING: collect,
         }
@@ -2219,12 +2206,10 @@ class WindowTest(unittest.TestCase):
 
     def test_unexpected_hidden_worker_exit_is_reported(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": False,
             "mode": core.MODE_SINGLE,
-            "team_size": 7,
             "vehicle_profile": None,
             wot_launcher.COLLECT_CRASH_REPORTS_SETTING: True,
         }
@@ -2299,18 +2284,8 @@ class WindowTest(unittest.TestCase):
         create_report.assert_not_called()
         offer.assert_not_called()
 
-    def test_crash_collection_is_limited_to_the_supported_client(self):
-        set_roles, create_report, offer, unused_report = (
-            self._run_join_session_with_crash_result(
-                True, client="unsupported"))
-
-        set_roles.assert_not_called()
-        create_report.assert_not_called()
-        offer.assert_not_called()
-
     def test_single_player_orders_server_worker_player_and_profile_cleanup(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": True,
@@ -2362,13 +2337,13 @@ class WindowTest(unittest.TestCase):
             self.window._run_session(self.settings_dir, session, "PlayerOne")
 
         start_server.assert_called_once_with(
-            self.settings_dir, core.PORT_0_9_22, loopback_only=True,
+            self.settings_dir, loopback_only=True,
             diagnostics=False, bot_excluded_vehicles=["ussr:R11_MS-1"])
         start_worker.assert_called_once_with(
             self.settings_dir, core.LOCAL_HOST, core.DEFAULT_SERVER_PORT,
             diagnostics=False)
         run_game.assert_called_once_with(
-            self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+            self.settings_dir, core.LOCAL_HOST,
             core.DEFAULT_SERVER_PORT, paired_worker=True, diagnostics=False)
         self.assertEqual(
             ["profile", "server", "worker", "player", "worker_stop",
@@ -2376,7 +2351,6 @@ class WindowTest(unittest.TestCase):
 
     def test_session_logging_choice_reaches_server_worker_and_game(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": core.LOCAL_HOST,
             "tcp_port": core.DEFAULT_SERVER_PORT,
             "needs_server": True,
@@ -2559,8 +2533,8 @@ class WindowTest(unittest.TestCase):
         probed = []
         self._game()
         self.addCleanup(setattr, core, "listener_status", core.listener_status)
-        core.listener_status = lambda client, host, port: (
-            probed.append((client, host, port)) or core.LISTENER_COMPATIBLE)
+        core.listener_status = lambda host, port: (
+            probed.append((host, port)) or core.LISTENER_COMPATIBLE)
         self.window.mode.set(core.MODE_JOIN)
         self.window.join_address.set("10.0.0.5:1234")
         self.assertTrue(self.window._test_connection())
@@ -2568,7 +2542,7 @@ class WindowTest(unittest.TestCase):
             if probed:
                 break
             time.sleep(0.01)
-        self.assertEqual([(core.PORT_0_9_22, "10.0.0.5", 1234)], probed)
+        self.assertEqual([("10.0.0.5", 1234)], probed)
         self.assertIn("Testing 10.0.0.5:1234", self._log_text())
 
     def test_the_test_button_reports_an_invalid_address(self):
@@ -2578,47 +2552,25 @@ class WindowTest(unittest.TestCase):
         self.assertFalse(self.window._test_connection())
         self.assertIn("Enter the address", self._log_text())
 
-    def test_a_matching_existing_server_is_reused(self):
-        with mock.patch("core.listener_status",
-                        return_value=core.LISTENER_COMPATIBLE), \
-                mock.patch("wot_launcher.subprocess.Popen") as popen:
-            self.assertTrue(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22))
-        popen.assert_not_called()
-        self.assertIn("already running", self._log_text())
-
     def test_an_unrelated_listener_blocks_server_start(self):
         with mock.patch("core.listener_status",
                         return_value=core.LISTENER_OCCUPIED), \
                 mock.patch("wot_launcher.subprocess.Popen") as popen:
             self.assertFalse(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22))
+                self.settings_dir))
         popen.assert_not_called()
         self.assertIn("does not speak", self._log_text())
 
-    def test_single_player_refuses_an_external_compatible_server(self):
-        with mock.patch("core.listener_status",
-                        return_value=core.LISTENER_COMPATIBLE), \
-                mock.patch("wot_launcher.subprocess.Popen") as popen:
-            self.assertFalse(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22,
-                loopback_only=True))
-        popen.assert_not_called()
-        self.assertIn("fresh launcher-owned server", self._log_text())
-
-    def test_exact_lineup_refuses_an_external_compatible_server(self):
-        lineup = [{
-            "team": 2, "slot": 0,
-            "vehicle": "germany:G12_Ltraktor",
-        }]
-        with mock.patch("core.listener_status",
-                        return_value=core.LISTENER_COMPATIBLE), \
-                mock.patch("wot_launcher.subprocess.Popen") as popen:
-            self.assertFalse(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22,
-                bot_lineup=lineup))
-        popen.assert_not_called()
-        self.assertIn("exact Bot lineup", self._log_text())
+    def test_single_player_and_room_refuse_an_external_compatible_server(self):
+        for options in ({"loopback_only": True}, {"persistent": True}):
+            with self.subTest(**options), \
+                    mock.patch("core.listener_status",
+                               return_value=core.LISTENER_COMPATIBLE), \
+                    mock.patch("wot_launcher.subprocess.Popen") as popen:
+                self.assertFalse(self.window._start_server(
+                    self.settings_dir, **options))
+            popen.assert_not_called()
+            self.assertIn("fresh launcher-owned server", self._log_text())
 
     def test_launcher_owned_server_receives_the_exact_lineup(self):
         server = _Process()
@@ -2633,7 +2585,7 @@ class WindowTest(unittest.TestCase):
                 mock.patch("wot_launcher.subprocess.Popen",
                            return_value=server) as popen:
             self.assertTrue(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22,
+                self.settings_dir,
                 bot_lineup=lineup))
 
         environment = popen.call_args.kwargs["env"]
@@ -2642,24 +2594,22 @@ class WindowTest(unittest.TestCase):
             environment[core.SERVER_BOT_LINEUP_ENV_0922])
         self.window._stop_server(force=True)
 
-    def test_launcher_owned_server_reuse_requires_game_and_visibility_context(self):
+    def test_a_running_room_server_blocks_a_single_player_server(self):
         server = _Process()
         self.window._server = server
-        game_root = os.path.realpath(self.settings_dir)
+        self.window._server_persistent = True
         self.window._server_context = {
-            "game_root": os.path.normcase(game_root),
-            "port_version": core.PORT_0_9_22,
-            "loopback_only": False,
+            "game_root": os.path.normcase(
+                os.path.realpath(self.settings_dir)),
         }
-        with mock.patch("core.listener_status") as listener:
-            self.assertTrue(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22))
+        with mock.patch("core.listener_status") as listener, \
+                mock.patch("wot_launcher.subprocess.Popen") as popen:
             self.assertFalse(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22, loopback_only=True))
-            self.assertFalse(self.window._start_server(
-                os.path.join(self.settings_dir, "other"),
-                core.PORT_0_9_22))
+                self.settings_dir, loopback_only=True))
         listener.assert_not_called()
+        popen.assert_not_called()
+        self.assertIs(server, self.window._server)
+        self.assertFalse(server.terminated)
         self.assertIn("different game or visibility", self._log_text())
 
     def test_persistent_server_survives_session_cleanup_until_stopped(self):
@@ -2671,7 +2621,7 @@ class WindowTest(unittest.TestCase):
                 mock.patch("wot_launcher.subprocess.Popen",
                            return_value=server) as popen:
             self.assertTrue(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22, persistent=True))
+                self.settings_dir, persistent=True))
 
         self.assertEqual(
             wot_launcher._no_console_flags(),
@@ -2699,7 +2649,7 @@ class WindowTest(unittest.TestCase):
                 mock.patch("wot_launcher.subprocess.Popen",
                            return_value=server) as popen:
             self.assertTrue(self.window._start_server(
-                self.settings_dir, core.PORT_0_9_22))
+                self.settings_dir))
 
         attach.assert_called_once_with(boundary, dedicated=True)
         environment = popen.call_args.kwargs["env"]
@@ -2718,10 +2668,10 @@ class WindowTest(unittest.TestCase):
                 mock.patch("core.server_root", return_value="/server"), \
                 mock.patch("core.run_server_payload") as run:
             self.assertEqual(0, wot_launcher._serve(
-                [core.SERVE_FLAG, core.PORT_0_9_22]))
+                [core.SERVE_FLAG, "0.9.22"]))
 
         open_log.assert_called_once_with(selected)
-        run.assert_called_once_with(core.PORT_0_9_22)
+        run.assert_called_once_with()
 
     def test_server_process_output_is_teed_to_the_live_pipe_and_log_file(self):
         stdout = io.StringIO()
@@ -3137,18 +3087,6 @@ class WindowTest(unittest.TestCase):
             core.STARTER_CONTROL_TIMEOUT_SECONDS_0922,
             run.call_args.kwargs["timeout"])
 
-    def test_visible_crash_wins_a_stop_helper_exit_race(self):
-        game = _Process(exit_code=3, pid=42)
-        forced = [False]
-
-        with mock.patch.object(
-                self.window, "_request_starter_stop", return_value=False):
-            self.window._stop_visible_starter(
-                game, self.settings_dir, forced)
-
-        self.assertFalse(forced[0])
-        self.assertFalse(game.terminated)
-
     def test_paired_player_starter_receives_its_dump_destination(self):
         boundary = wot_launcher.error_reports.begin_session(
             self.settings_dir,
@@ -3163,7 +3101,7 @@ class WindowTest(unittest.TestCase):
                     "core.wait_for_paired_player_exit",
                     return_value=(0, False)):
             self.assertFalse(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True))
 
         environment = popen.call_args.kwargs["env"]
@@ -3179,10 +3117,9 @@ class WindowTest(unittest.TestCase):
         for language in ("zh", "en"):
             self.window.language = language
             with mock.patch("wot_launcher.subprocess.Popen",
-                            return_value=_Process(exit_code=0)) as popen, \
-                    mock.patch("core.wait_for_game_exit"):
+                            return_value=_Process(exit_code=0)) as popen:
                 self.window._run_game(
-                    self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                    self.settings_dir, core.LOCAL_HOST,
                     core.DEFAULT_SERVER_PORT)
             self.assertEqual(language, popen.call_args.kwargs[
                 "env"]["WOT_OFFLINE_UI_LANGUAGE"])
@@ -3197,10 +3134,9 @@ class WindowTest(unittest.TestCase):
         game = _Process(exit_code=3, pid=42)
         with mock.patch(
                 "wot_launcher.subprocess.Popen",
-                return_value=game) as popen, \
-                mock.patch("core.wait_for_game_exit") as wait_for_game_exit:
+                return_value=game) as popen:
             self.assertTrue(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT))
 
         self.assertEqual(
@@ -3216,7 +3152,6 @@ class WindowTest(unittest.TestCase):
                 boundary, wot_launcher.error_reports.ROLE_VISIBLE_CLIENT),
             environment[wot_launcher.CRASH_DUMP_PATH_ENV])
         self.assertIn("exit code 3", self._log_text())
-        wait_for_game_exit.assert_not_called()
 
     def test_visible_crash_result_survives_a_simultaneous_close_request(self):
         game = _Process(exit_code=3, pid=42)
@@ -3224,7 +3159,7 @@ class WindowTest(unittest.TestCase):
         with mock.patch(
                 "wot_launcher.subprocess.Popen", return_value=game):
             self.assertTrue(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=False))
 
         self.assertIn(
@@ -3241,11 +3176,10 @@ class WindowTest(unittest.TestCase):
                     "core.wait_for_paired_player_exit",
                     return_value=(1, False)) as wait:
             self.assertTrue(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True))
 
-        wait.assert_called_once_with(
-            game, self.settings_dir, required_process=worker)
+        wait.assert_called_once_with(game, required_process=worker)
         self.assertIsNone(self.window._game)
         self.assertIn("exit code 1", self._log_text())
         self.assertIn("The game closed.", self._log_text())
@@ -3261,7 +3195,7 @@ class WindowTest(unittest.TestCase):
                     return_value=(1, True)), \
                 mock.patch.object(self.window, "_log_worker_failure") as log:
             self.assertFalse(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True))
 
         self.assertNotIn(
@@ -3297,7 +3231,7 @@ class WindowTest(unittest.TestCase):
                                   VISIBLE_CLIENT_EXIT_TERMINATED)), \
                 mock.patch.object(self.window, "_log_worker_failure") as log:
             self.assertFalse(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True))
 
         self.assertFalse(self.window._worker_exited_unexpectedly)
@@ -3324,7 +3258,7 @@ class WindowTest(unittest.TestCase):
                     return_value=exception_evidence), \
                 mock.patch.object(self.window, "_log_worker_failure"):
             self.assertTrue(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True))
 
         self.assertEqual(
@@ -3350,7 +3284,7 @@ class WindowTest(unittest.TestCase):
                     "visible_client_exited_cleanly",
                     return_value=True) as clean_exit:
             self.assertFalse(self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True))
 
         clean_exit.assert_called_once_with(boundary, stop_requested=False)
@@ -3382,7 +3316,7 @@ class WindowTest(unittest.TestCase):
                     return_value=False) as clean_exit, \
                 mock.patch.object(self.window, "_log_worker_failure"):
             self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True)
 
         clean_exit.assert_called_once_with(
@@ -3406,7 +3340,7 @@ class WindowTest(unittest.TestCase):
                     return_value=(0, False)), \
                 mock.patch.object(self.window, "_log_worker_failure") as log:
             self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True)
 
         log.assert_called_once_with(self.settings_dir)
@@ -3427,7 +3361,7 @@ class WindowTest(unittest.TestCase):
                 mock.patch.object(self.window, "_log_worker_failure"), \
                 mock.patch("wot_launcher.time.sleep") as sleep:
             self.window._run_game(
-                self.settings_dir, core.PORT_0_9_22, core.LOCAL_HOST,
+                self.settings_dir, core.LOCAL_HOST,
                 core.DEFAULT_SERVER_PORT, paired_worker=True)
 
         sleep.assert_called_once_with(
@@ -3435,7 +3369,6 @@ class WindowTest(unittest.TestCase):
 
     def test_join_does_not_start_the_game_for_an_unrelated_listener(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": "10.0.0.5",
             "tcp_port": 28782,
             "needs_server": False,
@@ -3464,7 +3397,6 @@ class WindowTest(unittest.TestCase):
 
     def test_0922_join_waits_for_a_compatible_server_before_starting(self):
         session = {
-            "client": core.PORT_0_9_22,
             "host": "10.0.0.5",
             "tcp_port": 28782,
             "needs_server": False,

@@ -226,7 +226,7 @@ class FriendlyFireEconomyTests(unittest.TestCase):
                          friendly_fire.price(facts, 'own:tank', vehicles))
 
     def test_wire_rejects_malformed_penalty_facts_but_accepts_old_receipts(self):
-        receipt = result_fixture._receipt()
+        receipt = result_fixture._wire_receipt()
         self.assertTrue(lan_client._valid_battle_receipt(receipt))
         for field, value in (('received_damage', -1), ('xp_penalty', True),
                              ('victims', [{}]), ('victims', [0])):

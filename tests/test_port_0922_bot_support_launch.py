@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from test_port_0922_bot_runtime import _load
+import bot_descriptor_resolvers
 
 
 class BotSupportLaunchTests(unittest.TestCase):
@@ -21,7 +22,7 @@ class BotSupportLaunchTests(unittest.TestCase):
             with self.subTest(step=step):
                 support = [0.2929]
                 runtime = self.module.BotRuntime(
-                    1, physics_ground_probe=lambda *unused: support[0])
+                    1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: support[0])
                 state = self.state()
                 runtime._update_vertical_motion(state, step)
                 self.assertAlmostEqual(0.2929, state['y'])
@@ -41,7 +42,7 @@ class BotSupportLaunchTests(unittest.TestCase):
         for alive in (True, False):
             with self.subTest(alive=alive):
                 runtime = self.module.BotRuntime(
-                    1, physics_ground_probe=lambda *unused: 0.2929)
+                    1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: 0.2929)
                 state = self.state(speed=0.0)
                 state['alive'] = alive
                 runtime._update_vertical_motion(state, 0.0001)
@@ -53,7 +54,7 @@ class BotSupportLaunchTests(unittest.TestCase):
             for support in (None, -20.0):
                 with self.subTest(speed=speed, support=support):
                     runtime = self.module.BotRuntime(
-                        1, physics_ground_probe=lambda *unused: support)
+                        1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: support)
                     state = self.state(speed, pitch)
                     state['last_drive_pitch'] = -pitch
                     runtime._update_vertical_motion(state, 0.04)
@@ -66,7 +67,7 @@ class BotSupportLaunchTests(unittest.TestCase):
 
     def test_corridor_slope_and_suspension_animation_cannot_launch_flat_hull(self):
         runtime = self.module.BotRuntime(
-            1, physics_ground_probe=lambda *unused: -20.0)
+            1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: -20.0)
         state = self.state(speed=12.0, pitch=0.0)
         state.update(last_drive_pitch=-0.6, pitch=-0.4,
                      suspension_pitch=-0.4, vertical_speed=28.374)
@@ -77,7 +78,7 @@ class BotSupportLaunchTests(unittest.TestCase):
 
     def test_airborne_velocity_is_not_replaced_by_ground_tangent(self):
         runtime = self.module.BotRuntime(
-            1, physics_ground_probe=lambda *unused: -20.0)
+            1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: -20.0)
         state = self.state(speed=12.0, pitch=-0.2)
         state.update(y=8.0, airborne=True, vertical_speed=-7.0)
         runtime._update_vertical_motion(state, 0.04)
@@ -89,7 +90,7 @@ class BotSupportLaunchTests(unittest.TestCase):
         for speed, pitch in ((10.0, math.atan(0.25)),
                              (-10.0, -math.atan(0.25))):
             with self.subTest(speed=speed):
-                runtime = self.module.BotRuntime(1)
+                runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
                 state = self.state(speed, pitch)
                 for unused in range(50):
                     ground = state['y'] - 0.1

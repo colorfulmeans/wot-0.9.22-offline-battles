@@ -10,7 +10,6 @@ import time
 
 from gui.mods.offline_lan_0922 import offline_services as policy
 from gui.mods.offline_lan_0922.ui_i18n import as_text, failure_reason, tr
-from gui.mods.offline_lan_0922.waiting_room_ui import WaitingRoomUI
 
 _patches = []
 _panels = []

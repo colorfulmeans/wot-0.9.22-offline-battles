@@ -9,6 +9,7 @@ from unittest import mock
 import test_port_0922_bot_runtime as runtime_fixtures
 from effective_params_fixture import bot_default_crew_factors
 from server_bot_ai import BotPlanner
+import bot_descriptor_resolvers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,7 +70,7 @@ def _bots():
                 'team': team,
                 'slot': slot,
                 'name': '%s%d' % (class_tag, bot_id),
-                'vehicle': 'fake:' + class_tag,
+                'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES[class_tag],
                 'profile': {
                     'class_tag': class_tag,
                     'dominant_role': dominant_role,
@@ -176,7 +177,7 @@ class SpawnDepartureTests(unittest.TestCase):
 
                 runtime = module.BotRuntime(
                     1,
-                    descriptor_resolver=runtime_fixtures._class_descriptor,
+                    **bot_descriptor_resolvers.resolvers(runtime_fixtures._class_descriptor),
                     direction_probe=baked_direction,
                     world_receipt_probe=baked_receipt,
                     # Native world is flat and empty in this isolation scene.

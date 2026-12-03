@@ -10,8 +10,59 @@ CLIENT_SCRIPTS = PORT_ROOT / 'src' / 'res' / 'scripts' / 'client'
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 
 from gui.mods.offline_lan_0922 import prebaked_navigation
-from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, TerrainNavigator
-from gui.mods.offline_lan_0922.ai.driver import LocalDriver
+from gui.mods.offline_lan_0922.ai.navigation import (
+    BAKED_FORMAT_NAME, BAKED_FORMAT_VERSION, TerrainGrid, TerrainNavigator)
+from gui.mods.offline_lan_0922.ai.driver import LocalDriver, WAYPOINT_ARRIVAL_RADIUS
+import bot_descriptor_resolvers
+
+
+def baked_flat_graph(points, cell_size=18.0, height=0.0, margin=2):
+    """A fully linked baked graph covering every given world point.
+
+    The origin is a whole number of cells from the world origin, so cell
+    centres keep their world positions.  ``height`` is metres, or a callable
+    of ``(x, z)`` sampled at each cell centre.
+    """
+    level = height if callable(height) else (lambda x, z: height)
+    first_x = int(math.floor(min(float(p[0]) for p in points) / cell_size)) - margin
+    first_z = int(math.floor(min(float(p[2]) for p in points) / cell_size)) - margin
+    width = int(math.ceil(max(float(p[0]) for p in points) / cell_size)) + margin - first_x + 1
+    depth = int(math.ceil(max(float(p[2]) for p in points) / cell_size)) + margin - first_z + 1
+    origin = (first_x * cell_size, first_z * cell_size)
+    heights = [int(round(1000.0 * level(origin[0] + x * cell_size,
+                                        origin[1] + z * cell_size)))
+               for z in range(depth) for x in range(width)]
+    links = [sum(1 << bit for bit, (dx, dz, unused) in enumerate(TerrainGrid._NEIGHBOURS)
+                 if 0 <= x + dx < width and 0 <= z + dz < depth)
+             for z in range(depth) for x in range(width)]
+    return {
+        'format': BAKED_FORMAT_NAME, 'version': BAKED_FORMAT_VERSION,
+        'cell_size': cell_size, 'origin': origin,
+        'bounds': (origin[0] - cell_size, origin[1] - cell_size,
+                   origin[0] + width * cell_size, origin[1] + depth * cell_size),
+        'width': width, 'height': depth, 'heights_mm': heights,
+        'links': links, 'hazards': [0] * (width * depth),
+        'bake': {'max_grade': 0.30},
+    }
+
+
+def erase_cells(graph, points):
+    """Erase the baked cells under ``points``, as edge erosion does."""
+    for point in points:
+        x = int(math.floor((float(point[0]) - graph['origin'][0]) /
+                           graph['cell_size'] + 0.5))
+        z = int(math.floor((float(point[2]) - graph['origin'][1]) /
+                           graph['cell_size'] + 0.5))
+        graph['heights_mm'][z * graph['width'] + x] = None
+        graph['links'][z * graph['width'] + x] = 0
+    return graph
+
+
+def review_all_cells(grid):
+    """Send every corridor of a fixture graph through the native proof."""
+    grid._native_review_cells = set(
+        (x, z) for x in range(grid._baked_width)
+        for z in range(grid._baked_height))
 
 
 class ClimbApproachNavigationTests(unittest.TestCase):
@@ -129,8 +180,9 @@ class ClimbApproachNavigationTests(unittest.TestCase):
         def ground(x,z,hint):
             calls.append((x,z,hint))
             return 0. if loaded[0] else None
-        nav = TerrainNavigator(ground, obstacle_probe=lambda *unused: False)
         start,end = (0.,0.,0.),(4.,0.,0.)
+        nav = TerrainNavigator(ground, obstacle_probe=lambda *unused: False,
+                               baked_graph=baked_flat_graph((start, end)))
         nav.begin_frame(.1)
         for unused in range(29):
             self.assertFalse(nav.grid._native_segment_clear(start,end))
@@ -143,14 +195,16 @@ class ClimbApproachNavigationTests(unittest.TestCase):
         nav.end_frame()
 
     def test_native_cache_capacity_does_not_discard_all_other_bot_receipts(self):
-        grid = TerrainGrid(lambda *unused: 0., obstacle_probe=lambda *unused: False)
+        grid = TerrainGrid(lambda *unused: 0., obstacle_probe=lambda *unused: False,
+                           baked_graph=baked_flat_graph(((0.,0.,0.),(4.,0.,0.))))
         grid._native_review_cache.update((('receipt',i),True) for i in range(4096))
         self.assertTrue(grid._native_segment_clear((0.,0.,0.),(4.,0.,0.)))
         self.assertEqual(4096,len(grid._native_review_cache))
         self.assertEqual(4095,sum(key[0]=='receipt' for key in grid._native_review_cache))
 
     def test_pushed_wreck_retires_paths_only_when_occupied_edges_change(self):
-        grid = TerrainGrid(lambda *unused: 0., cell_size=10.)
+        grid = TerrainGrid(lambda *unused: 0., baked_graph=baked_flat_graph(
+            ((0.,0.,0.),(20.,0.,0.)), cell_size=10.))
         self.assertTrue(grid.set_static_hulls([(11,0.,0.,0.,2.,1.)]))
         revision = grid.static_hull_revision
         self.assertFalse(grid.set_static_hulls([(11,.02,0.,.002,2.,1.)]))
@@ -187,7 +241,8 @@ class ClimbApproachNavigationTests(unittest.TestCase):
 
     @staticmethod
     def _open_grid():
-        grid = TerrainGrid(lambda x, z, hint: 0.0, cell_size=10.0)
+        grid = TerrainGrid(lambda x, z, hint: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0), (20.0, 0.0, 20.0)), cell_size=10.0))
         grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
         grid.segment_penalty = lambda start, end, now: 0.0
         grid.segment_has_baked_hazard = lambda start, end, mask: False
@@ -241,15 +296,16 @@ class ClimbApproachNavigationTests(unittest.TestCase):
             duplicate_outgoing, 0, 2))
 
     def test_lookahead_does_not_skip_turning_setup_point(self):
-        navigator = TerrainNavigator(lambda x, z, hint: 0.0)
-        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
-        navigator.grid.segment_penalty = lambda start, end, now: 0.0
         path = (
             (0.0, 0.0, 0.0),
             (0.0, 0.0, 10.0),
             (10.0, 3.0, 10.0),
             (20.0, 3.0, 10.0),
         )
+        navigator = TerrainNavigator(lambda x, z, hint: 0.0, baked_graph=baked_flat_graph(
+            path + ((0.0, 0.0, -11.0),)))
+        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
+        navigator.grid.segment_penalty = lambda start, end, now: 0.0
         navigator._path = lambda key, start, goal, now, avoid, native_capability=None: (key, path)
 
         selected = navigator.next_target(
@@ -258,15 +314,16 @@ class ClimbApproachNavigationTests(unittest.TestCase):
         self.assertEqual(path[1], selected)
 
     def test_flat_lookahead_keeps_original_bounded_target(self):
-        navigator = TerrainNavigator(lambda x, z, hint: 0.0)
-        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
-        navigator.grid.segment_penalty = lambda start, end, now: 0.0
         path = (
             (0.0, 0.0, 0.0),
             (0.0, 0.0, 10.0),
             (10.0, 0.0, 10.0),
             (20.0, 0.0, 10.0),
         )
+        navigator = TerrainNavigator(lambda x, z, hint: 0.0, baked_graph=baked_flat_graph(
+            path + ((0.0, 0.0, -11.0),)))
+        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
+        navigator.grid.segment_penalty = lambda start, end, now: 0.0
         navigator._path = lambda key, start, goal, now, avoid, native_capability=None: (key, path)
 
         selected = navigator.next_target(
@@ -275,11 +332,12 @@ class ClimbApproachNavigationTests(unittest.TestCase):
         self.assertEqual(path[2], selected)
 
     def test_speed_horizon_advances_farther_along_a_proved_flat_corridor(self):
+        path = tuple((0.0, 0.0, float(index * 4)) for index in range(8))
         navigator = TerrainNavigator(
-            lambda x, z, hint: 0.0, cell_size=4.0)
+            lambda x, z, hint: 0.0, baked_graph=baked_flat_graph(
+                path + ((0.0, 0.0, -1.0),), cell_size=4.0))
         navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
         navigator.grid.segment_penalty = lambda start, end, now: 0.0
-        path = tuple((0.0, 0.0, float(index * 4)) for index in range(8))
         navigator._path = lambda key, start, goal, now, avoid, native_capability=None: (key, path)
 
         selected = navigator.next_target(
@@ -289,15 +347,15 @@ class ClimbApproachNavigationTests(unittest.TestCase):
         self.assertEqual(path[4], selected)
 
     def test_near_waypoint_advance_still_keeps_climb_setup_point(self):
-        navigator = TerrainNavigator(lambda x, z, hint: 0.0)
-        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
-        navigator.grid.segment_penalty = lambda start, end, now: 0.0
         path = (
             (0.0, 0.0, 0.0),
             (0.0, 0.0, 10.0),
             (10.0, 3.0, 10.0),
             (20.0, 3.0, 10.0),
         )
+        navigator = TerrainNavigator(lambda x, z, hint: 0.0, baked_graph=baked_flat_graph(path))
+        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
+        navigator.grid.segment_penalty = lambda start, end, now: 0.0
         navigator._path = lambda key, start, goal, now, avoid, native_capability=None: (key, path)
 
         selected = navigator.next_target(
@@ -306,9 +364,6 @@ class ClimbApproachNavigationTests(unittest.TestCase):
         self.assertEqual(path[1], selected)
 
     def test_continuation_lookahead_keeps_climb_setup_point(self):
-        navigator = TerrainNavigator(lambda x, z, hint: 0.0)
-        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
-        navigator.grid.segment_penalty = lambda start, end, now: 0.0
         current = (0.0, 0.0, 0.0)
         goal = (30.0, 3.0, 10.0)
         initial = (current, (0.0, 0.0, 1.0))
@@ -318,6 +373,10 @@ class ClimbApproachNavigationTests(unittest.TestCase):
             (10.0, 3.0, 10.0),
             (20.0, 3.0, 10.0),
         )
+        navigator = TerrainNavigator(lambda x, z, hint: 0.0, baked_graph=baked_flat_graph(
+            continued + (goal,)))
+        navigator.grid.segment_clear = lambda start, end, native_capability=None, evidence=None: True
+        navigator.grid.segment_penalty = lambda start, end, now: 0.0
 
         def path_for(key, start, requested_goal, now, avoid, native_capability=None):
             if key and key[0] == 'continue':
@@ -333,10 +392,12 @@ class ClimbApproachNavigationTests(unittest.TestCase):
 
     def test_fjord_reached_climb_setup_advances_without_target_reversal(self):
         from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
+        from test_port_0922_bot_runtime import _installed_adapter
 
         graph, navigator, path, pivot, unused_key = self._fjord_route()
-        runtime = BotRuntime(1)
+        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = navigator
+        runtime.adapter = _installed_adapter(runtime)
         runtime.baked_graph = graph
         runtime.states = {7: {'id': 7, 'team': 1}}
         strategic = {
@@ -425,9 +486,10 @@ class ClimbApproachNavigationTests(unittest.TestCase):
                          navigator.bot_states[7]['controlled_shallow_target'])
 
     def test_reached_climb_setup_cannot_admit_an_unplanned_shallow_offset(self):
-        navigator = TerrainNavigator(lambda *unused: 0.0, cell_size=4.0)
         current = (0.0, 0.0, 0.0)
         path = ((1.0, 0.0, 0.0), (8.0, 2.0, 8.0), (8.0, 2.0, 40.0))
+        navigator = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            path + (current,), cell_size=4.0))
         navigator.grid.segment_clear = lambda *unused: True
         # The live offset enters water, but the path's planned uphill edge
         # stays dry. Reaching the setup must not grant permission for it.
@@ -475,7 +537,8 @@ class ClimbApproachNavigationTests(unittest.TestCase):
 
         for distance in (0.6, 1.2):
             with self.subTest(distance=distance):
-                navigator = TerrainNavigator(lambda x, z, hint: 0.0)
+                navigator = TerrainNavigator(lambda x, z, hint: 0.0, baked_graph=baked_flat_graph(
+                    (current, goal, fallback)))
                 navigator.grid.segment_clear = (
                     lambda start, end, native_capability=None, evidence=None: end != (0.0, 3.0, 10.0))
                 navigator.grid.segment_penalty = (
@@ -493,11 +556,12 @@ class ClimbApproachNavigationTests(unittest.TestCase):
                     40, current, goal, ('parked-node',), 1.0)
 
                 self.assertEqual(fallback, selected)
-                self.assertTrue(TerrainNavigator.navigation_paused(
-                    current, goal, path[0]))
+                # The near node lies inside the arrival disk of the hull.
+                self.assertLessEqual(math.hypot(
+                    path[0][0] - current[0], path[0][2] - current[2]),
+                    WAYPOINT_ARRIVAL_RADIUS)
 
-        self.assertFalse(TerrainNavigator.navigation_paused(
-            current, goal, (0.0, 0.0, 1.6)))
+        self.assertGreater(1.6, WAYPOINT_ARRIVAL_RADIUS)
 
 
 class ArenaRectangleClipTests(unittest.TestCase):

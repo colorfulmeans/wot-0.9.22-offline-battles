@@ -3,7 +3,6 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
@@ -12,11 +11,12 @@ from gui.mods.offline_lan_0922 import battle_shell_tooltip
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 from gui.mods.offline_lan_0922.lan_client import LANClient
 from gui.mods.offline_lan_0922.authority_worker import AuthorityWorkerLANClient
-from gui.mods.offline_lan_0922.account_rpc import postbattle_store
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from lan_battle_server import BattleState
 from test_port_0922_postbattle import _receipt, _packed_vehicle
 from test_port_0922_battle_runtime import _runtime
+import bot_tactics_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class FollowupTests(unittest.TestCase):
@@ -56,7 +56,7 @@ class FollowupTests(unittest.TestCase):
                 ('AT-SPG', 'HIGH_EXPLOSIVE', 80, 1, False),
                 ('SPG', 'ARMOR_PIERCING', 80, 1, False)):
             runtime = _runtime()
-            battle = BattleRuntime(runtime)
+            battle = with_runtime(BattleRuntime(), runtime)
             battle._avatar = runtime.bigworld.avatar
             battle._avatar.playerVehicleID = 10
             battle._synchronise_player_identity(10)
@@ -74,7 +74,7 @@ class FollowupTests(unittest.TestCase):
             self.assertEqual(result, event['shot_result'])
 
     def test_ping_requires_worker_main_loop_and_rejects_old_authority(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker_messages, replies = [], []
         worker = types.SimpleNamespace(connected=True, offer_reliable=lambda m: worker_messages.append(m) or True)
         player = types.SimpleNamespace(player_id=1, connected=True, offer_reliable=lambda m: replies.append(m) or True)

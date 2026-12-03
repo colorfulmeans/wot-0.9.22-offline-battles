@@ -22,6 +22,7 @@ from gui.mods.offline_lan_0922.account_rpc import data, postbattle_store
 from gui.mods.offline_lan_0922 import lan_client as lan_client_module
 import lan_battle_server as lan_server_module
 from lan_battle_server import BattleState, CLIENT_BUILD_0922, Player
+import bot_tactics_fixture
 
 
 # Exact ``dossiers2.custom.records.RECORD_DB_IDS[('achievements', name)]``
@@ -871,7 +872,7 @@ class ServerReceiptTests(unittest.TestCase):
 
     @staticmethod
     def _battle():
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         player = Player(1, _NullSocket(), ('127.0.0.1', 1), name='Alice',

@@ -12,6 +12,7 @@ import test_port_0922_destructibles as fixture
 import test_port_0922_battle_runtime as runtime_fixture
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 from gui.mods.offline_lan_0922.tree_diagnostics import TreeContactDiagnostics
+from runtime_bundle_fixture import with_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 Vector = fixture._Vector
@@ -209,7 +210,7 @@ class RailSideTreeEvidenceTests(unittest.TestCase):
 class LocalTreeDiagnosticBoundaryTests(unittest.TestCase):
     def test_report_serializes_vector_corners_and_reads_existing_authority(self):
         runtime = runtime_fixture._runtime()
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._destructibles = types.SimpleNamespace(
             _vehicle_hull_bbox=lambda unused: (
@@ -232,7 +233,7 @@ class LocalTreeDiagnosticBoundaryTests(unittest.TestCase):
 
     def test_raw_pending_verdict_is_logged_without_blocking_visible_motion(self):
         runtime = runtime_fixture._runtime()
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._destructibles = types.SimpleNamespace(
             _tree_motion_proposal=lambda *args, **kwargs: {
@@ -247,7 +248,7 @@ class LocalTreeDiagnosticBoundaryTests(unittest.TestCase):
 
     def test_observer_failure_does_not_change_a_tree_contact(self):
         runtime = runtime_fixture._runtime()
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         token = ((32641, 64, None),)
         battle._destructibles = types.SimpleNamespace(

@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.ai import driver
 import test_port_0922_bot_runtime as harness
+import bot_descriptor_resolvers
 
 
 class RearLimitedAimTests(unittest.TestCase):
@@ -181,7 +182,7 @@ class RearTraverseRuntimeTests(unittest.TestCase):
         descriptor = harness._combat_descriptor(
             turret_yaw_limits=(-math.radians(10), math.radians(11)), turret_speed=1.)
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             rotation_resolver=lambda *unused: False,
@@ -221,8 +222,8 @@ class RearTraverseRuntimeTests(unittest.TestCase):
         self.fixture.setUp()
         self.runtime = self.fixture.runtime
         self.runtime.battle_start(self.fixture.start)
-        self.descriptor = harness._combat_descriptor(
-            turret_yaw_limits=(-math.pi / 2, math.pi / 2), turret_speed=1.)
+        self.descriptor = bot_descriptor_resolvers.fitted(harness._combat_descriptor(
+            turret_yaw_limits=(-math.pi / 2, math.pi / 2), turret_speed=1.))
         self.runtime._descriptors[11] = self.descriptor
         self.runtime._gun_yaw_limits[11] = (-math.pi / 2, math.pi / 2, True)
         self.state = self.runtime.states[11]
@@ -271,7 +272,7 @@ class RearTraverseRuntimeTests(unittest.TestCase):
 
     def test_runtime_brakes_reverse_for_rear_target_and_clears_lock_on_loss(self):
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: self.descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: self.descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),
@@ -345,7 +346,7 @@ class RearTraverseRuntimeTests(unittest.TestCase):
         descriptor = harness._combat_descriptor(
             turret_yaw_limits=(-math.radians(12), math.radians(12)), turret_speed=1.)
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), -.5735985158321341),
@@ -381,7 +382,7 @@ class RearTraverseRuntimeTests(unittest.TestCase):
         descriptor = harness._combat_descriptor(
             turret_yaw_limits=(-math.pi/4, math.pi/4), turret_speed=1.)
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), math.radians(84.9)),

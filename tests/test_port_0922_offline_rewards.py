@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'server'), str(ROOT/'src/res/scripts/client')]
 from offline_rewards import compute_offline_rewards, tier_weight
 from gui.mods.offline_lan_0922 import credit_coefficients, battle_achievements
+import bot_tactics_fixture
 
 
 class RewardModelTests(unittest.TestCase):
@@ -132,7 +133,7 @@ class RewardModelTests(unittest.TestCase):
 class ServerRewardInputTests(unittest.TestCase):
     def _state(self):
         from lan_battle_server import BattleState, CLIENT_BUILD_0922
-        state=BattleState(map_name='13_erlenberg',clock=lambda:10)
+        state=BattleState(map_name='13_erlenberg',clock=lambda:10, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build=CLIENT_BUILD_0922
         state.vehicle_catalogs={1:(
             {'name':'ussr:R04_T-34','level':5,'tags':('mediumTank',)},

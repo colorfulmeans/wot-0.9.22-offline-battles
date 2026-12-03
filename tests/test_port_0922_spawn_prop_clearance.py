@@ -60,10 +60,10 @@ class SpawnPropClearanceTests(unittest.TestCase):
             position=prop._Vector(-2,13.729,318)
             # Actual zero-speed kinetic energy cannot crush the slab.
             before=sensor._catalog_motion_blocked(1,position,-3.13,0,descriptor,1,
-                return_detail=True,spawn_overlap=True)
+                spawn_overlap=True)
             self.assertEqual('hard',before['status']);self.assertEqual([],calls)
             result=sensor._catalog_motion_blocked(1,position,-3.13,0,descriptor,2,
-                return_detail=True,spawn_overlap=True,kinetic_speed=13.889,
+                spawn_overlap=True,kinetic_speed=13.889,
                 kinetic_commit=True,travel_reach=0)
             self.assertTrue(result['accepted_now'])
             self.assertEqual([(32386,18)],calls)
@@ -74,6 +74,7 @@ class SpawnPropClearanceTests(unittest.TestCase):
     def test_worker_placement_clearance_retries_streaming_and_never_runs_after_departure(self):
         battle=motion.BattleRuntime.__new__(motion.BattleRuntime)
         battle._worker_mode=True;battle._generation=7;battle._battle_live=False
+        battle._spawn_overlap_done=set();battle._spawn_overlap_retry={}
         battle._avatar=types.SimpleNamespace(spaceID=1);battle._vector=lambda value:value
         battle._formation_pose=lambda team,slot:((-2,13.4,318),-3.13)
         resolver=mock.Mock(side_effect=[{'status':'clear'},

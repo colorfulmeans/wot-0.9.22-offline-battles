@@ -7,6 +7,7 @@ from lan_battle_server import SIMULATION_WORKER_AUTHORITY_ID as WORKER
 from gui.mods.offline_lan_0922 import radio
 from gui.mods.offline_lan_0922 import native_control_core as control
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
+import bot_descriptor_resolvers
 
 
 class ReceivedSpottingAssistTests(unittest.TestCase):
@@ -226,7 +227,7 @@ class SourceLeaseTests(unittest.TestCase):
             snapshot = copy.deepcopy(params)
             snapshot['battle_booster'] = dict(compact_descr=11003,
                 skill_overrides=dict(last_effort_duration=duration))
-            worker = BotRuntime(1, descriptor_resolver=lambda unused: fixtures._combat_descriptor(),
+            worker = BotRuntime(1, **bot_descriptor_resolvers.resolvers(lambda unused: fixtures._combat_descriptor()),
                 visibility_probe=lambda *unused: self.fail('corpse acquired a new LOS'))
             worker.states = {identity: dict(id=identity, team=2, alive=True, x=0., y=0.,
                 z=100., health=100, max_health=100) for identity in (11, 12)}
@@ -255,14 +256,14 @@ class SourceLeaseTests(unittest.TestCase):
         alive = dict(id=1, alive=True, critical={'crew_ko': ['commander']}, effective_params=params)
         dead = dict(alive, alive=False)
         for first_dead in (False, True):
-            runtime = BotRuntime(1)
+            runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
             if not first_dead:
                 runtime._track_human_observer_lifecycle([alive], 1.0)
             runtime._track_human_observer_lifecycle([dead], 2.0)
             self.assertNotIn(1, runtime._human_vengeance_until)
 
     def test_removed_target_cannot_recover_old_sources_when_it_rejoins(self):
-        runtime = BotRuntime(1)
+        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         net = runtime._radio_network
         source, target = ('human', 1), ('human', 2)
         actors = {source: (1, (0, 0, 0), 200), target: (2, (100, 0, 0), 200)}
@@ -291,7 +292,7 @@ class SourceLeaseTests(unittest.TestCase):
 
 class TeamMemoryTests(unittest.TestCase):
     def test_native_observation_bridge_does_not_shorten_the_worker_lease(self):
-        runtime = BotRuntime(1)
+        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         owner = control.NativeControl.__new__(control.NativeControl)
         owner.runtime, owner.backend = runtime, object()
         owner._sources = {(0, 1): dict(team=1)}
@@ -302,7 +303,7 @@ class TeamMemoryTests(unittest.TestCase):
         self.assertEqual(24.0, runtime._spot_until[(1, 'bot', 12)])
 
     def test_14_second_lease_survives_packing_until_exact_expiry(self):
-        runtime = BotRuntime(1)
+        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         key = (1, 'bot', 12)
         pose = dict(x=100.0, y=0.0, z=0.0, team=2)
         runtime._visible_target_poses[key] = pose

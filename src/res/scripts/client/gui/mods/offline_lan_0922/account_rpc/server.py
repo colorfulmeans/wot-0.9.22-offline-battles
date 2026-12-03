@@ -498,13 +498,5 @@ class FakeServer(object):
         return True
 
     def messenger_onActionByClient_chat2(self, action_id, request_id, args):
-        """Forward Chat2 when a scoped battle adapter is attached."""
-        adapter = self._context.get('battle_radio')
-        handler = getattr(adapter, 'handle_client_action', None)
-        if callable(handler):
-            return bool(handler(action_id, request_id, args))
+        """One-way mailbox; in battle the Avatar's own adapter owns Chat2."""
         return True
-
-    def update_context(self, values):
-        if isinstance(values, dict):
-            self._context.update(values)

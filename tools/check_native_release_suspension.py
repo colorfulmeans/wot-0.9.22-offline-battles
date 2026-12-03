@@ -3,7 +3,7 @@
 Pure copied samples only: this is not embedded physics or frame acceptance.
 """
 from __future__ import print_function
-import copy, gc, imp, math, os, random, sys, time
+import copy, gc, imp, os, random, sys, time
 sys.platform = 'linux'
 sys.dont_write_bytecode = True
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

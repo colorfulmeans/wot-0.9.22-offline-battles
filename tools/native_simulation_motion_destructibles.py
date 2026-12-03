@@ -139,7 +139,6 @@ class Fixture(object):
         authority.BigWorld, authority.Math = engine, scene.math
         authority.reset(self.space)
         compat.reset_safe_descriptor_cache()
-        sensor.set_diagnostics(False)
         sensor.reset(self.space)
         sensor.set_catalog({'format': 'offline-lan-0922-destructible-catalog',
             'version': 1, 'game_version': '0.9.22', 'map': 'host_analytic',
@@ -194,15 +193,15 @@ class Fixture(object):
         pose = vector(40., 0., -9.)
         contact = sensor._catalog_hull_contact(pose, 0., 4., descriptor, dt=.2)
         low = sensor._catalog_motion_blocked(self.space, pose, 0., .01,
-            descriptor, self.scene.now, return_detail=True, dt=.2)
+            descriptor, self.scene.now, dt=.2)
         proposal = sensor._catalog_motion_blocked(self.space, pose, 0., 8.,
-            descriptor, self.scene.now, return_detail=True, dt=.2,
+            descriptor, self.scene.now, dt=.2,
             kinetic_speed=8., kinetic_commit=True, proposal_only=True,
             commit_enabled=True)
         assert proposal['requires_commit'] and not self.manager.orders, proposal
         assert not self.authority.is_destroyed(CHUNK, ITEM)
         high = sensor._catalog_motion_blocked(self.space, pose, 0., 8.,
-            descriptor, self.scene.now, return_detail=True, dt=.2)
+            descriptor, self.scene.now, dt=.2)
         start, end = vector(40., 1., -12.), vector(40., 1., 10.)
         keep = sensor.prepare_horizontal_collision_filter(start, end)
         hit = sensor.collide_motion_segment(self.space, start, end, keep,
@@ -223,7 +222,7 @@ class Fixture(object):
         assert ground_hit is not None and abs(ground_hit[0].y) < 1.e-8, ground_hit
         # Destroyed-ledger re-entry must not publish or send another WGDE order.
         sensor._catalog_motion_blocked(self.space, pose, 0., 8., descriptor,
-            self.scene.now, return_detail=True, dt=.2)
+            self.scene.now, dt=.2)
         assert len(self.manager.orders) == len(self.events) == 1
         return dict(contact=contact, low=low, proposal=proposal, high=high,
             ordered_native_destroy_count=len(self.manager.orders),

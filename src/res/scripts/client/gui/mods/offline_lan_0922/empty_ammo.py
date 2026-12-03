@@ -29,12 +29,9 @@ def handoff(runtime, state, order):
                 '_authored_spg_return_zone', '_authored_spg_return_initial',
                 '_empty_spg_home_reached'):
         state.pop(key, None)
-    adapter = getattr(runtime, 'adapter', None)
-    driver = getattr(adapter, 'driver', None)
-    getattr(driver, 'states', {}).pop(state['id'], None)
+    adapter = runtime.adapter
+    adapter.driver.states.pop(state['id'], None)
     for name in ('_withdrawal_attempts', '_contact_escapes', '_flank_arrivals'):
-        getattr(adapter, name, {}).pop(state['id'], None)
+        getattr(adapter, name).pop(state['id'], None)
     # These are unlaunched planning intents, not projectile ledgers.
-    cancel = getattr(runtime, '_cancel_artillery_intent', None)
-    if callable(cancel):
-        cancel(state['id'])
+    runtime._cancel_artillery_intent(state['id'])

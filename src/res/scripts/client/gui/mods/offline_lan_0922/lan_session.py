@@ -627,7 +627,7 @@ class LANSession(object):
         # preference is ordinary client state consumed when hello is built.
         saved_team = int(self._room_preferences.get('team', 0) or 0)
         client.requested_team = (saved_team or
-                                 port_config.preferred_team(self._config))
+                                 port_config.preferred_team())
         if self._postbattle_store is not None:
             client.account_key = self._postbattle_store.account_key
         client.marks_on_gun = self._selected_vehicle_marks(vehicle)
@@ -2380,9 +2380,9 @@ class LANSession(object):
                     tr('The LAN server did not accept the start request.'))
             self._sync_waiting_surface(previous_host_player_id)
         elif phase == 'battle':
-            # Disconnect/failover roster updates are broadcast during a live
-            # round.  They update membership but must not demote the active
-            # local battle back to an awaiting state.
+            # Disconnect roster updates are broadcast during a live round.
+            # They update membership but must not demote the active local
+            # battle back to an awaiting state.
             if (self._departed_round_id is not None and
                     round_id == self._departed_round_id):
                 self._enter_awaiting_round_end()

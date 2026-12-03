@@ -6,14 +6,13 @@ import os
 import struct
 import sys
 import time
-import types
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLIENT = os.path.join(os.path.dirname(HERE), 'src', 'res', 'scripts', 'client')
 sys.path.insert(0, HERE)
 import check_native_simulation_control as fixture
-facade, driver, traffic = fixture.load_sources(CLIENT)
+facade = fixture.load_sources(CLIENT)
 from gui.mods.offline_lan_0922 import battle_visibility, native_visibility
 backend = imp.load_dynamic('offline_math_batch_native', sys.argv[1])
 
@@ -60,7 +59,7 @@ def run(blocked, foliage=False, reject_by_cover=False):
     target_distance = 200. if reject_by_cover else 100.
     expected_detected = not blocked and not reject_by_cover
     expected_rays = 0 if reject_by_cover else (6 if blocked else 1)
-    checker = fixture.Checker(backend, facade, driver, traffic)
+    checker = fixture.Checker(backend, facade)
     control, runtime = checker.owner()
     runtime._probe_totals = [0, 0]
     owner = Owner()

@@ -29,7 +29,6 @@ from gui.mods.offline_lan_0922 import bot_profile
 from gui.mods.offline_lan_0922 import bot_state_codec
 from gui.mods.offline_lan_0922 import burst_mechanics
 from gui.mods.offline_lan_0922 import device_damage
-from gui.mods.offline_lan_0922 import ram_motion
 from gui.mods.offline_lan_0922 import effective_params
 from gui.mods.offline_lan_0922 import equipment_mechanics
 from gui.mods.offline_lan_0922 import gun_pitch_limits
@@ -54,13 +53,6 @@ try:
     _STRING_TYPES = (basestring,)
 except NameError:
     _STRING_TYPES = (str,)
-
-
-# Test8L is an explicit low-compute physics ablation, not an equivalent solver.
-# Every Bot body, including a wreck, uses the existing basic terrain/ballistic
-# path. The player's own suspension is outside BotRuntime and is unchanged.
-# This is a build-time switch; it is not persisted in user saves/configuration.
-BOT_FULL_SUPPORT_ENABLED = False
 
 
 OBSERVATION_SECONDS = 0.40
@@ -588,8 +580,6 @@ def _bot_default_crew_factors(descriptor, crew_level=None):
         return bot_fittings.native_factors(descriptor)
     factors = loadout.attribute_factors(
         descriptor, crew=None, crew_level=crew_level)
-    if factors is None and bot_fittings.context(descriptor) is not None:
-        raise RuntimeError('native Bot fitting crew factors were rejected')
     if factors is None and crew_level is not None:
         if crew_level not in _LOGGED_CREW_LEVEL_REJECTIONS:
             _LOGGED_CREW_LEVEL_REJECTIONS.add(crew_level)
@@ -603,13 +593,12 @@ def _bot_default_crew_factors(descriptor, crew_level=None):
     return factors
 
 
-def _bot_profile(descriptor, crew_level=None, critical=None):
-    """Spotting inputs for a vehicle whose crew is the #1513 default crew."""
+def _bot_profile(descriptor, critical=None):
+    """Spotting inputs for a fitted Bot in its current crew state."""
     from gui.mods.offline_lan_0922 import bot_fittings
-    factors = (bot_fittings.native_factors(descriptor, critical)
-               if bot_fittings.context(descriptor) is not None else
-               _bot_default_crew_factors(descriptor, crew_level))
-    return loadout.spotting_profile(descriptor, None, factors=factors)
+    return loadout.spotting_profile(
+        descriptor, None,
+        factors=bot_fittings.native_factors(descriptor, critical))
 
 
 def _bot_physics_params(descriptor, crew_level=None):
@@ -619,11 +608,11 @@ def _bot_physics_params(descriptor, crew_level=None):
         factors=_bot_default_crew_factors(descriptor, crew_level))
 
 
-def _view_range(descriptor, still_seconds=0.0, crew_level=None):
+def _view_range(descriptor):
     """Bot view range, using the same device and crew law as the player."""
     turret = _value(descriptor, 'turret', {}) or {}
     misc = _value(descriptor, 'miscAttrs', {}) or {}
-    profile = _bot_profile(descriptor, crew_level)
+    profile = _bot_profile(descriptor)
     return spotting.effective_view_range(
         _value(turret, 'circularVisionRadius', 330.0),
         misc_factor=_value(misc, 'circularVisionRadiusFactor', 1.0),
@@ -631,18 +620,17 @@ def _view_range(descriptor, still_seconds=0.0, crew_level=None):
         binocular_factor=profile['binocular_factor'],
         binocular_active=(
             profile['has_binoculars'] and
-            loadout.still_device_active(
-                still_seconds, profile['binocular_delay'])))
+            loadout.still_device_active(0.0, profile['binocular_delay'])))
 
 
-def _vision_range_pair(descriptor, crew_level=None):
+def _vision_range_pair(descriptor):
     """Bot view range while moving, once its stereoscope arms, and the delay.
 
     The delay is ``None`` when the bot carries no stationary vision device, so
     the caller never pays for a stillness lookup it cannot use.
     """
-    profile = _bot_profile(descriptor, crew_level)
-    moving = _view_range(descriptor, crew_level=crew_level)
+    profile = _bot_profile(descriptor)
+    moving = _view_range(descriptor)
     if not profile['has_binoculars']:
         return moving, moving, None
     turret = _value(descriptor, 'turret', {}) or {}
@@ -656,14 +644,13 @@ def _vision_range_pair(descriptor, crew_level=None):
     return moving, still, profile['binocular_delay']
 
 
-def _base_invisibility(descriptor, profile=None, camouflage_id=None):
+def _base_invisibility(descriptor, profile=None):
     if profile is None:
         profile = _bot_profile(descriptor)
     crew_factor = profile['camouflage_factor']
     from gui.mods.offline_lan_0922 import bot_fittings
     fitting = bot_fittings.context(descriptor)
-    if fitting is not None and camouflage_id is None:
-        camouflage_id = fitting['camouflages'].get(fitting.get('season'))
+    camouflage_id = fitting['camouflages'].get(fitting.get('season'))
     calculator = getattr(descriptor, 'computeBaseInvisibility', None)
     if callable(calculator):
         try:
@@ -758,16 +745,6 @@ def _point(value, fallback=(0.0, 0.0, 0.0)):
         return (value[0], value[1], value[2])
     except (TypeError, IndexError):
         return fallback
-
-
-def _slew(current, desired, maximum_step):
-    difference = float(desired) - float(current)
-    step = max(0.0, float(maximum_step))
-    if difference > step:
-        return float(current) + step
-    if difference < -step:
-        return float(current) - step
-    return float(desired)
 
 
 def _rotation_speed(component, default):
@@ -967,12 +944,10 @@ def _copy_runtime_state(state):
 
 @observed('bot.critical_factor')
 def _critical_factor(state, descriptor, stat):
-    devices, destroyed, crew_ko, yellow = _critical_parts(state)
+    devices, destroyed, unused_crew, yellow = _critical_parts(state)
     module_factor = device_damage.module_stat_factor(
         devices, destroyed, descriptor, stat, yellow)
     from gui.mods.offline_lan_0922 import bot_fittings, crew_battle
-    if bot_fittings.context(descriptor) is None:
-        return device_damage.crew_stat_factor(crew_ko, stat) * module_factor
     base = bot_fittings.native_factors(descriptor)
     current = bot_fittings.native_factors(descriptor, state.get('critical'))
     if stat == 'vision' and 'surveyingDeviceHealth' in destroyed:
@@ -1183,9 +1158,8 @@ class _BotCriticalVehicle(object):
         self._medkit_bonus_value = max(0.0, _number(
             equipment_passives.get('medkitBonusValue'), 0.0))
         from gui.mods.offline_lan_0922 import bot_fittings
-        if bot_fittings.context(descriptor) is not None:
-            self._fire_starting_chance_factor *= bot_fittings.battle_factors(
-                descriptor, payload)['engine_fire_factor']
+        self._fire_starting_chance_factor *= bot_fittings.battle_factors(
+            descriptor, payload)['engine_fire_factor']
         self.is_tracked = False
         self.is_engine_dead = False
         self.is_gun_destroyed = False
@@ -1243,8 +1217,7 @@ class _BotGunState(object):
     empty until the full reload boundary completes.
     """
 
-    def __init__(self, descriptor, fire_seq=0, dispersion_factor=1.0,
-                 crew_level=None):
+    def __init__(self, descriptor, crew_level=None):
         gun = _value(descriptor, 'gun', {}) or {}
         self.crew_level = crew_level
         gun_modifiers = loadout.modifiers(
@@ -1316,7 +1289,6 @@ class _BotGunState(object):
         self.reload_kind = 'full'
         self.reload_factor = 1.0
         self._burst_remaining = 0
-        self.restore_fire_seq(fire_seq, dispersion_factor)
 
     def adopt_descriptor(self, descriptor):
         """Adopt a mode descriptor without resetting active battle clocks."""
@@ -1362,91 +1334,6 @@ class _BotGunState(object):
         self.dispersion = (self.fully_aimed_dispersion *
                            self.current_dispersion_factor)
         return changed
-
-    def restore_fire_seq(self, fire_seq, dispersion_factor=1.0,
-                         reload_time=None, reload_duration=None,
-                         reload_factor=1.0, clip=None, clip_size=None):
-        fire_seq = max(0, int(_number(fire_seq)))
-        has_clip = clip is not None
-        has_clip_size = clip_size is not None
-        if has_clip != has_clip_size:
-            raise ValueError('bot clip snapshot must be an atomic pair')
-        if has_clip:
-            raw_clip = clip
-            raw_clip_size = clip_size
-            try:
-                clip = int(clip)
-                clip_size = int(clip_size)
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError('bot clip snapshot is invalid')
-            if (isinstance(raw_clip, bool) or
-                    isinstance(raw_clip_size, bool) or
-                    float(raw_clip) != clip or
-                    float(raw_clip_size) != clip_size or
-                    clip_size != self.clip_size or
-                    clip < 0 or clip > clip_size):
-                raise ValueError(
-                    'bot clip snapshot disagrees with installed gun')
-            self.clip = clip
-            self.reload_kind = (
-                'intra' if 0 < clip < clip_size else 'full')
-            self.reload_duration = (
-                self.reload_intra if self.reload_kind == 'intra'
-                else self.reload_full)
-        elif self.clip_size > 1:
-            used = fire_seq % self.clip_size
-            self.clip = self.clip_size - used if used else self.clip_size
-            self.reload_kind = 'intra' if used else 'full'
-            self.reload_duration = (self.reload_intra if used
-                                    else self.reload_full)
-        else:
-            self.clip = 1
-            self.reload_duration = self.reload_full
-            self.reload_kind = 'full'
-        has_reload_time = reload_time is not None
-        has_reload_duration = reload_duration is not None
-        if has_reload_time != has_reload_duration:
-            raise ValueError('bot reload progress must be an atomic pair')
-        if has_reload_time:
-            if (isinstance(reload_time, bool) or
-                    isinstance(reload_duration, bool) or
-                    isinstance(reload_factor, bool)):
-                raise ValueError('bot reload progress is invalid')
-            try:
-                reload_time = float(reload_time)
-                reload_duration = float(reload_duration)
-                reload_factor = float(reload_factor)
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError('bot reload progress is invalid')
-            if (math.isnan(reload_time) or math.isinf(reload_time) or
-                    math.isnan(reload_duration) or
-                    math.isinf(reload_duration) or
-                    math.isnan(reload_factor) or math.isinf(reload_factor) or
-                    reload_factor <= 0.0 or reload_duration <= 0.0 or
-                    reload_time < 0.0 or reload_time > reload_duration):
-                raise ValueError('bot reload progress is invalid')
-            expected_duration = self.duration(reload_factor)
-            # This proves the restored clock belongs to the installed gun, so
-            # it must not be tighter than the wire's own quantum: a reload
-            # duration crosses the LAN as a fixed-point number of microseconds.
-            tolerance = max(
-                max(1.0, expected_duration) * 1.0e-9,
-                2.0 * bot_state_codec.SECONDS_QUANTUM)
-            if abs(reload_duration - expected_duration) > tolerance:
-                raise ValueError(
-                    'bot reload duration disagrees with installed gun')
-            self.elapsed = reload_duration - reload_time
-            self.reload_factor = reload_factor
-        else:
-            self.elapsed = 0.0
-            self.reload_factor = 1.0
-        self._burst_remaining = 0
-        if fire_seq > 0:
-            # The previous authority's exact aiming clock is not on the wire.
-            # Start conservatively at one post-shot ideal and let the full safe
-            # reload interval converge it instead of granting an instant aim.
-            self.motion_dispersion_squared = 0.0
-            self.commit_shot_bloom(dispersion_factor)
 
     def tick(self, dt):
         self.elapsed += max(0.0, float(dt))
@@ -1646,7 +1533,7 @@ def _bot_ammo_distribution(descriptor, profile, shell_count):
 class _BotAmmoState(object):
     """Finite Bot inventory with distinct loaded and planned-next rounds."""
 
-    def __init__(self, descriptor, profile, raw=None):
+    def __init__(self, descriptor, profile):
         gun = _value(descriptor, 'gun', {}) or {}
         shots = _value(gun, 'shots', ()) or ()
         try:
@@ -1666,8 +1553,6 @@ class _BotAmmoState(object):
         self.next = self.loaded
         self.reload_pending = False
         self.plan_pending = True
-        if isinstance(raw, dict):
-            self.restore(raw)
 
     def _standard_fallback(self):
         candidates = [index for index in range(self.shell_count)
@@ -1687,57 +1572,6 @@ class _BotAmmoState(object):
                 self.remaining[requested] > 0):
             return requested
         return self._standard_fallback()
-
-    def restore(self, raw):
-        if ('ammo_remaining' not in raw and
-                'next_shell_index' not in raw and
-                'ammo_reload_pending' not in raw):
-            return False
-        present = [name in raw for name in (
-            'ammo_remaining', 'shell_index', 'next_shell_index',
-            'ammo_reload_pending')]
-        if any(present) and not all(present):
-            raise ValueError('bot ammunition snapshot is incomplete')
-        if not all(present):
-            return False
-        remaining = raw.get('ammo_remaining')
-        if (not isinstance(remaining, (list, tuple)) or
-                len(remaining) != self.shell_count):
-            raise ValueError('bot ammunition inventory shape is invalid')
-        parsed = []
-        for quantity in remaining:
-            try:
-                exact = int(quantity)
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError('bot ammunition quantity is invalid')
-            if (isinstance(quantity, bool) or exact < 0 or exact > 1800 or
-                    float(quantity) != exact):
-                raise ValueError('bot ammunition quantity is invalid')
-            parsed.append(exact)
-        try:
-            loaded = int(raw.get('shell_index'))
-            planned = int(raw.get('next_shell_index'))
-        except (TypeError, ValueError, OverflowError):
-            raise ValueError('bot ammunition selection is invalid')
-        if (loaded < 0 or loaded >= self.shell_count or
-                planned < 0 or planned >= self.shell_count):
-            raise ValueError('bot ammunition selection is invalid')
-        reload_pending = raw.get('ammo_reload_pending')
-        if not isinstance(reload_pending, bool):
-            raise ValueError('bot ammunition reload state is invalid')
-        total = sum(parsed)
-        if total > 0 and parsed[planned] <= 0:
-            raise ValueError('bot planned ammunition is exhausted')
-        if total > 0 and not reload_pending and parsed[loaded] <= 0:
-            raise ValueError('bot loaded ammunition is exhausted')
-        self.remaining = parsed
-        self.loaded = loaded
-        self.next = planned
-        self.reload_pending = reload_pending
-        # The canonical snapshot already locks the planned round.  Only a
-        # real pending-to-ready reload edge may promote it or choose another.
-        self.plan_pending = False
-        return True
 
     def stage(self, requested, ready, full_reload=True):
         """Update an unstarted round/magazine without restarting its clock."""
@@ -1800,8 +1634,8 @@ def _dispersed_barrel_angles(bot_id, round_id, fire_seq, yaw, pitch,
 
     The 0.8.2 presentation uses negative pitch for a raised barrel.  Protocol
     ``shot_pitch`` is a physical vector elevation (positive is up), matching
-    the #1513 projectile/raycast boundary.  A per-shot seed makes authority
-    takeover deterministic without sharing ``random`` module state.
+    the #1513 projectile/raycast boundary.  A per-shot seed keeps the ray
+    deterministic without sharing ``random`` module state.
     """
     if base_direction is None:
         direction = list(ai_driver.barrel_direction(yaw, pitch))
@@ -2070,10 +1904,10 @@ class BotRuntime(object):
         raise ValueError(
             'friendly lane probe must accept 2 or at least 5 arguments')
 
-    def __init__(self, local_player_id, descriptor_resolver=None,
-                 player_descriptor_resolver=None,
+    def __init__(self, local_player_id, bot_descriptor_resolver,
+                 player_descriptor_resolver, vehicle_selector,
                  direction_probe=None, adapter_factory=None,
-                 vehicle_selector=None, visibility_probe=None,
+                 visibility_probe=None,
                  firing_lane_probe=None, friendly_lane_probe=None,
                  direct_launch_origin_probe=None,
                  direct_aim_point_probe=None,
@@ -2084,11 +1918,10 @@ class BotRuntime(object):
                  spawn_resolver=None, ground_probe=None,
                  physics_ground_probe=None,
                  physics_ground_limit_probe=None,
-                 suspension_ground_probe=None,
                  obstacle_probe=None, bounds=None, arena_bounds=None,
                  cover_probe=None,
-                 native_motion=False, baked_graph=None, probe_clock=None,
-                 motion_resolver=None, motion_report=None,
+                 baked_graph=None, probe_clock=None,
+                 motion_resolver=None,
                  world_receipt_probe=None, probe_timing_seconds=0.0,
                  water_depth_probe=None, ram_contact_probe=None,
                  bot_equipment_resolver=None,
@@ -2099,8 +1932,7 @@ class BotRuntime(object):
                  wreck_ground_probe=None, rotation_resolver=None, visibility_async_probe=None,
                  impact_contacts_resolver=None, navigation_surface_probe=None,
                  navigation_height_columns=None, local_sweep_probe=None,
-                 bot_descriptor_resolver=None, artillery_aim_samples_probe=None,
-                 control_clock=None):
+                 artillery_aim_samples_probe=None, control_clock=None):
         self._navigation_height_columns = navigation_height_columns
         self._navigation_surface_probe = navigation_surface_probe
         self._navigation_surface_queue = []
@@ -2116,7 +1948,6 @@ class BotRuntime(object):
         self._local_sweep_step = 0.0
         self.rotation_resolver = rotation_resolver
         self._combat_diagnostics = combat_diagnostics
-        self.descriptor_resolver = descriptor_resolver or (lambda unused: {})
         self.player_descriptor_resolver = player_descriptor_resolver
         # Production resolves the same descriptor-local part selected by the
         # bounded firing-lane queue. None retains the engine-free test seam.
@@ -2125,8 +1956,7 @@ class BotRuntime(object):
         self.direction_probe = self._adapt_direction_probe(
             direction_probe or (lambda *unused: True))
         self.adapter_factory = adapter_factory or BotAdapter
-        self.vehicle_selector = vehicle_selector or (
-            lambda raw: raw.get('vehicle') or 'ussr:R11_MS-1')
+        self.vehicle_selector = vehicle_selector
         self.visibility_async_probe = visibility_async_probe
         self.visibility_probe = visibility_probe or (
             lambda unused_source, unused_target: True)
@@ -2175,26 +2005,21 @@ class BotRuntime(object):
         self._injected_baked_graph = baked_graph
         self.baked_graph = None
         self._navigation_map_name = None
-        self._navigation_error = None
         self._ground_probe = ground_probe
         self._physics_ground_probe = physics_ground_probe
         self._physics_ground_limit_probe = physics_ground_limit_probe
-        self._suspension_ground_probe = (
-            suspension_ground_probe
-            if callable(suspension_ground_probe) else None)
         self._obstacle_probe = obstacle_probe
         self._navigation_bounds = bounds
         # The exact #1513 arena rectangle. It is the same red border the local
         # player's own chassis contact uses, and it overrides the wider baked
         # sampling rectangle for planning and for the map-edge authority guard.
         self._arena_bounds = arena_bounds
-        self.navigator = (TerrainNavigator(
-            ground_probe, obstacle_probe, bounds, 18.0)
-            if callable(ground_probe) else None)
+        # The battle map's baked graph installs the navigator. BattleRuntime
+        # binds the hidden worker's native corridor oracle here first.
+        self.navigator = None
+        self.native_query_oracle = None
         self.cover_probe = cover_probe
-        self.native_motion = bool(native_motion)
         self.motion_resolver = motion_resolver
-        self.motion_report = motion_report
         self._turret_motion_probe = turret_motion_probe
         self._turret_hulls_provider = turret_hulls_provider
         self._turret_pending_landing_impacts = None
@@ -2259,7 +2084,6 @@ class BotRuntime(object):
         self._publication_edge_signature = None
         self._manifest_sent = False
         self._pending_manifest = None
-        self._pending_manifest_round_id = None
         self._pending_manifest_authority_id = None
         self._descriptor_pairs = {}
         self._descriptors = {}
@@ -2294,7 +2118,6 @@ class BotRuntime(object):
         self._suspension_params = {}
         self._suspension_param_failures = 0
         self._suspension_trial_reports = set()
-        self._repair_factors = {}
         self._vision_ranges = {}
         self._source_still = {}
         self._player_vehicle_profiles = {}
@@ -2305,8 +2128,6 @@ class BotRuntime(object):
         self._visibility_still = {}
         self._turn_speeds = {}
         self._hard_contact_grinds = {}
-        self._ram_cooldowns = {}
-        self._human_ram_cooldowns = {}
         self._ram_contacts = frozenset()
         self._ram_seq = 0
         self._environment_push_seq = 0
@@ -2348,9 +2169,8 @@ class BotRuntime(object):
         self._traffic_stopping_cache = {}
         self._traffic_coordinator = TrafficCoordinator()
         self._slope_pose_cursor = 0
-        self._flip_diary = {}
-        self.debug_logging = False
         self._camera_position = None
+        self._planning_decision_intervals = {}
         self._reset_planning_observers()
         self._world_receipt_budget = 0
         self._world_receipt_waiting = []
@@ -2367,6 +2187,22 @@ class BotRuntime(object):
         self._native_simulation = None
         self._native_generation = 0
         self._native_control_checkpoint = None
+        self._direction_callback_abi = None
+        self._contact_players = ()
+        self._contact_now = None
+        self._basic_support_queries = None
+        self._support_repair_budget = 1
+        self._frame_ram_track_contacts = {}
+        self._spg_parking_grid = None
+        self._gun_angle_candidate_tick = None
+        # BattleRuntime installs its vehicle-stack hooks after construction.
+        self.support_context = None
+        self.stack_impact = None
+        self.stack_impact_contact = None
+        self.stack_impact_commit = None
+        self.stack_update = None
+        self.stack_publication = None
+        self._stack_current_carriers = {}
 
     def probe_totals(self):
         """Return logical native-query totals without resetting any state."""
@@ -2499,8 +2335,6 @@ class BotRuntime(object):
         map_name = tactical_maps.normalize_map_name(map_name)
         if not map_name:
             raise ValueError('battle map name is unavailable')
-        if self._navigation_map_name == map_name:
-            return
         if map_name not in prebaked_navigation.SUPPORTED_MAPS:
             raise ValueError(
                 'standard battle map is not supported: %s' % map_name)
@@ -2531,26 +2365,19 @@ class BotRuntime(object):
         try:
             navigator = TerrainNavigator(
                 self._ground_probe, self._obstacle_probe,
-                self._navigation_bounds, 18.0, baked_graph=graph)
+                self._navigation_bounds, baked_graph=graph)
         except (TypeError, ValueError, KeyError) as error:
             raise ValueError(
                 'required navigation graph cannot be installed for %s: %s' %
                 (map_name, error))
         self._navigation_map_name = map_name
-        self._navigation_error = None
         self.baked_graph = graph
-        previous_navigator = self.navigator
-        navigator.grid.native_query_oracle = getattr(
-            getattr(previous_navigator, 'grid', None),
-            'native_query_oracle', None)
+        navigator.grid.native_query_oracle = self.native_query_oracle
         self.navigator = navigator
         from .native_input_diagnostics import write_json_record
         summary = prebaked_navigation.graph_summary(graph)
         summary['navigation_water_limit'] = BOT_WATER_AVOID_DEPTH
         write_json_record('BOT NAV GRID', summary)
-        close = getattr(previous_navigator, 'close', None)
-        if callable(close):
-            close()
 
     def _new_adapter(self, map_name, round_id):
         """Build this round's driver adapter and its Bot route catalog."""
@@ -2580,7 +2407,7 @@ class BotRuntime(object):
             if native_capability is None:
                 native_capability = self.navigation_planning_capability()
             callback = self.direction_probe
-            receipt = getattr(self, '_direction_callback_abi', None)
+            receipt = self._direction_callback_abi
             if receipt is None or receipt[0] is not callback:
                 function = getattr(callback, '__func__', getattr(callback, 'im_func', callback))
                 function = getattr(function, '__wrapped__', function)
@@ -2836,8 +2663,8 @@ class BotRuntime(object):
         return _bot_physics_params(descriptor, crew_level)
 
     @staticmethod
-    def _reset_bot_suspension_state(state, reset_grounded=False):
-        """Discard solver-only history at a descriptor/authority boundary."""
+    def _reset_bot_suspension_state(state):
+        """Discard solver-only history at a descriptor or pose boundary."""
         if state is None:
             return
         state['suspension_pitch_velocity'] = 0.0
@@ -2850,8 +2677,6 @@ class BotRuntime(object):
         state.pop('_basic_support_datum', None)
         state.pop('_basic_support_handoff', None)
         state.pop('_support_mode_basis', None)
-        if reset_grounded:
-            state['grounded_once'] = False
 
     @staticmethod
     @observed('bot.pose_snapshot')
@@ -2902,22 +2727,22 @@ class BotRuntime(object):
         return True
 
     def _suspension_params_for(self, bot_id):
-        """Keep basic driving; a shoved ledge hull uses detailed contacts."""
+        """Keep basic driving; a shoved ledge hull uses detailed contacts.
+
+        Every Bot and wreck uses the basic four-point ground. Only a hull whose
+        basic footprint lost a support point (an edge-support hull) runs the
+        ten-spring solver until all five points are supported again.
+        """
         state = self.states.get(int(bot_id), {})
-        edge_support = (not BOT_FULL_SUPPORT_ENABLED and
-                        self._contact_edge_support_needed(state,
-                            state.get('_support_selection_stage','current_pose')))
-        if not BOT_FULL_SUPPORT_ENABLED and not edge_support:
+        if not self._contact_edge_support_needed(
+                state, state.get('_support_selection_stage', 'current_pose')):
             # Keep this before activation/cache: contact on continuous ground
             # alone does not enable the more expensive spring integration.
             self._report_suspension_trial(
                 'disabled: Test8L basic ground for live Bots and wrecks')
             return None
         bot_id = int(bot_id)
-        if (self._suspension_ground_probe is None and
-                (self._wreck_ground_probe is None or
-                 (self.states.get(bot_id, {}).get('alive', True) and
-                  not self.states.get(bot_id, {}).get('_edge_support_active')))):
+        if self._wreck_ground_probe is None:
             return None
         if bot_id in self._suspension_params:
             return self._suspension_params[bot_id]
@@ -2974,7 +2799,7 @@ class BotRuntime(object):
         yaw = _number(state.get('yaw'))
         pitch = _number(state.get('terrain_pitch', state.get('pitch')))
         roll = _number(state.get('roll'))
-        key = (getattr(self, '_contact_now', None), x, y, z, yaw, pitch, roll,
+        key = (self._contact_now, x, y, z, yaw, pitch, roll,
                bool(state.get('_edge_support_active')))
         cached = state.get('_support_mode_sample')
         if key[0] is not None and cached and cached[0] == key:
@@ -3094,7 +2919,7 @@ class BotRuntime(object):
         return missing
 
     def _report_support_mode(self, state, rows, phase):
-        now = _number(getattr(self, '_contact_now', None))
+        now = _number(self._contact_now)
         if phase == 'sample' and now < state.get('_support_mode_log_at', -1.e30):
             return
         state['_support_mode_log_at'] = now+2.
@@ -3152,7 +2977,7 @@ class BotRuntime(object):
         """Hand back only after admitted landing effects, without moving the hull."""
         if state.get('_support_release_after_contacts'):
             return False
-        if BOT_FULL_SUPPORT_ENABLED or not state.get('_edge_support_active'):
+        if not state.get('_edge_support_active'):
             return False
         rows = self._basic_support_status(state)
         if state.get('airborne') or not all(row['valid'] for row in rows):
@@ -3164,8 +2989,8 @@ class BotRuntime(object):
         state['_basic_support_datum'] = float(state['y'])-float(rows[0]['ground'])
         state['_basic_support_handoff'] = dict(
             phase='created', reason='accepted_detailed_pose',
-            created_at=getattr(self, '_contact_now', None),
-            at=getattr(self, '_contact_now', None),
+            created_at=self._contact_now,
+            at=self._contact_now,
             origin=_position(state), raw_ground=float(rows[0]['ground']),
             datum_before=state['_basic_support_datum'],
             datum_after=state['_basic_support_datum'])
@@ -3190,7 +3015,7 @@ class BotRuntime(object):
         """Retire handoff height only when the real basic pose keeps all five points."""
         datum = state['_basic_support_datum']
         receipt = dict(state.get('_basic_support_handoff') or {})
-        now = getattr(self, '_contact_now', None)
+        now = self._contact_now
         receipt.update(at=now, datum_before=datum, raw_ground=ground,
                        root_before=float(state['y']), step=step)
         if step <= 0. or (receipt.get('created_at') is not None and
@@ -3235,7 +3060,7 @@ class BotRuntime(object):
             return
         receipt = dict(state.get('_basic_support_handoff') or {})
         receipt.update(phase='cleared', reason=reason,
-                       at=getattr(self, '_contact_now', None),
+                       at=self._contact_now,
                        datum_before=state.pop('_basic_support_datum'),
                        datum_after=None, root_before=state.get('y'))
         state['_basic_support_handoff'] = receipt
@@ -3249,7 +3074,6 @@ class BotRuntime(object):
         descriptor = siege_mechanics.active_descriptor(pair, siege_state)
         previous = self._descriptors.get(bot_id)
         self._descriptors[bot_id] = descriptor
-        self._refresh_navigation_crush_profiles(bot_id)
         if previous is descriptor:
             return False
         if state is not None:
@@ -3261,9 +3085,7 @@ class BotRuntime(object):
         gun_state = self._gun_states.get(bot_id)
         if gun_state is not None:
             gun_state.adopt_descriptor(descriptor)
-        self._repair_factors.pop(bot_id, None)
         self._vision_ranges.pop(bot_id, None)
-        self._spotting_profiles.pop(('bot', bot_id), None)
         self._motion_probe_cache.pop(bot_id, None)
         self._traffic_stopping_cache.pop(bot_id, None)
         self._traffic_coordinator.forget(bot_id)
@@ -3284,60 +3106,23 @@ class BotRuntime(object):
             state['mass'] = self._physics_params[bot_id]['mass']
             state['ram_profile'] = tank_collision.descriptor_ram_profile(
                 descriptor)
-        motion = self._native_motion_for(bot_id)
-        if motion is not None:
-            motion.descriptor_patch(bot_id)
         return True
 
-    def _bot_equipment_contracts(self, bot_id, snapshots=None):
+    def _bot_equipment_contracts(self, bot_id):
         raw = tuple(self.bot_equipment_resolver(self.bot_consumable_skill(bot_id)) or ())
         contracts = ()
         if raw:
             contracts = equipment_mechanics.bot_consumable_contracts({
                 'botConsumables': raw})
-        if snapshots is not None:
-            restored_contracts = \
-                equipment_mechanics.bot_consumable_contracts(
-                    None, snapshot=snapshots)
-            if ((contracts or self.bot_consumable_skill(bot_id) == 'rookie') and
-                    restored_contracts != contracts):
-                raise ValueError('bot equipment contracts changed')
-            if not contracts:
-                contracts = restored_contracts
         return contracts
 
-    def _install_bot_equipments(self, bot_id, snapshots=None,
-                                canonical_restore=False):
+    def _install_bot_equipments(self, bot_id):
         """Create one independent exact consumable ledger for each bot."""
         bot_id = int(bot_id)
-        contracts = self._bot_equipment_contracts(bot_id, snapshots)
-        existing = self._equipment_states.get(bot_id)
-        if existing is not None:
-            existing_contracts = tuple(
-                value.contract for value in existing)
-            if contracts and existing_contracts != contracts:
-                raise ValueError('bot equipment contracts changed')
-            if snapshots is not None:
-                restored = equipment_mechanics.restore_equipment_states(
-                    snapshots, contracts=existing_contracts,
-                    now=self._equipment_now)
-                if canonical_restore:
-                    # A server-issued authority handoff is an ownership
-                    # boundary. Discard any locally consumed but unacknowledged
-                    # item state from the former authority interval.
-                    existing = restored
-                    self._equipment_states[bot_id] = existing
-        elif snapshots is None:
-            existing = [equipment_mechanics.EquipmentState(
-                contract, self._equipment_now) for contract in contracts]
-            self._equipment_states[bot_id] = existing
-        else:
-            existing = equipment_mechanics.restore_equipment_states(
-                snapshots, contracts=contracts, now=self._equipment_now)
-            self._equipment_states[bot_id] = existing
-        states = self._equipment_states.get(bot_id, ())
-        self._equipment_wire_cache.pop(bot_id, None)
-        self._equipment_wire_exposed_in_update.discard(bot_id)
+        states = [equipment_mechanics.EquipmentState(
+            contract, self._equipment_now)
+            for contract in self._bot_equipment_contracts(bot_id)]
+        self._equipment_states[bot_id] = states
         self._refresh_equipment_passives(bot_id)
         return states
 
@@ -3345,14 +3130,12 @@ class BotRuntime(object):
         """Re-read one Bot's passives from its live consumable ledger.
 
         An unused large repair kit lends its bonusValue to the repair factor
-        and a spent one does not, so the cached factor cannot outlive a
-        consumed charge or a restored ledger.
+        and a spent one does not.
         """
         bot_id = int(bot_id)
         self._equipment_passives[bot_id] = \
             equipment_mechanics.passive_effects(
                 self._equipment_states.get(bot_id, ()))
-        self._repair_factors.pop(bot_id, None)
         return self._equipment_passives[bot_id]
 
     def _advance_equipment_clock(self, step):
@@ -3452,10 +3235,6 @@ class BotRuntime(object):
             _number(state.get('_stun_until_equipment_time')) >
             self._equipment_now + 1.0e-9)
 
-    def bot_equipment_passives(self, bot_id):
-        return dict(self._equipment_passives.get(
-            int(bot_id), equipment_mechanics.passive_effects(())))
-
     def _set_bot_siege_state(self, state, siege_state, duration=0.0,
                              transition_total=None):
         siege_state = int(siege_state)
@@ -3478,9 +3257,6 @@ class BotRuntime(object):
             if transition_total > 0.0 else 0)
         self._install_bot_descriptor(
             int(state['id']), state, siege_state)
-        motion = self._native_motion_for(state['id'])
-        if motion is not None:
-            motion.patch_external(state['id'], ('siege',))
         return True
 
     @observed('bot.siege_tick')
@@ -3614,18 +3390,10 @@ class BotRuntime(object):
     def _resolve_bot_rating(self, raw):
         """Return one Bot's competence rating for this round.
 
-        A takeover manifest already carries the rating the previous authority
-        installed, so it wins; an older manifest carrying only a tier name is
-        read at that tier's anchor.  Then the host's explicit lineup pin.
-        Then the room preset, which resolves from round and slot identity
-        alone, so every process reaches the same rating without it travelling
-        first.
+        The host's explicit lineup pin wins.  Then the room preset, which
+        resolves from round and slot identity alone, so every process reaches
+        the same rating without it travelling first.
         """
-        if 'skill_rating' in raw:
-            return bot_gunnery.normalize_rating(raw.get('skill_rating'))
-        published = raw.get('skill')
-        if published in bot_gunnery.SKILL_TIERS:
-            return bot_gunnery.rating_for_skill(published)
         try:
             team = int(raw.get('team', 1))
             slot = int(raw.get('slot', 0))
@@ -3648,18 +3416,16 @@ class BotRuntime(object):
 
     def bot_crew_level(self, bot_id):
         """Return the #1513 crew level this Bot's rating trains it to."""
-        values = getattr(self, '_bot_behavior', {}).get(int(bot_id), {})
+        values = self._bot_behavior.get(int(bot_id), {})
         if 'crew_preset' in values:
             return {'50':50, '75':75, 'repair':100, 'all':100}[values['crew_preset']]
         if 'crew_level' in values:
             return int(values['crew_level'])
-        if getattr(self, 'bot_descriptor_resolver', None) is not None:
-            from gui.mods.offline_lan_0922 import bot_fittings
-            return bot_fittings.crew_level(self.bot_skill(bot_id))
-        return int(bot_gunnery.rating_crew_level(self.bot_rating(bot_id)))
+        from gui.mods.offline_lan_0922 import bot_fittings
+        return bot_fittings.crew_level(self.bot_skill(bot_id))
 
     def bot_consumable_skill(self, bot_id):
-        value = getattr(self, '_bot_behavior', {}).get(int(bot_id), {}).get('consumables')
+        value = self._bot_behavior.get(int(bot_id), {}).get('consumables')
         return {'none':'rookie', 'once':'regular', 'repeat':'veteran',
                 'large':'elite'}.get(value, self.bot_skill(bot_id))
 
@@ -3694,12 +3460,6 @@ class BotRuntime(object):
         if owner is not None:
             owner.close()
 
-    def _native_motion_for(self, bot_id):
-        owner = self._native_simulation
-        motion = owner.motion if owner is not None else None
-        return (motion if motion is not None and
-                int(bot_id) in motion.installed else None)
-
     def _ensure_native_simulation(self):
         owner = self._native_simulation
         if owner is not None and owner.matches(self):
@@ -3717,139 +3477,21 @@ class BotRuntime(object):
         try:
             self._retire_native_simulation()
         finally:
-            close = getattr(self.navigator, 'close', None)
-            if callable(close):
-                close()
+            # A visible client never installs a navigator; the worker has none
+            # when its start failed before navigation was installed.
+            if self.navigator is not None:
+                self.navigator.close()
 
     def battle_start(self, message):
         """Build a local authority manifest from the server roster once per round."""
         message = message if isinstance(message, dict) else {}
-        if message.get('round_id') != self.round_id:
-            self._navigation_surface_queue = []
-            self._navigation_surface_next = 0.0
         if 'bot_tactics' in message:
-            proposed = bot_tactics.canonical(message['bot_tactics'])
-            if (message.get('round_id') == self.round_id and self._manifest_sent and
-                    bot_tactics.digest(proposed) != bot_tactics.digest(self._bot_tactics)):
-                raise ValueError('Bot tactics changed inside an active round')
-            self._bot_tactics = proposed
-        elif message.get('round_id') != self.round_id:
-            self._bot_tactics = bot_tactics.empty()
+            self._bot_tactics = bot_tactics.canonical(message['bot_tactics'])
         self._bot_skill_mode = bot_gunnery.normalize_skill_mode(
             message.get('bot_skill_mode'))
         self._bot_skill_pins = self._lineup_skill_pins(message)
         round_id = message.get('round_id')
-        if round_id != self.round_id:
-            if self.navigator is not None:
-                self.navigator.invalidate_native_planning()
-                self.navigator.bot_states.clear()
-            self._navigation_crush_profiles = {}
-            self._retire_native_simulation()
-            self._native_control_checkpoint = None
-            self.round_id = round_id
-            self.states = {}
-            self._accumulator = 0.0
-            self._control_refresh_accumulator = 0.0
-            self._control_catchup_until = None
-            self._sample_time_us = 0
-            self._publication_edge_signature = None
-            self._manifest_sent = False
-            self._pending_manifest = None
-            self._pending_manifest_round_id = None
-            self._pending_manifest_authority_id = None
-            self._descriptor_pairs = {}
-            self._descriptors = {}
-            self._gun_yaw_limits = {}
-            self._gun_states = {}
-            self._ammo_states = {}
-            self._burst_states = {}
-            self._equipment_states = {}
-            self._equipment_passives = {}
-            self._equipment_wire_cache = {}
-            self._equipment_wire_exposed_in_update = set()
-            self._equipment_now = 0.0
-            self._pending_launches = []
-            self._pending_launch_keys = {}
-            self._pending_launch_by_bot = {}
-            self._clear_artillery_intents()
-            self._ballistic_solution_cache = {}
-            self._friendly_repositions = {}
-            self._shot_los_cache = {}
-            self._shot_los_deadlines = {}
-            self._reset_shot_lane_work()
-            self._reset_shot_lane_diagnostics()
-            self._physics_params = {}
-            self._bot_ratings = {}
-            self._bot_behavior = {}
-            self._gunnery_holds = {}
-            self._suspension_params = {}
-            self._suspension_param_failures = 0
-            self._suspension_trial_reports = set()
-            self._repair_factors = {}
-            self._vision_ranges = {}
-            self._source_still = {}
-            self._player_vehicle_profiles = {}
-            self._player_vehicle_builds = {}
-            self._player_collision_profiles = {}
-            self._spotting_profiles = {}
-            self._visibility_fire = {}
-            self._visibility_still = {}
-            self._turn_speeds = {}
-            self._hard_contact_grinds = {}
-            self._ram_cooldowns = {}
-            self._human_ram_cooldowns = {}
-            self._ram_contacts = frozenset()
-            self._ram_seq = 0
-            self._environment_push_seq = 0
-            self._environment_push_proofs = {}
-            self._environment_fall_totals = {}
-            self._environment_critical_totals = {}
-            self._human_ram_receipt_seq = {}
-            self._ram_wait_log_key = None
-            self._ram_wait_log_next = 0.0
-            self._human_ram_report_cache = {}
-            self._contact_lease_elapsed = {}
-            self.adapter = None
-            self._route_catalog = {}
-            self.finished = False
-            self._visibility_cache = {}
-            self._visibility_inflight = set()
-            self._visibility_waiting = []
-            self._visibility_frame = None
-            self._reset_visibility_diagnostics()
-            self._team_visibility_cache = {}
-            self._visible_target_poses = {}
-            self._spot_until = {}
-            self._radio_network = radio.RadioNetwork()
-            self._radio_factor_cache = {}
-            self._human_observer_alive = {}
-            self._human_last_alive_critical = {}
-            self._human_direct_targets = {}
-            self._human_vengeance_until = {}
-            self._server_orders = {}
-            self._server_order_tokens = {}
-            self._order_revision = -1
-            self._next_observation = 0.0
-            self._next_shot_lane_refresh = 0.0
-            self._next_cover_refresh = 0.0
-            self._next_publication = 0.0
-            self._pending_ram_reports = []
-            self._pending_launches = []
-            self._pending_launch_keys = {}
-            self._pending_launch_by_bot = {}
-            self._cover_cursor = 0
-            self._cover_queue = []
-            self._cover_results = []
-            self._decision_cache = {}
-            self._motion_probe_cache = {}
-            self._traffic_stopping_cache = {}
-            self._traffic_coordinator = TrafficCoordinator()
-            self._slope_pose_cursor = 0
-            self._world_receipt_waiting = []
-            self._world_receipt_frame = None
-            self._prewarm_receipt_cursor = 0
-            self._combat_sync = {}
-            self._server_tick = -1
+        self.round_id = round_id
         self._apply_orders(message)
         if message.get('battle_result') is not None:
             self.finished = True
@@ -3859,82 +3501,15 @@ class BotRuntime(object):
             self._friendly_repositions = {}
         previous_authority = self.authority_id
         self.authority_id = message.get('bot_authority_id')
-        authority_handoff = (
-            previous_authority is not None and
-            previous_authority != self.authority_id and
-            self.is_authority() and
-            isinstance(message.get('bot_manifest'), (list, tuple)))
         if previous_authority != self.authority_id:
-            # Detach native facades before canonical takeover restores clocks
-            # and replaces the radio/driver state for the new owner.
-            self._retire_native_simulation()
-            self._native_control_checkpoint = None
-            self._sample_time_us = 0
-            self._publication_edge_signature = None
-            self._manifest_sent = False
-            self._pending_manifest = None
-            self._pending_manifest_round_id = None
-            self._pending_manifest_authority_id = None
-            self._clear_artillery_intents()
-            self._ballistic_solution_cache = {}
-            self._friendly_repositions = {}
-            self._visibility_cache = {}
-            self._visibility_inflight = set()
-            self._visibility_waiting = []
-            self._visibility_frame = None
-            self._reset_visibility_diagnostics()
-            self._team_visibility_cache = {}
-            self._visible_target_poses = {}
-            self._spot_until = {}
-            self._radio_network = radio.RadioNetwork()
-            self._radio_factor_cache = {}
-            self._human_observer_alive = {}
-            self._human_last_alive_critical = {}
-            self._human_direct_targets = {}
-            self._human_vengeance_until = {}
-            self._visibility_fire = {}
-            self._visibility_still = {}
-            self._shot_los_cache = {}
-            self._shot_los_deadlines = {}
-            self._reset_shot_lane_work()
-            self._reset_shot_lane_diagnostics()
-            self._decision_cache = {}
-            self._motion_probe_cache = {}
-            self._traffic_stopping_cache = {}
-            self._traffic_coordinator = TrafficCoordinator()
-            self._world_receipt_waiting = []
-            self._world_receipt_frame = None
-            self._prewarm_receipt_cursor = 0
-            self._pending_ram_reports = []
-            self._pending_launches = []
-            self._pending_launch_keys = {}
-            self._pending_launch_by_bot = {}
-            self._ram_cooldowns = {}
-            self._human_ram_cooldowns = {}
-            self._ram_contacts = frozenset()
-            self._gunnery_holds = {}
-            self._cover_queue = []
-            self._cover_results = []
-            self._next_observation = 0.0
-            self._next_shot_lane_refresh = 0.0
-            self._next_cover_refresh = 0.0
-            self._next_publication = 0.0
-            # The new owner has no decision cache. Its first physical slice
-            # must refresh even when carried time or a burst makes it short.
+            # The worker acquires Bot authority once, when its round starts.
+            # Its first physical slice must refresh even when carried time or
+            # a burst makes it short.
             self._control_refresh_accumulator = self._control_seconds
-        if authority_handoff:
-            # The takeover manifest is an explicit server-authority boundary.
-            # Existing combat sync entries may still be based on an older
-            # snapshot than publications already accepted from the previous
-            # authority, so keep a per-bot handoff window until one canonical
-            # acknowledgement resolves that overlap.
-            for sync in self._combat_sync.values():
-                sync['authority_handoff_pending'] = True
         if not self.is_authority():
             return []
         if self.finished:
             self._pending_manifest = None
-            self._pending_manifest_round_id = None
             self._pending_manifest_authority_id = None
             return []
         pending_manifest = self.pending_manifest()
@@ -3942,33 +3517,27 @@ class BotRuntime(object):
             return [pending_manifest]
         if self._manifest_sent:
             return []
-        server_manifest = message.get('bot_manifest')
-        restoring_authority = bool(server_manifest)
-        manifest = server_manifest or message.get('bots') or []
+        from gui.mods.offline_lan_0922 import bot_fittings
         resolved_manifest = []
-        for raw in manifest:
+        for raw in message.get('bots') or []:
             if not isinstance(raw, dict) or raw.get('id') is None:
                 continue
             bot_id = int(raw['id'])
             vehicle_name = self.vehicle_selector(raw)
             try:
-                if self.bot_descriptor_resolver is None:
-                    resolved_descriptor = self.descriptor_resolver(vehicle_name)
-                else:
-                    from gui.mods.offline_lan_0922 import bot_fittings
-                    class_tag = bot_fittings.CLASSES[vehicle_name]
-                    values = bot_tactics.effective(
-                        self._bot_tactics, int(raw.get('team', 1)),
-                        class_tag, int(raw.get('slot', 0)))
-                    rating = self._resolve_bot_rating(raw)
-                    if not restoring_authority and 'skill' in values:
-                        rating = bot_gunnery.rating_for_skill(values['skill'])
-                    tier = bot_gunnery.skill_for_rating(rating)
-                    level = ({'50':50, '75':75, 'repair':100, 'all':100}.get(values.get('crew_preset'))
-                             if 'crew_preset' in values else values.get('crew_level', bot_fittings.crew_level(tier)))
-                    overrides = dict((k, values[k]) for k in ('development', 'equipment', 'crew_preset', 'outfit') if k in values)
-                    args = (vehicle_name, tier, level, raw.get('fitting'))
-                    resolved_descriptor = self.bot_descriptor_resolver(*(args + (overrides,) if overrides else args))
+                class_tag = bot_fittings.CLASSES[vehicle_name]
+                values = bot_tactics.effective(
+                    self._bot_tactics, int(raw.get('team', 1)),
+                    class_tag, int(raw.get('slot', 0)))
+                rating = self._resolve_bot_rating(raw)
+                if 'skill' in values:
+                    rating = bot_gunnery.rating_for_skill(values['skill'])
+                tier = bot_gunnery.skill_for_rating(rating)
+                level = ({'50':50, '75':75, 'repair':100, 'all':100}.get(values.get('crew_preset'))
+                         if 'crew_preset' in values else values.get('crew_level', bot_fittings.crew_level(tier)))
+                overrides = dict((k, values[k]) for k in ('development', 'equipment', 'crew_preset', 'outfit') if k in values)
+                resolved_descriptor = self.bot_descriptor_resolver(
+                    vehicle_name, tier, level, overrides=overrides)
                 descriptor_pair = siege_mechanics.descriptor_pair(
                     resolved_descriptor)
             except Exception as error:
@@ -3981,64 +3550,29 @@ class BotRuntime(object):
             self._ensure_navigation_graph(message.get('map', ''))
             self.adapter = self._new_adapter(message.get('map', ''),
                                              round_id or 0)
-            if self.navigator is not None:
-                self.adapter.navigation_target = self._navigation_target
+            self.adapter.navigation_target = self._navigation_target
         for raw, bot_id, vehicle_name, descriptor_pair in resolved_manifest:
-            raw_siege_state = raw.get(
-                'siege_state', siege_mechanics.DISABLED)
-            raw_wire_time = raw.get('siege_time_left_ms', 0)
-            raw_wire_total = raw.get('siege_transition_total_ms', 0)
-            if not siege_mechanics.valid_wire_state(
-                    raw_siege_state, raw_wire_time, vehicle_name,
-                    raw_wire_total):
-                raise ValueError('authority manifest Bot Siege state is invalid')
-            siege_state = int(raw_siege_state)
-            wire_time = int(raw_wire_time)
-            wire_total = int(raw_wire_total)
-            siege_time_left = wire_time / 1000.0
-            siege_transition_total = wire_total / 1000.0
-            descriptor = siege_mechanics.active_descriptor(descriptor_pair, siege_state)
+            descriptor = siege_mechanics.active_descriptor(
+                descriptor_pair, siege_mechanics.DISABLED)
             tags = getattr(getattr(descriptor, 'type', None), 'tags', ())
-            class_tag = (raw.get('profile') or {}).get('class_tag') or next(
+            class_tag = next(
                 (c for c in bot_tactics.CLASSES if c in tags), 'unknown')
             values = bot_tactics.effective(self._bot_tactics, int(raw.get('team', 1)),
                                            class_tag, int(raw.get('slot', 0)))
             self._bot_behavior[bot_id] = values
             rating = self._resolve_bot_rating(raw)
-            # Restored manifest rating is already canonical. New tactics skill
-            # overrides the room/lineup only when explicitly provided.
-            if not restoring_authority and 'skill' in values:
+            # A tactics skill overrides the room/lineup only when provided.
+            if 'skill' in values:
                 rating = bot_gunnery.rating_for_skill(values['skill'])
             self._bot_ratings[bot_id] = rating
             crew_level = self.bot_crew_level(bot_id)
             self._descriptor_pairs[bot_id] = descriptor_pair
-            self._refresh_navigation_crush_profiles(bot_id)
             half_length, half_width = _hull_dimensions(descriptor)
             self._descriptors[bot_id] = descriptor
-            self._suspension_params.pop(bot_id, None)
             self._gun_yaw_limits[bot_id] = \
                 ai_driver.gun_yaw_limits(descriptor)
-            if bot_id not in self._gun_states:
-                self._gun_states[bot_id] = _BotGunState(
-                    descriptor, raw.get('fire_seq', 0),
-                    _critical_factor(raw, descriptor, 'dispersion'),
-                    crew_level)
-                if restoring_authority:
-                    if ('reload_time' not in raw or
-                            'reload_duration' not in raw):
-                        raise ValueError(
-                            'authority manifest has no bot reload progress')
-                    reload_factor = _critical_factor(
-                        raw, descriptor, 'reload')
-                    self._gun_states[bot_id].restore_fire_seq(
-                        raw.get('fire_seq', 0),
-                        _critical_factor(
-                            raw, descriptor, 'dispersion'),
-                        raw.get('reload_time'),
-                        raw.get('reload_duration'), reload_factor,
-                        raw.get('clip'), raw.get('clip_size'))
-            else:
-                self._gun_states[bot_id].adopt_descriptor(descriptor)
+            gun_state = _BotGunState(descriptor, crew_level=crew_level)
+            self._gun_states[bot_id] = gun_state
             self._physics_params[bot_id] = _bot_physics_params(
                 descriptor, crew_level)
             self._turn_speeds[bot_id] = 0.0
@@ -4051,28 +3585,20 @@ class BotRuntime(object):
                 profile['ammo_ratios'] = list(values['ammo_ratios'])
             if 'ammo_limit' in values:profile['ammo_limit'] = values['ammo_limit']
             route = {}
-            max_health = max(1, int(getattr(descriptor, 'maxHealth',
-                                            raw.get('max_health', 1000))))
-            health = max(0, min(
-                int(_number(raw.get('health'), max_health)), max_health))
-            self.states.setdefault(bot_id, {
+            max_health = max(1, int(getattr(descriptor, 'maxHealth', 1000)))
+            state = {
                 'id': bot_id, 'team': int(raw.get('team', 1)),
                 'slot': int(raw.get('slot', 0)), 'name': raw.get('name', 'Bot'),
                 'vehicle': vehicle_name,
-                'x': _number(raw.get('x'), spawn[0]),
-                'y': _number(raw.get('y'), spawn[1]),
-                'z': _number(raw.get('z'), spawn[2]),
-                'yaw': _number(raw.get('yaw'), spawn_yaw),
-                'aim_yaw': _number(raw.get('yaw'), spawn_yaw),
+                'x': float(spawn[0]), 'y': float(spawn[1]),
+                'z': float(spawn[2]),
+                'yaw': float(spawn_yaw), 'aim_yaw': float(spawn_yaw),
                 'turret_yaw': 0.0, 'gun_pitch': 0.0,
                 'desired_gun_pitch': 0.0,
                 'gun_aligned': False, 'hull_aiming': False,
-                'health': health, 'max_health': max_health,
-                'alive': bool(raw.get('alive', health > 0)) and health > 0,
-                'fire_seq': max(0, int(_number(raw.get('fire_seq'), 0))),
-                'shell_index': max(0, min(
-                    int(_number(raw.get('shell_index'), 0)), 9)),
-                'speed': _number(raw.get('speed')),
+                'health': max_health, 'max_health': max_health,
+                'alive': True, 'fire_seq': 0, 'shell_index': 0,
+                'speed': 0.0,
                 'movement_dir': 0, 'rotation_dir': 0,
                 'move_speed': _forward_speed(descriptor),
                 'view_range': self._cache_vision_range(bot_id, descriptor),
@@ -4081,27 +3607,23 @@ class BotRuntime(object):
                 'mass': self._physics_params[bot_id]['mass'],
                 'ram_profile': tank_collision.descriptor_ram_profile(
                     descriptor),
-                'ram_motion': ram_motion.normalize(raw.get('ram_motion', [])),
-                '_ram_motion_seq': max([r[1] for r in raw.get('ram_motion', [])] or [0]),
+                'ram_motion': [], '_ram_motion_seq': 0,
                 'push_x': 0.0, 'push_z': 0.0,
                 'air_lateral_x': 0.0, 'air_lateral_z': 0.0,
                 'slide_speed': 0.0,
                 'vertical_speed': 0.0, 'airborne': False,
                 'grounded_once': False, 'last_drive_pitch': 0.0,
-                'pitch': _number(raw.get('pitch')),
-                'roll': _number(raw.get('roll')),
-                'terrain_pitch': _number(raw.get('pitch')),
+                'pitch': 0.0, 'roll': 0.0, 'terrain_pitch': 0.0,
                 'suspension_pitch_velocity': 0.0,
                 'suspension_roll_velocity': 0.0,
                 '_suspension_support_vertical_speed': 0.0,
                 'suspension_pitch': 0.0,
-                'siege_state': siege_state,
-                'siege_time_left_ms': wire_time,
-                '_siege_time_left': siege_time_left,
-                'siege_transition_total_ms': wire_total,
-                '_siege_transition_total': siege_transition_total,
-                '_siege_intent': (
-                    siege_state == siege_mechanics.ENABLED),
+                'siege_state': siege_mechanics.DISABLED,
+                'siege_time_left_ms': 0,
+                '_siege_time_left': 0.0,
+                'siege_transition_total_ms': 0,
+                '_siege_transition_total': 0.0,
+                '_siege_intent': False,
                 '_siege_intent_elapsed': 0.0,
                 '_drown_check': 0.0,
                 '_drown_time': 0.0,
@@ -4110,100 +3632,36 @@ class BotRuntime(object):
                 '_overturn_time': 0.0,
                 '_overturn_level': 0,
                 '_overturned': False,
-                'stun_end_server_time_ms': max(0, int(_number(
-                    raw.get('stun_end_server_time_ms'), 0))),
+                'stun_end_server_time_ms': 0,
                 '_stun_until_equipment_time': self._equipment_now,
-                'critical': (dict(raw.get('critical'))
-                             if isinstance(raw.get('critical'), dict) else {}),
-                'combat_revision': max(0, int(_number(
-                    raw.get('combat_revision'), 0))),
-                'combat_base_revision': max(0, int(_number(
-                    raw.get('combat_base_revision'), 0))),
-                'combat_ack_seq': max(0, int(_number(
-                    raw.get('combat_ack_seq'), 0))),
-                'combat_fire_elapsed': round(max(0.0, min(
-                    FIRE_DURATION_SECONDS, _number(
-                        raw.get('combat_fire_elapsed'), 0.0))), 6),
-                'combat_fire_timer': round(max(0.0, min(
-                    FIRE_TICK_SECONDS - 0.000001, _number(
-                        raw.get('combat_fire_timer'), 0.0))), 6),
+                'critical': {},
+                'combat_revision': 0, 'combat_base_revision': 0,
+                'combat_ack_seq': 0,
+                'combat_fire_elapsed': 0.0, 'combat_fire_timer': 0.0,
                 'profile': profile, 'route': route,
-            })
-            gun_state = self._gun_states[bot_id]
-            state = self.states[bot_id]
-            state.setdefault('_overturn_check', 0.0)
-            state.setdefault('_overturn_time', 0.0)
-            state.setdefault('_overturn_level', 0)
-            if self.bot_descriptor_resolver is not None:
-                from gui.mods.offline_lan_0922 import bot_fittings
-                state['fitting'] = bot_fittings.context(descriptor)['wire']
-            state.setdefault('_overturned', False)
-            self._observe_bot_stun(
-                state, raw, max(0, int(_number(
-                    message.get('server_time_ms'), 0))))
-            self._install_bot_equipments(
-                bot_id, raw.get('equipment_states')
-                if 'equipment_states' in raw else None,
-                canonical_restore=authority_handoff)
+            }
+            self.states[bot_id] = state
+            state['fitting'] = bot_fittings.context(descriptor)['wire']
+            self._install_bot_equipments(bot_id)
             self._publish_equipment_state(state)
-            state['siege_state'] = siege_state
-            state['siege_time_left_ms'] = wire_time
-            state['_siege_time_left'] = siege_time_left
-            state['siege_transition_total_ms'] = wire_total
-            state['_siege_transition_total'] = siege_transition_total
-            state['_siege_intent'] = (
-                siege_state == siege_mechanics.ENABLED)
-            state['_siege_intent_elapsed'] = 0.0
-            ammo_state = self._ammo_states.get(bot_id)
-            if ammo_state is None:
-                ammo_state = _BotAmmoState(descriptor, profile, raw)
-                self._ammo_states[bot_id] = ammo_state
-            elif authority_handoff:
-                ammo_state.restore(raw)
-                if ('reload_time' not in raw or
-                        'reload_duration' not in raw):
-                    raise ValueError(
-                        'authority manifest has no bot reload progress')
-                reload_factor = _critical_factor(
-                    raw, descriptor, 'reload')
-                gun_state.restore_fire_seq(
-                    max(int(state.get('fire_seq', 0)),
-                        int(_number(raw.get('fire_seq', 0)))),
-                    _critical_factor(raw, descriptor, 'dispersion'),
-                    raw.get('reload_time'), raw.get('reload_duration'),
-                    reload_factor, raw.get('clip'), raw.get('clip_size'))
+            ammo_state = _BotAmmoState(descriptor, profile)
+            self._ammo_states[bot_id] = ammo_state
             ammo_state.publish(state)
-            burst_state = self._burst_states.get(bot_id)
-            if burst_state is None:
-                burst_state = burst_mechanics.BurstClock()
-                self._burst_states[bot_id] = burst_state
-            if restoring_authority:
-                restored = burst_state.restore(
-                    raw, state.get('fire_seq', 0))
-                if restored:
-                    gun_state._burst_remaining = max(
-                        0, burst_state.count - burst_state.next_index)
-                else:
-                    burst_state.cancel(0)
+            burst_state = burst_mechanics.BurstClock()
+            self._burst_states[bot_id] = burst_state
             burst_state.publish(state)
-            if authority_handoff:
-                self._apply_authority_takeover_motion(state, raw)
-            sync = self._combat_sync_state(state)
-            if authority_handoff:
-                sync['authority_handoff_pending'] = True
+            self._combat_sync_state(state)
             reload_factor = _critical_factor(state, descriptor, 'reload')
             state['clip_size'] = gun_state.clip_size
             state['ammo_magazine_started'] = gun_state.reload_kind == 'intra'
             state['clip'] = gun_state.clip
             state['reload_time'] = gun_state.remaining(reload_factor)
             state['reload_duration'] = gun_state.duration(reload_factor)
-        configure_boundary=getattr(self.navigator,'set_boundary_body',None)
-        if callable(configure_boundary):
-            for state in self._ordered_states():
-                configure_boundary(state['id'],_position(state),state['yaw'],
-                    state['half_length'],state['half_width'])
-        self._prepare_user_routes(message, restoring_authority)
-        self._prepare_initial_spg_positions(message, restoring_authority)
+        for state in self._ordered_states():
+            self.navigator.set_boundary_body(state['id'],_position(state),state['yaw'],
+                state['half_length'],state['half_width'])
+        self._prepare_user_routes(message)
+        self._prepare_initial_spg_positions(message)
         self._ensure_native_simulation()
         bots = [self._manifest_entry(state)
                 for state in self._ordered_states()]
@@ -4215,40 +3673,24 @@ class BotRuntime(object):
             outgoing['player_collision_profiles'] = (
                 player_collision_profiles)
         self._pending_manifest = copy.deepcopy(outgoing)
-        self._pending_manifest_round_id = self.round_id
         self._pending_manifest_authority_id = self.authority_id
         return [copy.deepcopy(self._pending_manifest)]
 
-    def _prepare_user_routes(self, message, restoring):
+    def _prepare_user_routes(self, message):
         name = tactical_maps.normalize_map_name(message.get('map', ''))
         states = list(self._ordered_states())
-        if restoring:
-            plans = {}
-            for raw in message.get('bot_manifest') or ():
-                route = raw.get('route') or {}
-                if raw['id'] not in self.states:
-                    continue
-                # The published lottery result is authoritative, including an
-                # empty route. A takeover must not draw or rebind geometry.
-                restored = copy.deepcopy(route) if route.get('waypoints') else None
-                if restored is not None:
-                    restored['waypoints'] = tuple((p['x'], p['z'], bool(p.get('hold')))
-                                                  for p in route['waypoints'])
-                plans[raw['id']] = restored
-            outcomes = dict((actor, 'restored') for actor in plans)
-        else:
-            # Training rooms allocate Bot routes exactly like standard battles.
-            self._initial_allocation_seed = random.SystemRandom().getrandbits(64)
-            plans, outcomes, unused_usage = bot_tactics_runtime.assign_initial_routes(
-                self._bot_tactics, name, self.baked_graph, states, self._route_catalog,
-                self._initial_allocation_seed)
+        # Training rooms allocate Bot routes exactly like standard battles.
+        self._initial_allocation_seed = random.SystemRandom().getrandbits(64)
+        plans, outcomes, unused_usage = bot_tactics_runtime.assign_initial_routes(
+            self._bot_tactics, name, self.baked_graph, states, self._route_catalog,
+            self._initial_allocation_seed)
         for actor, status in sorted(outcomes.items()):
             if actor in plans:
                 self.states[actor]['route'] = plans[actor]
             sys.stdout.write('[Offline LAN 0.9.22] BOT TACTICS route bot=%d map=%s status=%s id=%s\n' % (
                 actor, name, status, (plans.get(actor) or {}).get('id', 'auto_navigation')))
 
-    def _prepare_initial_spg_positions(self, message, restoring_authority):
+    def _prepare_initial_spg_positions(self, message):
         """Own initial placement once; publish the same plan with the roster.
 
         This never changes spawn poses or ordinary route endpoints. The server
@@ -4257,31 +3699,14 @@ class BotRuntime(object):
         """
         map_name = tactical_maps.normalize_map_name(message.get('map', ''))
         states = list(self._ordered_states())
-        if restoring_authority:
-            canonical = dict((int(raw['id']), raw) for raw in
-                             (message.get('bot_manifest') or ())
-                             if isinstance(raw, dict) and raw.get('id') is not None)
-            for state in states:
-                if (state.get('profile') or {}).get('class_tag') != 'SPG':
-                    continue
-                raw = canonical.get(state['id'], {})
-                plan = spg_positions.canonical_plan(
-                    raw.get('spg_initial'), map_name, state.get('vehicle'), team=state.get('team'), tactics=self._bot_tactics)
-                if plan is not None:
-                    state['_spg_initial'] = plan
-                    state['_spg_initial_status'] = 'restored'
-                else:
-                    state.pop('_spg_initial', None)
-                    state['_spg_initial_status'] = 'restored_without_library_plan'
-            return
         try:
             plans, outcomes = spg_positions.assign_initial_positions(
                 map_name, self.baked_graph, states,
-                allocation_seed=getattr(self, '_initial_allocation_seed', None),
+                allocation_seed=self._initial_allocation_seed,
                 deleted_positions=bot_tactics.map_settings(self._bot_tactics, map_name).get('deleted_positions', ()))
             manual, manual_outcomes = bot_tactics_runtime.assign_manual_positions(
                 self._bot_tactics, map_name, self.baked_graph, states,
-                allocation_seed=getattr(self, '_initial_allocation_seed', None),
+                allocation_seed=self._initial_allocation_seed,
                 paired_routes=self._route_catalog)
             for actor in manual_outcomes:
                 plans.pop(actor, None)
@@ -4315,7 +3740,6 @@ class BotRuntime(object):
         """Return one isolated copy of the current unsent manifest."""
         if (self._manifest_sent or self._pending_manifest is None or
                 not self.is_authority() or
-                self._pending_manifest_round_id != self.round_id or
                 self._pending_manifest_authority_id != self.authority_id):
             return None
         return copy.deepcopy(self._pending_manifest)
@@ -4324,7 +3748,6 @@ class BotRuntime(object):
         """Fence an unsent manifest at a round or authority boundary."""
         pending = self._pending_manifest is not None
         self._pending_manifest = None
-        self._pending_manifest_round_id = None
         self._pending_manifest_authority_id = None
         return pending
 
@@ -4333,13 +3756,11 @@ class BotRuntime(object):
         if (not isinstance(message, dict) or self._manifest_sent or
                 self._pending_manifest is None or
                 not self.is_authority() or
-                self._pending_manifest_round_id != self.round_id or
                 self._pending_manifest_authority_id != self.authority_id or
                 message != self._pending_manifest):
             return False
         self._manifest_sent = True
         self._pending_manifest = None
-        self._pending_manifest_round_id = None
         self._pending_manifest_authority_id = None
         return True
 
@@ -4365,7 +3786,6 @@ class BotRuntime(object):
                 'base_revision': base_revision,
                 'server_tick': -1,
                 'unpublished_steps': [],
-                'authority_handoff_pending': False,
             }
             self._combat_sync[bot_id] = sync
         state['combat_revision'] = sync['combat_revision']
@@ -4373,61 +3793,6 @@ class BotRuntime(object):
         state['combat_ack_seq'] = sync['acked_seq']
         state['combat_seq'] = sync['next_seq']
         return sync
-
-    def _apply_authority_takeover_motion(self, state, raw):
-        """Rebase one resumed authority on the server's canonical pose.
-
-        ``apply_snapshot`` deliberately never rewinds an active authority's
-        locally integrated pose.  The same rule cannot apply after authority
-        was lost: on handback the merged manifest is the only canonical pose
-        boundary, and retaining the old local state rewinds the battle to the
-        point where this client stopped simulating.  Copy only pose, aim and
-        motion here; combat continues through the existing revision/ack
-        reconciliation below.
-        """
-        yaw = _number(raw.get('yaw'), state.get('yaw'))
-        aim_yaw = _number(raw.get('aim_yaw'), yaw)
-        gun_pitch = _number(raw.get('gun_pitch'), 0.0)
-        state['x'] = _number(raw.get('x'), state.get('x'))
-        state['y'] = _number(raw.get('y'), state.get('y'))
-        state['z'] = _number(raw.get('z'), state.get('z'))
-        state['yaw'] = yaw
-        state['aim_yaw'] = aim_yaw
-        state['turret_yaw'] = _number(raw.get('turret_yaw'),
-            _angle_delta(aim_yaw, yaw))
-        state['gun_pitch'] = gun_pitch
-        state['desired_gun_pitch'] = gun_pitch
-        state['pitch'] = _number(raw.get('pitch'), state.get('pitch'))
-        state['roll'] = _number(raw.get('roll'), state.get('roll'))
-        state['terrain_pitch'] = state['pitch']
-        state['suspension_pitch'] = 0.0
-        state['gun_aligned'] = False
-        state['hull_aiming'] = False
-        # Current LAN snapshots carry intent but not a velocity magnitude.
-        # Resume from rest unless a later protocol explicitly supplies one;
-        # stale pre-handoff momentum is not server-canonical state.
-        state['speed'] = _number(raw.get('speed'), 0.0)
-        state['_contact_forward_speed'] = 0.0
-        state['service_brake'] = bool(raw.get('service_brake', False))
-        state['_direction_command'] = _number(raw.get('movement_dir'))
-        movement = _number(raw.get('movement_dir'))
-        rotation = _number(raw.get('rotation_dir'))
-        state['movement_dir'] = (
-            1 if movement > 0.01 else (-1 if movement < -0.01 else 0))
-        state['rotation_dir'] = (
-            1 if rotation > 0.01 else (-1 if rotation < -0.01 else 0))
-        state['push_x'] = _number(raw.get('push_x'))
-        state['push_z'] = _number(raw.get('push_z'))
-        state['contact_push_acks'] = copy.deepcopy(raw.get('contact_push_acks', []))
-        state['ram_motion'] = ram_motion.normalize(raw.get('ram_motion', []))
-        state['_ram_motion_seq'] = max([row[1] for row in state['ram_motion']] or [0])
-        state['push_yaw'] = _number(raw.get('push_yaw'))
-        state['vertical_speed'] = 0.0
-        state['airborne'] = bool(raw.get('airborne', False))
-        self._reset_bot_suspension_state(state, reset_grounded=True)
-        state['last_drive_pitch'] = 0.0
-        self._turn_speeds[int(state['id'])] = 0.0
-        return True
 
     @observed('bot.combat_pack')
     def _mark_combat_publication(self, state):
@@ -4521,55 +3886,11 @@ class BotRuntime(object):
                 if pending['seq'] == acked_seq:
                     acknowledged = pending
                     break
-        handoff_pending = sync.get('authority_handoff_pending', False)
-        handoff_new_base = (
-            handoff_pending and
-            base_revision > sync['base_revision'])
-        handoff_same_base_overlap = (
-            handoff_pending and
-            base_revision == sync['base_revision'] and
-            acked_seq > sync['acked_seq'] and
-            (acked_seq > sync['next_seq'] or
-             (acknowledged is not None and
-              acknowledged['signature'] != signature)))
-        handoff_canonical_reset = (
-            handoff_new_base or handoff_same_base_overlap)
         if (revision < sync['combat_revision'] or
                 base_revision < sync['base_revision'] or
                 acked_seq < sync['acked_seq'] or
-                (acked_seq > sync['next_seq'] and
-                 not handoff_canonical_reset)):
+                acked_seq > sync['next_seq']):
             raise ValueError('server bot combat revision moved backwards')
-
-        if handoff_canonical_reset:
-            if revision <= sync['combat_revision']:
-                raise ValueError('server bot combat handoff ack is inconsistent')
-            # A promoted authority may start from the last snapshot it consumed
-            # while the server has already accepted later publications from the
-            # old authority.  Those sequence numbers overlap any work started
-            # locally during the promotion window.  A new base also makes every
-            # local pending step a derivative of the superseded baseline, so no
-            # step can be identified safely for replay.  Treat either case as
-            # an explicit canonical handoff reset and resume after the server
-            # ack.
-            _apply_combat_record(state, candidate_record)
-            sync['server_signature'] = signature
-            sync['server_combat'] = candidate_record
-            sync['published_signature'] = signature
-            sync['pending'] = []
-            sync['unpublished_steps'] = []
-            sync['next_seq'] = acked_seq
-            sync['acked_seq'] = acked_seq
-            sync['combat_revision'] = revision
-            sync['base_revision'] = base_revision
-            sync['authority_handoff_pending'] = False
-            state['combat_revision'] = revision
-            state['combat_base_revision'] = base_revision
-            state['combat_ack_seq'] = acked_seq
-            state['combat_seq'] = acked_seq
-            if server_tick is not None:
-                sync['server_tick'] = server_tick
-            return True
 
         if base_revision == sync['base_revision']:
             if acked_seq == sync['acked_seq']:
@@ -4585,10 +3906,6 @@ class BotRuntime(object):
                 sync['pending'] = [
                     pending for pending in sync['pending']
                     if pending['seq'] > acked_seq]
-                # A matching publication from this authority is an ordered
-                # barrier: no accepted state from the previous authority can
-                # remain unresolved after it.
-                sync['authority_handoff_pending'] = False
             sync['server_signature'] = signature
             sync['server_combat'] = candidate_record
             sync['acked_seq'] = acked_seq
@@ -4631,7 +3948,6 @@ class BotRuntime(object):
         sync['acked_seq'] = acked_seq
         sync['combat_revision'] = revision
         sync['base_revision'] = base_revision
-        sync['authority_handoff_pending'] = False
 
         for replay in replay_steps:
             replay_step, replay_now, replay_fire = replay[:3]
@@ -4786,8 +4102,8 @@ class BotRuntime(object):
         fire_payload = None
         if advance_fire:
             from gui.mods.offline_lan_0922 import bot_fittings, fire_model
-            decay = (bot_fittings.battle_factors(descriptor, state.get('critical'))['fire_decay_factor']
-                     if bot_fittings.context(descriptor) is not None else 0.57)
+            decay = bot_fittings.battle_factors(
+                descriptor, state.get('critical'))['fire_decay_factor']
             if was_on_fire and fire_elapsed == 0.0:
                 state['_fire_initial_scale'] = fire_model.ignition_scale()
                 critical_damage.report_fire_model(shadow, decay)
@@ -4988,61 +4304,14 @@ class BotRuntime(object):
             self._observe_bot_stun(
                 state, state, max(0, int(_number(
                     message.get('server_time_ms'), 0))))
-            previous_fire_seq = int(state.get('fire_seq', 0))
-            previous_shell_index = int(state.get('shell_index', 0))
-            incoming_fire_seq = max(
-                0, int(_number(raw.get('fire_seq'), 0)))
-            state['fire_seq'] = max(previous_fire_seq, incoming_fire_seq)
-            if incoming_fire_seq > previous_fire_seq:
-                gun_state = self._gun_states.get(state['id'])
-                if gun_state is not None:
-                    if ('reload_time' not in raw or
-                            'reload_duration' not in raw):
-                        raise ValueError(
-                            'bot snapshot has no reload progress')
-                    descriptor = self._descriptors.get(state['id'], {})
-                    gun_state.restore_fire_seq(
-                        incoming_fire_seq,
-                        _critical_factor(
-                            state, descriptor, 'dispersion'),
-                        raw.get('reload_time'), raw.get('reload_duration'),
-                        _critical_factor(state, descriptor, 'reload'),
-                        raw.get('clip'), raw.get('clip_size'))
-                    reload_factor = _critical_factor(
-                        state, descriptor, 'reload')
-                    state['ammo_magazine_started'] = gun_state.reload_kind == 'intra'
-                    state['clip'] = gun_state.clip
-                    state['reload_time'] = gun_state.remaining(reload_factor)
-                    state['reload_duration'] = gun_state.duration(
-                        reload_factor)
-            ammo_contract = all(name in raw for name in (
-                'ammo_remaining', 'shell_index', 'next_shell_index',
-                'ammo_reload_pending'))
-            ammo_state = self._ammo_states.get(state['id'])
-            if (incoming_fire_seq > previous_fire_seq and ammo_contract and
-                    ammo_state is not None):
-                ammo_state.restore(raw)
-                ammo_state.publish(state)
-            elif not ammo_contract:
-                # Compatibility for pre-ammunition snapshots. Current clients
-                # always carry the finite inventory contract.
-                state['shell_index'] = max(0, min(
-                    int(_number(raw.get('shell_index'),
-                                state.get('shell_index', 0))), 9))
-            if (incoming_fire_seq > previous_fire_seq or
-                    state['shell_index'] != previous_shell_index or
-                    not state['alive']):
-                self._cancel_artillery_intent(state['id'])
             if not state['alive']:
+                self._cancel_artillery_intent(state['id'])
                 self._friendly_repositions.pop(state['id'], None)
                 state['speed'] = 0.0
                 state['movement_dir'] = 0
                 state['rotation_dir'] = 0
                 state['target_kind'] = None
                 state['target_id'] = None
-            motion = self._native_motion_for(state['id'])
-            if motion is not None:
-                motion.patch_external(state['id'], ('terminal', 'velocity'))
 
     def _apply_orders(self, message):
         if not isinstance(message, dict) or 'bot_orders' not in message:
@@ -5141,17 +4410,17 @@ class BotRuntime(object):
                 'siege_time_left_ms', 'siege_transition_total_ms',
                 'equipment_states', 'stun_end_server_time_ms')
         result = dict((key, state[key]) for key in keys)
-        if state.get('fitting') is not None:
-            from gui.mods.offline_lan_0922 import bot_fittings
-            result['fitting'] = bot_fittings.canonical(state['fitting'])
+        from gui.mods.offline_lan_0922 import bot_fittings
+        result['fitting'] = bot_fittings.canonical(state['fitting'])
         if state.get('mass') is not None:
             result['stack_mass'] = float(state['mass'])
         result['profile'] = dict(result['profile'], parking_radius=math.hypot(
             float(state.get('half_length', 3.5)), float(state.get('half_width', 1.7))))
-        # The rating rides the manifest so a takeover installs the same
-        # gunner rather than re-rolling one from a preset mid-round.  The
-        # tier name rides with it because saved launcher profiles, the room
-        # panel and the server's own validation still speak that vocabulary.
+        # The rating rides the manifest so the server planner reads the gunner
+        # this authority installed instead of re-rolling one from a preset.
+        # The tier name rides with it because saved launcher profiles, the
+        # room panel and the server's own validation still speak that
+        # vocabulary.
         result['skill_rating'] = self.bot_rating(state['id'])
         result['skill'] = self.bot_skill(state['id'])
         descriptor = self._descriptors.get(state['id'], {})
@@ -5215,9 +4484,7 @@ class BotRuntime(object):
                 raise ValueError('player collision manifest identity is invalid')
             seen.add(player_id)
             snapshot = _player_effective_params(raw)
-            descriptor = (self.player_descriptor_resolver(raw)
-                          if callable(self.player_descriptor_resolver)
-                          else self.descriptor_resolver(vehicle_name))
+            descriptor = self.player_descriptor_resolver(raw)
             if descriptor is None or descriptor == {}:
                 raise ValueError(
                     'player collision manifest descriptor is unavailable')
@@ -5258,28 +4525,21 @@ class BotRuntime(object):
     def _spotting_profile(self, target, tick_cache=None):
         kind = target.get('kind')
         target_id = target.get('network_id', target.get('id', 0))
-        dynamic_key = None
-        if kind != 'bot':
+        if kind == 'bot':
+            critical = target.get('critical') or {}
+            dynamic_key = (tuple(sorted(critical.get('crew_ko') or ())),
+                           bool(critical.get('fire', False)))
+        else:
             snapshot = _player_effective_params(target, tick_cache)
             dynamic_key, unused_row = _player_dynamic_spotting(
                 snapshot, target)
-        if kind == 'bot':
-            from gui.mods.offline_lan_0922 import bot_fittings
-            descriptor = self._descriptors.get(int(target_id))
-            if bot_fittings.context(descriptor) is not None:
-                critical = target.get('critical') or {}
-                dynamic_key = (tuple(sorted(critical.get('crew_ko') or ())),
-                               bool(critical.get('fire', False)))
-        key = ((kind, int(target_id), dynamic_key) if kind == 'bot' and dynamic_key is not None else
-               (kind, int(target_id)) if kind == 'bot' else
-               (kind, int(target_id), dynamic_key))
+        key = (kind, int(target_id), dynamic_key)
         cached = self._spotting_profiles.get(key)
         if cached is not None:
             return cached
         if kind == 'bot':
             descriptor = self._descriptors.get(int(target_id), {})
-            profile = _bot_profile(
-                descriptor, self.bot_crew_level(target_id), target.get('critical'))
+            profile = _bot_profile(descriptor, target.get('critical'))
             cached = (_base_invisibility(descriptor, profile),
                       _shot_invisibility_factor(descriptor), profile)
         else:
@@ -5303,29 +4563,15 @@ class BotRuntime(object):
     def _bot_repair_factor(self, bot_id, descriptor):
         """A bot repairs at #1513's default-crew repair speed, like the player."""
         from gui.mods.offline_lan_0922 import bot_fittings
-        if bot_fittings.context(descriptor) is not None:
-            factors = bot_fittings.native_factors(
-                descriptor, (self.states.get(bot_id) or {}).get('critical'))
-            passive = self._equipment_passives.get(int(bot_id), {})
-            return loadout.modifiers(descriptor, factors=factors)['repair_factor'] * (
-                1.0 + max(0.0, passive.get('repairkitBonusValue', 0.0)))
-        cached = self._repair_factors.get(bot_id)
-        if cached is None:
-            cached = loadout.modifiers(
-                descriptor,
-                factors=_bot_default_crew_factors(
-                    descriptor, self.bot_crew_level(bot_id)))[
-                        'repair_factor']
-            passive = self._equipment_passives.get(int(bot_id), {})
-            cached *= 1.0 + max(
-                0.0, passive.get('repairkitBonusValue', 0.0))
-            self._repair_factors[bot_id] = cached
-        return cached
+        factors = bot_fittings.native_factors(
+            descriptor, (self.states.get(bot_id) or {}).get('critical'))
+        passive = self._equipment_passives.get(int(bot_id), {})
+        return loadout.modifiers(descriptor, factors=factors)['repair_factor'] * (
+            1.0 + max(0.0, passive.get('repairkitBonusValue', 0.0)))
 
     def _cache_vision_range(self, bot_id, descriptor):
         """Record this bot's moving and armed view ranges, return the moving one."""
-        moving, still, delay = _vision_range_pair(
-            descriptor, self.bot_crew_level(bot_id))
+        moving, still, delay = _vision_range_pair(descriptor)
         self._vision_ranges[int(bot_id)] = (moving, still, delay)
         return moving
 
@@ -5376,7 +4622,7 @@ class BotRuntime(object):
                 value = still
             else:
                 value = moving
-        descriptor = getattr(self, '_descriptors', {}).get(bot_id)
+        descriptor = self._descriptors.get(bot_id)
         if descriptor is None:
             return value
         return value * device_damage.clamp_vision_factor(
@@ -5404,7 +4650,7 @@ class BotRuntime(object):
         else:
             actor = int(source.get('id', 0))
             descriptor = self._descriptors.get(actor, {})
-            cache = getattr(self, '_radio_factor_cache', None)
+            cache = self._radio_factor_cache
             if cache is None:
                 cache = self._radio_factor_cache = {}
             crew_level = self.bot_crew_level(actor)
@@ -5456,10 +4702,6 @@ class BotRuntime(object):
             spotting.SPOT_MEMORY_SECONDS if duration is None else duration,
             self._target_pose_snapshot(target)
             if target_pose is None else target_pose)
-
-    def _recipient_contact(self, source, target_key, now):
-        return self._radio_network.contact(
-            self._radio_identity(source), tuple(target_key[-2:]), now)
 
     def _note_source_stillness(self, state, now):
         """Stamp when this bot stopped, so its own stereoscope can arm.
@@ -6716,19 +5958,6 @@ class BotRuntime(object):
         return (_number(cached_distance) + 1.0e-6 >=
                 _number(maximum_distance))
 
-    def motion_world_receipt_reusable(self, bot_id, position, travel_yaw,
-                                      speed, now, dt):
-        """Return whether the current exact hull rays reuse a typed receipt."""
-        cached = self._motion_probe_cache.get(int(bot_id))
-        if not isinstance(cached, dict):
-            return False
-        result = cached.get('result')
-        if not isinstance(result, dict) or not isinstance(
-                result.get('world_receipt'), dict):
-            return False
-        return self._motion_probe_reusable(
-            cached, position, travel_yaw, speed, now, False, dt)
-
     @observed('motion.corridor_check')
     def motion_world_corridor_reusable(self, bot_id, position, travel_yaw,
                                        speed, now, dt):
@@ -6822,9 +6051,7 @@ class BotRuntime(object):
         Planning callbacks do not commit poses or mutate the grid snapshot.
         The caller discards this dictionary before the next actor/decision.
         """
-        probe = getattr(grid, 'hull_pose_clear', None)
-        if not callable(probe):
-            return None, None
+        probe = grid.hull_pose_clear
         key = (id(grid), tuple(position), yaw, half_length, half_width)
         if key not in current_samples:
             current_samples[key] = bool(probe(position, yaw, half_length, half_width))
@@ -6918,32 +6145,13 @@ class BotRuntime(object):
             }
         return bodies, tank_collision.build_spatial_index(bodies)
 
-    def apply_native_pose(self, bot_id, position, yaw, speed):
-        """Feed a sampled #1513 WGVehiclePhysics pose back to the AI law."""
-        try:
-            state = self.states.get(int(bot_id))
-            if state is None:
-                return False
-            if isinstance(position, dict):
-                point = _boundary_point(position)
-            else:
-                point = (_number(position[0]), _number(position[1]),
-                         _number(position[2]))
-            state['x'], state['y'], state['z'] = point
-            state['yaw'] = _number(yaw, state.get('yaw', 0.0))
-            state['speed'] = _number(speed, state.get('speed', 0.0))
-            return True
-        except (TypeError, ValueError):
-            return False
-
     def _suspension_ground_value(
             self, x, z, minimum_y, maximum_y, flat_maximum_y=None):
         """Run and time one travel-bounded native suspension ray."""
         self._probe_totals[3] += 1
         probe_started = self._probe_started()
         try:
-            probe = self._suspension_ground_probe or self._wreck_ground_probe
-            return probe(
+            return self._wreck_ground_probe(
                 x, z, minimum_y, maximum_y, flat_maximum_y)
         finally:
             self._probe_finished(3, probe_started)
@@ -7040,7 +6248,7 @@ class BotRuntime(object):
         result = []
         probe_trace = []
         state['_pseudo_probe_trace'] = ()
-        probe = self._suspension_ground_probe or self._wreck_ground_probe
+        probe = self._wreck_ground_probe
         probe_owner = getattr(probe, '__self__', getattr(probe, 'im_self', None))
         for index, point in enumerate(points):
             x, z = point
@@ -7206,7 +6414,7 @@ class BotRuntime(object):
                     if receipt is not None:
                         receipt.update(result)
                         receipt['outcome'] = 'hit' if result['height'] is not None else 'unavailable'
-                    queries = getattr(self,'_basic_support_queries',None)
+                    queries = self._basic_support_queries
                     if queries is not None and len(queries)<16:queries.append(result)
                     return result['height']
                 if receipt is not None:
@@ -7320,40 +6528,6 @@ class BotRuntime(object):
             state, position, vehicle_physics.GROUND_FOLLOW_MIN)
         return bridge, centre
 
-    def _log_direction_flip(self, state, path_clear, motion_probe, now):
-        """Log rapid drive reversals with the corridor verdict behind them."""
-        if not self.debug_logging:
-            return False
-        direction = int(state.get('movement_dir', 0))
-        bot_id = state['id']
-        diary = self._flip_diary.get(bot_id)
-        if diary is None:
-            self._flip_diary[bot_id] = {
-                'dir': direction, 'changed': now, 'logged': -10.0}
-            return False
-        previous = diary['dir']
-        if direction == previous:
-            return False
-        elapsed = now - diary['changed']
-        diary['dir'] = direction
-        diary['changed'] = now
-        if (direction == 0 or previous == 0 or elapsed > 2.0 or
-                now - diary['logged'] < 1.0):
-            return False
-        diary['logged'] = now
-        verdict = 'none'
-        if isinstance(motion_probe, dict):
-            verdict = 'clear=%s collision=%s deferred=%s' % (
-                bool(motion_probe.get('clear')),
-                bool(motion_probe.get('collision')),
-                bool(motion_probe.get('deferred')))
-        print('[BOT FLIP] id=%s reversed %+d->%+d after %.2fs at '
-              '(%.1f,%.1f) path_clear=%s probe=%s' % (
-                  bot_id, previous, direction, elapsed,
-                  state.get('x', 0.0), state.get('z', 0.0),
-                  bool(path_clear), verdict))
-        return True
-
     @staticmethod
     def _record_planning_verdict(receipt, row):
         """Retain bounded witnesses and every reason count on the decision owner."""
@@ -7396,8 +6570,8 @@ class BotRuntime(object):
             return
         state['_route_connection_log_at'] = now + 3.0
         nav = self.navigator
-        local = getattr(nav, 'bot_states', {}).get(int(state['id']), {})
-        path = getattr(nav, 'paths', {}).get(local.get('path_key')) or ()
+        local = nav.bot_states.get(int(state['id']), {})
+        path = nav.paths.get(local.get('path_key')) or ()
         index = max(0, int(local.get('index', 0)))
         target = state.get('_navigation_target_receipt') or {}
         from .native_input_diagnostics import write_json_record
@@ -7443,13 +6617,12 @@ class BotRuntime(object):
         state['_recovery_pocket_log'] = (previous[0], previous[1], now)
         order = self._server_orders.get(state['id']) or {}
         attempt = order.get('route_attempt') or {}
-        driver = getattr(self.adapter, 'driver', None)
-        driver = getattr(driver, 'states', {}).get(state['id']) or {}
+        driver = self.adapter.driver.states.get(state['id']) or {}
         actions = (state.get('_execution_window') or {}).get('actions') or ()
         outcome = actions[-1].get('outcome', {}) if actions else {}
         handoff = state.get('_planner_blocked_handoff') or {}
         planning = command.get('planning_receipt') or {}
-        nav_state = getattr(self.navigator, 'bot_states', {}).get(int(state['id']), {})
+        nav_state = self.navigator.bot_states.get(int(state['id']), {})
         from .native_input_diagnostics import write_json_record
         write_json_record('BOT RECOVERY POCKET', dict(
             round=self.round_id, bot=state['id'], at=now,
@@ -7532,7 +6705,7 @@ class BotRuntime(object):
         state['_review_stall_count'] = state.get('_review_stall_count', 0) + 1
         order = self._server_orders.get(state['id']) or {}
         cached = self._decision_cache.get(state['id'])
-        search_times = getattr(self.navigator, 'search_times', {})
+        search_times = self.navigator.search_times
         probe = motion_probe if isinstance(motion_probe, dict) else {}
         from .native_input_diagnostics import validation_event
         validation_event('bot_stationary_control', battle_round=self.round_id,
@@ -7547,7 +6720,7 @@ class BotRuntime(object):
             path_clear=path_clear,
             probe=dict((key, probe.get(key)) for key in ('clear', 'collision', 'reason')),
             planner_age=now-cached[2] if cached is not None else None,
-            pending_jobs=len(getattr(self.navigator, 'searches', {})),
+            pending_jobs=len(self.navigator.searches),
             oldest_job_age=max(0., now-min(search_times.values())) if search_times else 0.,
             query_policy='existing_state_only')
 
@@ -7624,8 +6797,8 @@ class BotRuntime(object):
         probe = motion_probe if isinstance(motion_probe, dict) else {}
         strategic = self._server_orders.get(state['id']) or {}
         nav = self.navigator
-        nav_state = getattr(nav, 'bot_states', {}).get(int(state['id']), {})
-        path = getattr(nav, 'paths', {}).get(nav_state.get('path_key')) or ()
+        nav_state = nav.bot_states.get(int(state['id']), {})
+        path = nav.paths.get(nav_state.get('path_key')) or ()
         index = max(0, int(nav_state.get('index', 0)))
         navigation = {key: nav_state.get(key) for key in (
             'navigation_status', 'index', 'last_target', 'planned_goal',
@@ -7638,46 +6811,41 @@ class BotRuntime(object):
         navigation['grid'] = prebaked_navigation.graph_summary(self.baked_graph)
         navigation['local_fallback'] = dict(nav_state.get('local_fallback') or {})
         navigation['direct_fallback'] = dict(
-            getattr(nav, 'bot_direct_progress', {}).get(int(state['id']), {}).get(
+            nav.bot_direct_progress.get(int(state['id']), {}).get(
                 'local_fallback') or {})
         navigation['target_receipt'] = dict(state.get('_navigation_target_receipt') or {})
         navigation['target_history'] = list(state.get('_navigation_target_history') or ())
         lineage = state.get('_navigation_handoff_lineage') or {}
         navigation['handoff_lineage'] = dict(lineage)
         navigation['handoff_lineage']['events'] = list(lineage.get('events') or ())
-        navigation['pending_jobs'] = len(getattr(nav, 'searches', {}))
-        search_receipt = getattr(nav, 'bot_search_diagnostics', None)
-        if callable(search_receipt):
-            navigation['search_receipt'] = search_receipt(state['id'], position, now)
-            receipt = navigation['search_receipt']
-            navigation.update(actual_job_count=receipt['actual_job_count'],
-                actual_oldest_job_age_ms=receipt['actual_oldest_job_age_ms'])
-        grid = getattr(nav, 'grid', None)
-        if grid is not None:
-            navigation['current_cell'] = grid.cell_for(position)
-            navigation['current_cell_height'] = grid._baked_cell_height(
-                navigation['current_cell']) if grid.prebaked else None
-            navigation['native_review_cells'] = len(grid._native_review_cells)
+        navigation['pending_jobs'] = len(nav.searches)
+        navigation['search_receipt'] = nav.bot_search_diagnostics(state['id'], position, now)
+        receipt = navigation['search_receipt']
+        navigation.update(actual_job_count=receipt['actual_job_count'],
+            actual_oldest_job_age_ms=receipt['actual_oldest_job_age_ms'])
+        grid = nav.grid
+        navigation['current_cell'] = grid.cell_for(position)
+        navigation['current_cell_height'] = grid._baked_cell_height(
+            navigation['current_cell'])
+        navigation['native_review_cells'] = len(grid._native_review_cells)
         navigation['pending_ms'] = int(max(0.0, now - _number(
             nav_state.get('pending_since'), now)) * 1000.0)
         navigation['request_wait_ms'] = navigation['pending_ms']
         navigation['pending_ms_basis'] = 'request_wait_not_task_age'
-        search_times = getattr(nav, 'search_times', {})
+        search_times = nav.search_times
         navigation['oldest_job_age'] = max(0.0, now - min(search_times.values())) if search_times else 0.0
-        grid = getattr(nav, 'grid', None)
-        if grid is not None and getattr(grid, 'prebaked', False):
-            cells = []
-            center = grid.cell_for(position)
-            for dx in (-1, 0, 1):
-                for dz in (-1, 0, 1):
-                    cell = (center[0] + dx, center[1] + dz)
-                    flat = grid._baked_flat_index(cell)
-                    cells.append(dict(cell=cell,
-                        height=grid._baked_cell_height(cell),
-                        links=grid._baked_links[flat] if flat is not None else None,
-                        hazards=grid._baked_hazards[flat] if flat is not None else None))
-            navigation['nearby_cells'] = cells
-        driver_state = getattr(getattr(getattr(self, 'adapter', None), 'driver', None), 'states', {}).get(int(state['id']), {})
+        cells = []
+        center = grid.cell_for(position)
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                cell = (center[0] + dx, center[1] + dz)
+                flat = grid._baked_flat_index(cell)
+                cells.append(dict(cell=cell,
+                    height=grid._baked_cell_height(cell),
+                    links=grid._baked_links[flat] if flat is not None else None,
+                    hazards=grid._baked_hazards[flat] if flat is not None else None))
+        navigation['nearby_cells'] = cells
+        driver_state = self.adapter.driver.states.get(int(state['id']), {})
         driver_trace = {key: driver_state.get(key) for key in (
             'clock', 'stuck_time', 'recovery_time', 'recovery_count',
             'alignment_target', 'heading_progress_yaw', 'best_heading_error',
@@ -7739,7 +6907,6 @@ class BotRuntime(object):
         state['_motion_stall_pending'] = {
             'id': int(state['id']), 'vehicle': state.get('vehicle'), 'at': now,
             'round_id': self.round_id,
-            'native_motion': bool(self.native_motion),
             'navigation': navigation, 'driver': driver_trace,
             'planning_verdicts': list(state.get('_planning_verdicts') or ()),
             'motion_probe_evidence': dict(probe),
@@ -7866,7 +7033,7 @@ class BotRuntime(object):
                   strategic.get('target_kind'), strategic.get('target_id'),
                   command.get('fire_allowed'), state.get('gun_aligned'),
                   state.get('fire_seq'), state.get('reload_time'),
-                  getattr(self, '_shot_los_cache', {}).get((state['id'],
+                  self._shot_los_cache.get((state['id'],
                       strategic.get('target_kind'), strategic.get('target_id')))))
 
     @staticmethod
@@ -8072,11 +7239,11 @@ class BotRuntime(object):
         if now-anchor[1] < 15.0 or now-state.get('_recovery_summary_logged', -1e9) < 30.0:
             return
         state['_recovery_summary_logged'] = now
-        driver = getattr(getattr(getattr(self, 'adapter', None), 'driver', None), 'states', {}).get(int(state['id']), {})
+        driver = self.adapter.driver.states.get(int(state['id']), {})
         nearby = sorted((_distance(position, _position(other)), int(other['id']), other)
                         for other in self.states.values()
                         if other['id'] != state['id'] and _distance(position, _position(other)) <= 12.0)
-        nav = getattr(getattr(self, 'navigator', None), 'bot_states', {}).get(int(state['id']), {})
+        nav = self.navigator.bot_states.get(int(state['id']), {})
         from .native_input_diagnostics import write_json_record
         write_json_record('BOT RECOVERY SUMMARY', dict(
             round=self.round_id, id=state['id'], vehicle=state.get('vehicle'),
@@ -8098,7 +7265,7 @@ class BotRuntime(object):
 
     def _queue_navigation_surface_trace(self, state, trace, now):
         # Observation only: never pass these results back to navigation/support.
-        if not callable(getattr(self, '_navigation_surface_probe', None)):
+        if not callable(self._navigation_surface_probe):
             return
         queue = self._navigation_surface_queue
         if any(row['id'] == state['id'] for row in queue):
@@ -8159,8 +7326,8 @@ class BotRuntime(object):
 
     def _reset_planning_observers(self):
         # An invalidated observer must not leave a far command lease behind.
-        intervals = getattr(self, '_planning_decision_intervals', {})
-        for bot_id, cached in list(getattr(self, '_decision_cache', {}).items()):
+        intervals = self._planning_decision_intervals
+        for bot_id, cached in list(self._decision_cache.items()):
             if (len(cached) >= 6 and
                     intervals.get(bot_id, DECISION_SECONDS) > DECISION_SECONDS):
                 self._decision_cache[bot_id] = (
@@ -8303,7 +7470,6 @@ class BotRuntime(object):
     def _report_blocked_planner(self, position, command, samples, state=None, now=None,
                                 verdicts=None, observation_interval=0.0):
         """Do not wait for movement when the driver already proved a wall."""
-        report = getattr(self.navigator, 'report_blocked_plan', None)
         target = command.get('move_position')
         diagnostic = detailed_enabled()
         if state is not None and not diagnostic:
@@ -8325,7 +7491,8 @@ class BotRuntime(object):
                    not sample.get('deferred') and
                    not sample.get('probe_failed')
                    for sample in samples.values())
-        reviewed = bool(static_refusal and callable(report) and report(position, target))
+        reviewed = bool(static_refusal and
+                        self.navigator.report_blocked_plan(position, target))
         # A local driver may refuse every action before physical motion runs.
         # Those authoritative body-sweep receipts are not direction samples.
         # Feed them into the existing per-Bot retry/edge lifecycle, without
@@ -8420,12 +7587,10 @@ class BotRuntime(object):
                 for sample in arc.get('samples', ())) for arc in arcs))
         exhausted = exhausted or mixed_exhausted or arc_exhausted
         if (hard or remembered_rotation or exhausted) and state is not None and now is not None:
-            feedback = getattr(self.navigator, 'report_blocked_local_action', None)
-            if callable(feedback):
-                private = bool(feedback(state['id'], position, target, heading, now,
-                                        observation_interval))
+            private = bool(self.navigator.report_blocked_local_action(
+                state['id'], position, target, heading, now, observation_interval))
         if state is not None and diagnostic:
-            nav_state = getattr(self.navigator, 'bot_states', {}).get(int(state['id']), {})
+            nav_state = self.navigator.bot_states.get(int(state['id']), {})
             refusal_counts = {}
             for row in verdicts or ():
                 if row.get('clear') is not True:
@@ -8501,14 +7666,12 @@ class BotRuntime(object):
             if evidence is not None:
                 evidence['planner_reason'] = 'wet_escape' if wet_escape else 'capability_mismatch'
             return None
-        navigator = self.navigator
-        grid = getattr(navigator, 'grid', None)
+        grid = self.navigator.grid
         graph = self.baked_graph
         bake = graph.get('bake') if isinstance(graph, dict) else None
         clearance_radii = (bake.get('edge_clearance_radii')
                            if isinstance(bake, dict) else ())
-        if (grid is None or not getattr(grid, 'prebaked', False) or
-                not isinstance(bake, dict) or
+        if (not isinstance(bake, dict) or
                 _number(bake.get('vehicle_half_width')) < 2.15 or
                 not isinstance(clearance_radii, (list, tuple)) or
                 max([_number(value) for value in clearance_radii] or [0.0]) <
@@ -8525,7 +7688,7 @@ class BotRuntime(object):
             # rejects valid four-metre turns in tight spawn exits even though the
             # navigator explicitly selected that adjacent linked cell. The native
             # motion gate and per-frame hull sweep still prove realised travel.
-            distance = max(1.0, _number(getattr(grid, 'cell_size', 1.0)))
+            distance = max(1.0, _number(grid.cell_size))
             local = prebaked_navigation.local_cell_at(graph, position)
             if local is not None:
                 distance = max(1.0, _number(local[0]['cell_size']))
@@ -8576,7 +7739,7 @@ class BotRuntime(object):
     @timed('bot.slope')
     def _update_slope_pose(self, state, allow_ungrounded=False, force_sample=False):
         """Publish one terminal receipt even for cached and skipped refreshes."""
-        now = getattr(self, '_contact_now', None)
+        now = self._contact_now
         state['_slope_refresh_sequence'] = state.get('_slope_refresh_sequence', 0) + 1
         before = self._turret_state_pose(state)
         previous = state.get('_basic_slope_samples') or {}
@@ -8611,7 +7774,7 @@ class BotRuntime(object):
         refresh = state['_slope_pose_refresh']
         # The ten-spring solver already owns authoritative pitch and roll.
         # A later staggered presentation sample must not overwrite that pose.
-        if getattr(self, '_suspension_params', {}).get(
+        if self._suspension_params.get(
                 int(state.get('id', -1))) is not None:
             refresh['reason'] = 'detailed_solver_owns_pose'
             return False
@@ -8652,7 +7815,7 @@ class BotRuntime(object):
             state['_slope_pose_attempt'] = state.get('_slope_pose_attempt', 0) + 1
             slope_receipt = {}
             refresh['attempted_samples'] = slope_receipt
-            slope_receipt['sampled_at'] = getattr(self, '_contact_now', None)
+            slope_receipt['sampled_at'] = self._contact_now
             def probe(px, pz, hint):
                 query = dict(name=('front', 'rear', 'right', 'left')[len(refresh['queries'])])
                 refresh['queries'].append(query)
@@ -8731,7 +7894,7 @@ class BotRuntime(object):
 
     def _reorient_basic_ground_pose(self, state):
         if (state.get('airborne') or not state.get('grounded_once') or
-                getattr(self, '_suspension_params', {}).get(int(state['id'])) is not None):
+                self._suspension_params.get(int(state['id'])) is not None):
             return False
         old_yaw = state.get('_basic_slope_basis_yaw')
         if old_yaw is None or abs(_angle_delta(state['yaw'], old_yaw)) < 1.e-9:
@@ -8768,7 +7931,7 @@ class BotRuntime(object):
         return True
 
     def _report_basic_slope_pose(self, state, before, after, accepted, phase):
-        now = getattr(self, '_contact_now', None)
+        now = self._contact_now
         log_key = '_basic_slope_pose_log_at_' + phase
         if now is None or now < state.get(log_key, -1.e30):
             return
@@ -8885,15 +8048,12 @@ class BotRuntime(object):
         """Forget a command whose committed pose hit a real obstacle."""
         self._decision_cache.pop(bot_id, None)
         self._motion_probe_cache.pop(bot_id, None)
-        driver = getattr(self.adapter, 'driver', None)
-        remember = getattr(driver, 'remember_failure', None)
-        if callable(remember):
-            state = self.states.get(bot_id) or {}
-            remember(bot_id, attempted_yaw, 5.0, dict(
-                source=source, origin=_position(state),
-                distance=0.0, speed=state.get('speed'),
-                hull_yaw=state.get('yaw'), pitch=BotRuntime._terrain_pitch(state),
-                roll=state.get('roll')))
+        state = self.states.get(bot_id) or {}
+        self.adapter.driver.remember_failure(bot_id, attempted_yaw, 5.0, dict(
+            source=source, origin=_position(state),
+            distance=0.0, speed=state.get('speed'),
+            hull_yaw=state.get('yaw'), pitch=BotRuntime._terrain_pitch(state),
+            roll=state.get('roll')))
 
     def _apply_bot_fall_damage(self, state, impact_speed):
         """Apply the shared landing law to one hidden-worker Bot."""
@@ -8927,12 +8087,12 @@ class BotRuntime(object):
             contacts=contacts if (witnesses or ground_observed) and callable(self.impact_contacts_resolver) else [],
             critical=state.get('critical'), position=_position(state)))
         before_health = int(state.get('health', maximum))
-        stack_impact = getattr(self,'stack_impact',None)
+        stack_impact = self.stack_impact
         struck_vehicle = False
         if callable(stack_impact):
             struck_vehicle = stack_impact(state,impact_speed,min(before_health,damage))
         health = max(0, before_health - damage)
-        totals = getattr(self, '_environment_fall_totals', {})
+        totals = self._environment_fall_totals
         self._environment_fall_totals = totals
         totals[state['id']] = totals.get(state['id'], 0) + before_health - health
         state['health'] = health
@@ -8985,7 +8145,7 @@ class BotRuntime(object):
         damage = self._apply_bot_fall_damage(state, impact_speed)
         # The turret transaction queues the impact above and returns zero.
         # Mark it only here, after that transaction actually spends HP.
-        commit = getattr(self, 'stack_impact_commit', None)
+        commit = self.stack_impact_commit
         if callable(commit):
             commit(state, damage)
         return damage
@@ -9092,7 +8252,7 @@ class BotRuntime(object):
         """
         state['_support_repair_elapsed'] = state.get('_support_repair_elapsed', 0.0) + max(0.0, step)
         if (state['_support_repair_elapsed'] < 1.0 or
-                getattr(self, '_support_repair_budget', 1) <= 0 or
+                self._support_repair_budget <= 0 or
                 not isinstance(tick_pose, (list, tuple)) or len(tick_pose) < 3 or
                 self._turret_motion_probe is None or state.get('airborne') or
                 self._tick_horizontal_travel(state, tick_pose) > 0.35):
@@ -9263,9 +8423,9 @@ class BotRuntime(object):
         solved = vehicle_physics.damper_suspension_step(
             params, physics_state, ground, step, pseudo_ground,
             support_vertical_speed)
-        moment = float(getattr(self, '_contact_now', None) or 0.0)
+        moment = float(self._contact_now or 0.0)
         abnormal = vehicle_physics.suspension_abnormal_step(physics_state, solved)
-        if ((state.get('_edge_support_active') or BOT_FULL_SUPPORT_ENABLED) and
+        if (state.get('_edge_support_active') and
                 (moment >= state.get('_next_edge_support_log', -1.e30) or
                  (abnormal and moment >= state.get('_next_abnormal_support_log', -1.e30)))):
             state['_next_edge_support_log'] = moment + 2.0
@@ -9306,7 +8466,7 @@ class BotRuntime(object):
             previous_plane, position, motion_pose))
         if raised_support and contact_recovery:
             raised_support = False
-            moment = float(getattr(self, '_contact_now', None) or 0.)
+            moment = float(self._contact_now or 0.)
             if moment >= state.get('_support_recovery_log_at', -1.e30):
                 from .native_input_diagnostics import write_json_record
                 write_json_record('BOT SUPPORT RECOVERY', dict(
@@ -9323,7 +8483,7 @@ class BotRuntime(object):
         # centre when all of them miss repeatedly cancels gravity beneath
         # the deck, even without horizontal movement (report 004720).
         if invalid_pose or raised_support:
-            moment = float(getattr(self, '_contact_now', None) or 0.)
+            moment = float(self._contact_now or 0.)
             if moment >= state.get('_support_rejection_log_at', -1.e30):
                 from .native_input_diagnostics import write_json_record
                 write_json_record('BOT SUPPORT REJECTION', dict(
@@ -9365,7 +8525,7 @@ class BotRuntime(object):
         state['y'] = solved['height']
         if state.get('_edge_support_active'):
             state['_support_mode_solver_receipt'] = dict(
-                sampled_at=getattr(self,'_contact_now',None), step=step,
+                sampled_at=self._contact_now, step=step,
                 stage='solver_accepted_before_turret_check',
                 before=dict(physics_state),
                 after=dict((name,solved.get(name)) for name in
@@ -9405,7 +8565,7 @@ class BotRuntime(object):
         if motion_pose is not None and step > 0.:
             contact_velocity = ((position[0]-motion_pose[0])/step,
                 contact_velocity[1], (position[2]-motion_pose[2])/step)
-        roof_contact = getattr(self, 'stack_impact_contact', None)
+        roof_contact = self.stack_impact_contact
         impact = (roof_contact(state, params, ground, pseudo_ground, solved,
             (physics_state['pitch'], physics_state['roll']), contact_velocity,
             before_airborne, before_vertical_speed, step) if callable(roof_contact) else None)
@@ -9441,7 +8601,7 @@ class BotRuntime(object):
         elif not before_airborne and state['airborne']:
             self._turn_speeds[bot_id] = 0.0
             state['rotation_dir'] = 0
-        now = getattr(self, '_contact_now', None)
+        now = self._contact_now
         if (now is not None and (state.get('_contact_dynamics') or
                 not state.get('alive', True)) and
                 (before_airborne or state['airborne'] or
@@ -9472,12 +8632,12 @@ class BotRuntime(object):
         # projection, passive slide and a genuine new horizontal pose. Reuse
         # these inputs; diagnostics must not issue another ground query.
         state['_support_motion_receipt'] = dict(
-            at=getattr(self, '_contact_now', None), step=step,
+            at=self._contact_now, step=step,
             before=_position(state), tick_pose=tick_pose,
             support_motion_pose=suspension_motion_pose,
             detailed_before=bool(state.get('_edge_support_active')),
             speed=state.get('speed'), slide_speed=state.get('slide_speed'))
-        callback = getattr(self,'support_context',None)
+        callback = self.support_context
         previous = callback(state) if callable(callback) else None
         owner = getattr(callback,'__self__',getattr(callback,'im_self',None))
         context = getattr(owner, '_stack_context', None)
@@ -9534,7 +8694,7 @@ class BotRuntime(object):
             self._invalidate_realised_motion(
                 int(state['id']), before['yaw'] if attempted_yaw is None
                 else attempted_yaw, 'vertical_hull_guard')
-            moment = float(getattr(self, '_contact_now', None) or 0.)
+            moment = float(self._contact_now or 0.)
             if moment >= state.get('_vertical_rejection_log_at', -1.e30):
                 from .native_input_diagnostics import write_json_record
                 write_json_record('BOT VERTICAL SUPPORT', dict(
@@ -9600,7 +8760,7 @@ class BotRuntime(object):
                                    attempted_yaw=None,
                                    suspension_motion_pose=None):
         """Run grounded/ballistic phases and reject false raised support."""
-        if not BOT_FULL_SUPPORT_ENABLED and not state.get('_edge_support_active'):
+        if not state.get('_edge_support_active'):
             was_grounded=bool(state.get('grounded_once'))
             blocked = self._integrate_basic_vertical_motion(
                 state, step, tick_pose, attempted_yaw, suspension_motion_pose)
@@ -9854,7 +9014,7 @@ class BotRuntime(object):
         else:
             state.pop('_basic_fall_origin_y', None)
         self._reorient_basic_ground_pose(state)
-        moment = getattr(self, '_contact_now', None)
+        moment = self._contact_now
         transition = was_basic_airborne != bool(state.get('airborne', False))
         contact_projection = bool(step <= 0. and support_motion_pose is not None
             and support_pose != tick_pose)
@@ -9868,7 +9028,7 @@ class BotRuntime(object):
                 continuity_recovered=bool(state.get('_basic_continuous_support')),
                 tick_pose=tick_pose,
                 horizontal_travel=self._tick_horizontal_travel(state, tick_pose),
-                queries=list(getattr(self,'_basic_support_queries',()) or ()),
+                queries=list(self._basic_support_queries or ()),
                 x=state['x'], z=state['z'], y_before=fall_origin_y, y_after=state['y'],
                 previous_interval_y=previous_fall_origin, centre=centre, highest=highest,
                 was_airborne=was_basic_airborne, airborne=bool(state.get('airborne',False)),
@@ -9942,11 +9102,9 @@ class BotRuntime(object):
                 # An external shove must not poison a legal drive leg. Retire
                 # only a leg whose own complete chassis footprint is outside.
                 state['_boundary_replan_target']=tuple(target)
-                now=float(getattr(self,'_contact_now',0.) or 0.)
-                report=getattr(self.navigator,'report_blocked_step',None)
-                replan=getattr(self.navigator,'request_replan',None)
-                if callable(report):report(state['id'],tick_pose,target,now)
-                if callable(replan):replan(state['id'],tick_pose,now)
+                now=float(self._contact_now or 0.)
+                self.navigator.report_blocked_step(state['id'],tick_pose,target,now)
+                self.navigator.request_replan(state['id'],tick_pose,now)
         return True
 
     def _baked_boundary_overflow(self, state, position, yaw):
@@ -10288,14 +9446,11 @@ class BotRuntime(object):
         """Validate one offset macro goal before it enters navigation A*."""
         if abs(lateral) < 1.0e-9 and abs(row) < 1.0e-9:
             return tuple(goal)
-        grid = getattr(self.navigator, 'grid', None)
-        ground = getattr(grid, '_ground', None)
-        segment_hazard = getattr(grid, 'segment_has_baked_hazard', None)
-        point_hazard = getattr(grid, 'point_has_baked_hazard', None)
-        dry_segment = getattr(grid, 'dry_segment_clear', None)
-        if not all(callable(value) for value in (
-                ground, segment_hazard, point_hazard, dry_segment)):
-            return None
+        grid = self.navigator.grid
+        ground = grid._ground
+        segment_hazard = grid.segment_has_baked_hazard
+        point_hazard = grid.point_has_baked_hazard
+        dry_segment = grid.dry_segment_clear
         forward_x, forward_z = forward
         lateral_x = -forward_z
         lateral_z = forward_x
@@ -10335,11 +9490,7 @@ class BotRuntime(object):
         return candidate
 
     def _navigation_bot_state(self, bot_id):
-        read = getattr(self.navigator, 'bot_state', None)
-        if callable(read):
-            return read(int(bot_id))
-        states = getattr(self.navigator, 'bot_states', {})
-        return states.get(int(bot_id), {}) if isinstance(states, dict) else {}
+        return self.navigator.bot_states.get(int(bot_id), {})
 
     def _route_lane_goal(
             self, bot_id, position, goal, strategic, now, joining):
@@ -10415,11 +9566,11 @@ class BotRuntime(object):
             self, bot_id, position, goal, selected, strategic, now):
         """Offset one proved non-join route target through its stable lane."""
         bot_state = self.states.get(int(bot_id))
-        grid = getattr(self.navigator, 'grid', None)
+        grid = self.navigator.grid
         selected = tuple(selected)
         dx = selected[0] - position[0]
         dz = selected[2] - position[2]
-        if (bot_state is None or grid is None or
+        if (bot_state is None or
                 math.hypot(dx, dz) < 0.25):
             return selected
 
@@ -10458,15 +9609,11 @@ class BotRuntime(object):
         lateral_x = -route_dz / route_length
         lateral_z = route_dx / route_length
 
-        ground = getattr(grid, '_ground', None)
-        segment_hazard = getattr(grid, 'segment_has_baked_hazard', None)
-        point_hazard = getattr(grid, 'point_has_baked_hazard', None)
-        dry_segment = getattr(grid, 'dry_segment_clear', None)
-        bot_edges_penalized = getattr(
-            self.navigator, 'bot_segment_penalized', None)
-        if not all(callable(value) for value in (
-                ground, segment_hazard, point_hazard, dry_segment)):
-            return selected
+        ground = grid._ground
+        segment_hazard = grid.segment_has_baked_hazard
+        point_hazard = grid.point_has_baked_hazard
+        dry_segment = grid.dry_segment_clear
+        bot_edges_penalized = self.navigator.bot_segment_penalized
         hazard_mask = BAKED_FATAL_HAZARDS | BAKED_SHALLOW_WATER
         current_offset = bot_state.get('_route_lane_offset', 0.0)
         for offset in _route_lane_fallbacks(current_offset):
@@ -10491,9 +9638,7 @@ class BotRuntime(object):
                 continue
             candidate = (candidate_x, candidate_y, candidate_z)
             try:
-                if ((callable(bot_edges_penalized) and
-                     bot_edges_penalized(
-                         bot_id, position, candidate, now)) or
+                if (bot_edges_penalized(bot_id, position, candidate, now) or
                         point_hazard(candidate, hazard_mask) or
                         segment_hazard(position, candidate, hazard_mask) or
                         not dry_segment(position, candidate, now)):
@@ -10516,7 +9661,7 @@ class BotRuntime(object):
     def _radio_ground_goal(self, bot_id, position, goal, strategic, grid):
         """Choose a dry baked point in a requested minimap cell once per order."""
         area = strategic.get('move_area_bounds')
-        if not getattr(grid, 'prebaked', False) or not isinstance(area, (list, tuple)) or len(area) != 4:
+        if not isinstance(area, (list, tuple)) or len(area) != 4:
             return None
         key = (strategic.get('team_command_id'), tuple(area))
         own = self.states.get(int(bot_id), {})
@@ -10562,8 +9707,8 @@ class BotRuntime(object):
     def _occupied_route_target(self, bot_id, position, goal, now, direct_only=False, receipt=None):
         """A bounded temporary bypass of an occupied travel point, never a wait."""
         own = self.states.get(int(bot_id))
-        grid = getattr(self.navigator, 'grid', None)
-        if own is None or grid is None or not getattr(grid, 'prebaked', False):
+        grid = self.navigator.grid
+        if own is None:
             return None
         if math.hypot(goal[0]-position[0], goal[2]-position[2]) > 32.0:
             return None
@@ -10572,8 +9717,8 @@ class BotRuntime(object):
         # occupied endpoint needs this temporary navigation destination.
         key = (grid.cell_for(goal), bool(direct_only))
         cache = own.setdefault('_occupied_route_targets', {})
-        nav_state = getattr(self.navigator, 'bot_states', {}).get(int(bot_id), {})
-        epoch = (getattr(grid, 'static_hull_revision', 0),
+        nav_state = self.navigator.bot_states.get(int(bot_id), {})
+        epoch = (grid.static_hull_revision,
                  nav_state.get('replan_generation', 0))
         leg = own.get('_occupied_route_leg')
         metadata = (dict(leg[2]) if leg is not None and leg[0] == key and len(leg) > 2 else {})
@@ -10617,10 +9762,9 @@ class BotRuntime(object):
                 # leaves the original checked corner and driver/retry owners
                 # in charge; it is not permission to cross the occupied hull.
                 return finish(None, True, 'completed_handoff', 'arrival')
-        penalty = getattr(self.navigator, 'bot_segment_penalized', None)
+        penalty = self.navigator.bot_segment_penalized
         def admitted(point):
-            return point is None or not (callable(penalty) and
-                penalty(bot_id, position, point, now))
+            return point is None or not penalty(bot_id, position, point, now)
         cached = cache.get(key)
         if cached is not None and not admitted(cached[1]):
             cache.pop(key, None)
@@ -10759,49 +9903,17 @@ class BotRuntime(object):
         """Static route geometry is independent of mounted gear and drive sign."""
         return STATIC_PLANNING_POLICY
 
-    def _refresh_navigation_crush_profiles(self, bot_id=None):
-        """Publish mounted travel mass/speed without changing static routing."""
-        cache = getattr(self, '_navigation_crush_profiles', None)
-        if cache is None:
-            cache = self._navigation_crush_profiles = {}
-        identities = (int(bot_id),) if bot_id is not None else tuple(self.states)
-        for identity in tuple(cache):
-            if identity not in self.states:
-                cache.pop(identity, None)
-        for identity in identities:
-            pair = self._descriptor_pairs.get(identity)
-            descriptor = pair[0] if pair is not None else self._descriptors.get(identity)
-            physics = getattr(descriptor, 'physics', {})
-            try:
-                mass = float(physics['weight'])
-                forward, reverse = [float(v) for v in physics['speedLimits']]
-                if any(math.isnan(v) or math.isinf(v) or v <= 0 for v in (mass, forward, reverse)):
-                    raise ValueError('invalid mounted travel inputs')
-                values = ((('stock1513', mass, forward), mass, forward),
-                          (('stock1513', mass, -reverse), mass, -reverse))
-                if cache.get(identity) != values:
-                    cache[identity] = values
-            except (KeyError, TypeError, ValueError):
-                cache.pop(identity, None)
-
-    def navigation_crush_capability(self, bot_id, direction=1.0):
-        # Descriptor installation refreshes snapshots; no per-frame world
-        # queries or descriptor scans belong in this accessor.
-        pair = getattr(self, '_navigation_crush_profiles', {}).get(int(bot_id))
-        return pair[1 if direction < 0 else 0] if pair is not None else None
-
     def _navigation_recovery_allowed(self, bot_id, position):
         """Allow a pending-path backout only with local obstruction evidence."""
         navigator = self.navigator
-        grid = getattr(navigator, 'grid', None)
-        if getattr(grid, 'prebaked', False):
-            try:
-                if (grid._inside(float(position[0]), float(position[2])) and
-                        grid._baked_cell_height(grid.cell_for(position)) is None):
-                    return True
-            except (AttributeError, TypeError, ValueError):
-                pass
-        nav_state = getattr(navigator, 'bot_states', {}).get(int(bot_id), {})
+        grid = navigator.grid
+        try:
+            if (grid._inside(float(position[0]), float(position[2])) and
+                    grid._baked_cell_height(grid.cell_for(position)) is None):
+                return True
+        except (AttributeError, TypeError, ValueError):
+            pass
+        nav_state = navigator.bot_states.get(int(bot_id), {})
         return bool(nav_state.get('hard_contact_episode') or
                     nav_state.get('blocked_step_tracker') or
                     self._hard_contact_grinds.get(int(bot_id), 0) > 0)
@@ -10816,7 +9928,7 @@ class BotRuntime(object):
             failed = True
             raise
         finally:
-            links = getattr(getattr(self.navigator,'grid',None),'local_height_links',None)
+            links = self.navigator.grid.local_height_links
             if links is not None:
                 links.origin = None
             authority = self.states.get(int(bot_id))
@@ -10867,21 +9979,20 @@ class BotRuntime(object):
         state.pop('navigation_progress_target', None)
         mode = strategic.get('combat_mode', 'route')
         authority_state = self.states.get(int(bot_id))
-        grid = getattr(self.navigator,'grid',None)
+        grid = self.navigator.grid
         target_receipt = dict(at=state.get('now', 0.0), position=tuple(position),
-            requested_goal=tuple(goal), mode=mode, source='no_navigator',
+            requested_goal=tuple(goal), mode=mode, source='unresolved',
             final_target=tuple(goal))
         if authority_state is not None:
             authority_state['_navigation_target_receipt'] = target_receipt
-        configure_boundary = getattr(self.navigator, 'set_boundary_body', None)
-        if (authority_state is not None and callable(configure_boundary) and
+        if (authority_state is not None and
                 'half_length' in authority_state and 'half_width' in authority_state):
-            configure_boundary(bot_id, position, authority_state.get('yaw',0.),
+            self.navigator.set_boundary_body(bot_id, position, authority_state.get('yaw',0.),
                 authority_state.get('half_length',3.5), authority_state.get('half_width',1.7))
         local_height = None
-        if grid is not None and callable(getattr(self,'_navigation_height_columns',None)):
+        if callable(self._navigation_height_columns):
             from .ai.local_height import LocalHeightLinks
-            local_height = getattr(grid,'local_height_links',None)
+            local_height = grid.local_height_links
             if local_height is None:
                 local_height = LocalHeightLinks(self._navigation_height_columns)
                 grid.local_height_links = local_height
@@ -10893,15 +10004,11 @@ class BotRuntime(object):
             authority_state['_occupied_route_bypass_observations'] = []
             # Observe arrival before aim/route ownership can hide the bypass
             # or the driver can carry the hull beyond its arrival radius.
-            nav_state = getattr(self.navigator, 'bot_states', {}).get(int(bot_id), {})
+            nav_state = self.navigator.bot_states.get(int(bot_id), {})
             self._observe_occupied_route_arrival(
                 authority_state, position, state.get('now', 0.0),
                 nav_state.get('replan_generation', 0))
         stop_at_goal = mode not in ('route', 'advance')
-        if self.navigator is None:
-            state['navigation_stop_at_target'] = stop_at_goal
-            return goal
-        grid = getattr(self.navigator, 'grid', None)
         occupied_goal = None
         if mode in ('route', 'advance') and strategic.get('throttle_override') is None:
             occupied_goal = self._occupied_route_target(
@@ -10918,22 +10025,20 @@ class BotRuntime(object):
         # Publish exact static-hull evidence, not a guess from a stalled pose.
         # Local A* gets the first opportunity to bypass it; the server may
         # abandon this macro lane only after sustained lack of progress.
-        crosses = getattr(grid, 'path_crosses_static_hull', None)
-        if (authority_state is not None and callable(crosses) and
+        crosses = grid.path_crosses_static_hull
+        if (authority_state is not None and
                 mode in ('route', 'advance', 'parking_approach') and
                 strategic.get('throttle_override') is None):
             evidence_key = (strategic.get('route_id'),
                             strategic.get('route_index'), tuple(goal),
-                            getattr(grid, 'static_hull_revision', 0))
+                            grid.static_hull_revision)
             receipt = authority_state.get('_route_wreck_receipt')
             now = float(state.get('now', 0.0))
             if (receipt is None or receipt[0] != evidence_key or
                     now >= receipt[1]):
                 anchor = _point(strategic.get('route_anchor'), position)
-                nav_state = getattr(self.navigator, 'bot_states', {}).get(
-                    int(bot_id), {})
-                path = getattr(self.navigator, 'paths', {}).get(
-                    nav_state.get('path_key')) or ()
+                nav_state = self.navigator.bot_states.get(int(bot_id), {})
+                path = self.navigator.paths.get(nav_state.get('path_key')) or ()
                 remaining = [position] + list(path[int(nav_state.get('index', 0)):])
                 blocked = bool(crosses((position, goal)) or
                                crosses((anchor, goal)) or
@@ -11003,38 +10108,36 @@ class BotRuntime(object):
         # teammate repeatedly change the selected waypoint and produced visible
         # drive/stop cycles, especially for slow heavy tanks.
         avoid = None
-        cell_size = max(1.0, _number(getattr(grid, 'cell_size', 1.0), 1.0))
+        cell_size = max(1.0, _number(grid.cell_size, 1.0))
         lookahead_distance = max(
             cell_size * 2.0,
             abs(state.get('speed', 0.0)) *
             BAKED_MOTION_LOOKAHEAD_SECONDS)
-        direct = getattr(grid, 'dry_segment_clear', None)
+        direct = grid.dry_segment_clear
         direct_close = _distance(position, goal) <= 15.0
-        bot_edges_penalized = getattr(
-            self.navigator, 'bot_segment_penalized', None)
+        bot_edges_penalized = self.navigator.bot_segment_penalized
         direct_penalized = False
-        if direct_close and callable(bot_edges_penalized):
+        if direct_close:
             try:
                 direct_penalized = bool(bot_edges_penalized(
                     bot_id, position, goal, now))
             except Exception:
                 direct_penalized = True
         direct_target = bool(
-            direct_close and callable(direct) and
+            direct_close and
             not direct_penalized and direct(position, goal, now))
         # Short, clear routes still need the navigator's progress monitor:
         # local motion alone cannot distinguish travel from oscillation.
         throttle_override = strategic.get('throttle_override')
-        driver = getattr(self.adapter, 'driver', None)
-        driver_state = getattr(driver, 'states', {}).get(int(bot_id), {})
+        driver = self.adapter.driver
+        driver_state = driver.states.get(int(bot_id), {})
         movement_intent = bool(
             (throttle_override is None or float(throttle_override) > 0.0)
             and not driver_state.get('traffic_waiting', False)
             and int(bot_id) not in self._artillery_intents
             and int(bot_id) not in self._artillery_reproofs)
-        local_state = getattr(self.navigator, 'bot_states', {}).get(int(bot_id), {})
+        local_state = self.navigator.bot_states.get(int(bot_id), {})
         owner = local_state.get('runtime_target_owner') or {}
-        retire = getattr(self.navigator, 'retire_runtime_target', None)
         if (movement_intent and owner.get('kind') == 'occupied_route' and
                 local_state.get('request_path_key') == tuple(path_key)):
             # Revisit the point that caused this bypass, not the unrelated
@@ -11043,11 +10146,12 @@ class BotRuntime(object):
             review = {}
             self._occupied_route_target(bot_id, position, base, now, True, receipt=review)
             if (review.get('reason') == 'endpoint_unoccupied' and
-                    not review.get('blocked') and callable(retire)):
-                retire(bot_id, position, now, 'occupied_endpoint_clear')
-        retain = getattr(self.navigator, 'retained_local_target', None)
-        retained = retain(bot_id, position, goal, path_key, now, movement_intent,
-                          state.get('yaw')) if callable(retain) else None
+                    not review.get('blocked')):
+                self.navigator.retire_runtime_target(
+                    bot_id, position, now, 'occupied_endpoint_clear')
+        retained = self.navigator.retained_local_target(
+            bot_id, position, goal, path_key, now, movement_intent,
+            state.get('yaw'))
         if retained is not None:
             target = retained
             direct_target = False
@@ -11065,11 +10169,10 @@ class BotRuntime(object):
                 bot_id, position, goal, path_key, now,
                 navigation_anchor, avoid, lookahead_distance,
                 movement_intent=movement_intent)
-        terminal = getattr(self.navigator, 'target_is_terminal', None)
         state['navigation_stop_at_target'] = bool(
             stop_at_goal and
             ((direct_target and tuple(target) == tuple(goal)) or
-             (not direct_target and callable(terminal) and terminal(bot_id))))
+             (not direct_target and self.navigator.target_is_terminal(bot_id))))
         selected_target = tuple(target)
         runtime_owner = None
         target_receipt.update(planning_goal=tuple(goal), path_key=path_key,
@@ -11089,7 +10192,7 @@ class BotRuntime(object):
                 state['navigation_stop_at_target'] = False
         if local_height is not None:
             status, resolved = local_height.inspect(position,target,
-                grid._baked_cell_height(grid.cell_for(position)) if grid.prebaked else None)
+                grid._baked_cell_height(grid.cell_for(position)))
             if status in ('other_surface','connected'):
                 target = resolved
             elif status in ('disconnected','water'):
@@ -11105,16 +10208,15 @@ class BotRuntime(object):
                     candidate = grid.safe_local_target(position,goal,now,avoid)
                 target = candidate if candidate is not None else tuple(position)
                 state['navigation_stop_at_target'] = False
-        guide = getattr(self.navigator, 'narrow_passage_target', None)
-        navigation_status = getattr(self.navigator, 'bot_states', {}).get(
+        navigation_status = self.navigator.bot_states.get(
             int(bot_id), {}).get('navigation_status', 'pending')
         passage_allowed = (mode in ('route', 'advance') and
                 strategic.get('throttle_override') is None and
                 not strategic.get('parking_phase') and
                 'half_length' in state and 'half_width' in state)
-        if callable(guide) and passage_allowed and navigation_status == 'safe':
+        if passage_allowed and navigation_status == 'safe':
             original = target
-            target = guide(bot_id,position,goal,target,now,
+            target = self.navigator.narrow_passage_target(bot_id,position,goal,target,now,
                 float(state.get('yaw',0.)),float(state['half_length']),float(state['half_width']))
             if target != original:
                 runtime_owner = dict(kind='narrow_passage', base_target=tuple(original),
@@ -11122,12 +10224,9 @@ class BotRuntime(object):
                 state['navigation_stop_at_target'] = False
                 target_receipt.update(source='narrow_passage', original_target=tuple(original))
         elif not passage_allowed:
-            end_passage = getattr(self.navigator, 'end_narrow_passage', None)
-            if callable(end_passage):
-                end_passage(bot_id,now,'navigation_owner_changed')
+            self.navigator.end_narrow_passage(bot_id,now,'navigation_owner_changed')
         # Passage guidance uses the same finite local-leg owner as every other
         # runtime bypass, including arrival, hard-contact refusal and timeout.
-        remember = getattr(self.navigator, 'remember_runtime_target', None)
         # Height resolution may change Y or round native XZ to float32. Neither
         # changes who owns this steering endpoint. Promoting that ordinary A*
         # vertex (or a pending hold at the hull) to a local escape prevents the
@@ -11141,38 +10240,37 @@ class BotRuntime(object):
                        reason='movement_hold' if not movement_intent else
                        'same_horizontal_endpoint' if not horizontal_change else
                        'already_in_arrival_radius' if not unconsumed else
-                       'remember_owner_unavailable')
-        if movement_intent and horizontal_change and unconsumed and callable(remember):
-            accepted = remember(bot_id, position, goal, target, now, owner=runtime_owner)
-            handoff['reason'] = 'horizontal_bypass_issued'
+                       'horizontal_bypass_issued')
+        if movement_intent and horizontal_change and unconsumed:
+            accepted = self.navigator.remember_runtime_target(
+                bot_id, position, goal, target, now, owner=runtime_owner)
             if accepted is False:
                 handoff.update(reason='active_private_refusal', rejected=tuple(target))
-                target = (selected_target if not callable(bot_edges_penalized) or
+                target = (selected_target if
                     not bot_edges_penalized(bot_id, position, selected_target, now)
                     else tuple(position))
                 handoff['resolved'] = tuple(target)
         target_receipt['runtime_leg_handoff'] = handoff
-        released = getattr(self.navigator, 'bot_states', {}).get(
+        released = self.navigator.bot_states.get(
             int(bot_id), {}).pop('runtime_target_release', None)
         if released is not None:
-            release_alignment = getattr(driver, 'retire_local_target', None)
-            released['alignment_released'] = bool(callable(release_alignment) and
-                release_alignment(bot_id, released['target']))
+            released['alignment_released'] = bool(
+                driver.retire_local_target(bot_id, released['target']))
             target_receipt['retired_runtime_target'] = released
         target_receipt['occupied_refusal'] = dict(
             (self.states.get(int(bot_id), {}).get('_occupied_route_refusal') or {}))
         target_receipt['occupied_bypass'] = list(
             (self.states.get(int(bot_id), {}).get('_occupied_route_bypass_observations') or ()))
-        state['navigation_status'] = getattr(self.navigator, 'bot_states', {}).get(
+        state['navigation_status'] = self.navigator.bot_states.get(
             int(bot_id), {}).get('navigation_status', 'pending')
-        progress_receipt = getattr(self.navigator, 'driver_progress_target', None)
-        if movement_intent and callable(progress_receipt):
-            progress_target = progress_receipt(bot_id, position, target, now)
+        if movement_intent:
+            progress_target = self.navigator.driver_progress_target(
+                bot_id, position, target, now)
             if progress_target is not None:
                 state['navigation_progress_target'] = progress_target
-        local_state = getattr(self.navigator, 'bot_states', {}).get(int(bot_id), {})
+        local_state = self.navigator.bot_states.get(int(bot_id), {})
         target_receipt['corner_selection'] = dict(local_state.get('corner_selection_receipt') or {})
-        direct_state = getattr(self.navigator, 'bot_direct_progress', {}).get(int(bot_id), {})
+        direct_state = self.navigator.bot_direct_progress.get(int(bot_id), {})
         choices = []
         for owner, local in (('path', local_state), ('direct', direct_state)):
             fallback = local.get('local_fallback') or {}
@@ -11198,7 +10296,7 @@ class BotRuntime(object):
                     target_distance = _distance(position, target)
                     prefix = None
                     if target_distance > 8. and (abs(target[1]-position[1]) > .5 or
-                            getattr(getattr(self.adapter, 'driver', None), 'states', {}).get(
+                            driver.states.get(
                                 int(bot_id), {}).get('stuck_time', 0.) >= 1.):
                         prefix = local_height.observe_prefix(position, target)
                     write_json_record('BOT HEIGHT LINKS',dict(round=self.round_id,
@@ -11337,10 +10435,7 @@ class BotRuntime(object):
         descriptor = {}
         built = None
         try:
-            descriptor = (self.player_descriptor_resolver(raw)
-                          if callable(self.player_descriptor_resolver)
-                          else self.descriptor_resolver(
-                              vehicle_name or 'ussr:R11_MS-1'))
+            descriptor = self.player_descriptor_resolver(raw)
         except Exception:
             descriptor = {}
         if vehicle_name and descriptor is not None and descriptor != {}:
@@ -11460,7 +10555,7 @@ class BotRuntime(object):
                 'damage_to_bot': event['damage_to_self'],
                 'damage_to_target': event['damage_to_other'],
             }
-            tracks = getattr(self, '_frame_ram_track_contacts', {}).get(
+            tracks = self._frame_ram_track_contacts.get(
                 tuple(sorted((int(state['id']), int(event['other_id'])))), ((), ()))
             if int(state['id']) > int(event['other_id']):
                 tracks = tuple(reversed(tracks))
@@ -11731,7 +10826,7 @@ class BotRuntime(object):
         # friction bookkeeping, without rebuilding every other vehicle body.
         if move_x != 0.0 or move_z != 0.0:
             bodies = self._contact_motion_bodies(
-                getattr(self, '_contact_players', ()))
+                self._contact_players)
             body = self._contact_motion_body(state)
             fraction = tank_collision.translation_fraction(
                 body, (move_x, move_z), bodies, contacts=vehicle_contacts)
@@ -11780,7 +10875,7 @@ class BotRuntime(object):
                 world_blocked = self._passive_motion_status(
                     state, position, contact_yaw, move_distance/sweep_step,
                     self._descriptors.get(int(state['id'])), sweep_step,
-                    getattr(self, '_contact_now', 0.0), commit_enabled=True) not in ('clear', 'crushed')
+                    (0.0 if self._contact_now is None else self._contact_now), commit_enabled=True) not in ('clear', 'crushed')
                 path_blocked = False
             else:
                 # Passive momentum has no navigation goal. A cliff, steep
@@ -11796,7 +10891,7 @@ class BotRuntime(object):
             if detailed_enabled():
                 from .native_input_diagnostics import battle_review_record
                 battle_review_record(self, 'passive_contact_gate', state['id'],
-                    getattr(self, '_contact_now', 0.0), lambda: dict(
+                    (0.0 if self._contact_now is None else self._contact_now), lambda: dict(
                         actor=state['id'], alive=state.get('alive', True),
                         requested=list(requested_move),
                         vehicle_accepted=[move_x, move_z],
@@ -11817,7 +10912,7 @@ class BotRuntime(object):
                     state['speed'] = speed
                     state['_contact_forward_speed'] = self._retained_contact_speed(
                         speed, state.get('_contact_forward_speed', 0.0) - applied_forward)
-        now = getattr(self, '_contact_now', None)
+        now = self._contact_now
         if (now is not None and requested_move != (move_x, move_z) and
                 now >= state.get('_contact_motion_log_time', 0.0)):
             state['_contact_motion_log_time'] = now + 2.0
@@ -11901,7 +10996,7 @@ class BotRuntime(object):
         candidate = old_yaw + omega*step
         if abs(candidate-old_yaw) > 1.0e-9:
             others = [body for body in self._contact_motion_bodies(
-                getattr(self, '_contact_players', ())) if body['id'] != state['id']]
+                self._contact_players) if body['id'] != state['id']]
             fraction = tank_collision.rotation_fraction(position, old_yaw, candidate,
                 state['collision_shape'], others)
             candidate = old_yaw + (candidate-old_yaw)*fraction
@@ -11913,7 +11008,7 @@ class BotRuntime(object):
             if clear and self._wreck_rotation_probe is not None:
                 clear = self._wreck_rotation_probe(state['id'], position,
                     old_yaw, candidate, self._descriptors.get(int(state['id'])),
-                    step, getattr(self, '_contact_now', 0.0), 0.0)
+                    step, (0.0 if self._contact_now is None else self._contact_now), 0.0)
             if not clear:
                 candidate, omega = old_yaw, 0.0
         self._set_wreck_yaw(state, candidate)
@@ -11932,7 +11027,7 @@ class BotRuntime(object):
             return False
         start, yaw = _position(state), state['yaw']
         others = [body for body in self._contact_motion_bodies(
-            getattr(self, '_contact_players', ())) if body['id'] != state['id']]
+            self._contact_players) if body['id'] != state['id']]
         fraction = tank_collision.rotation_fraction(start, yaw, yaw+omega*step,
             state['collision_shape'], others, translation=movement)
         if fraction <= 0.0:
@@ -11944,7 +11039,7 @@ class BotRuntime(object):
                 not self._turret_pose_is_clear(state, start, yaw, end, end_yaw)):
             return False
         descriptor = self._descriptors.get(int(state['id']))
-        now = getattr(self, '_contact_now', 0.0)
+        now = (0.0 if self._contact_now is None else self._contact_now)
         if not self._wreck_rotation_probe(
                 state['id'], start, yaw, end_yaw, descriptor, step, now, 0.0,
                 translation=(move_x, move_z)):
@@ -11972,7 +11067,7 @@ class BotRuntime(object):
         if detailed_enabled():
             from .native_input_diagnostics import battle_review_record
             battle_review_record(self, 'worker_wreck_before', state['id'],
-                getattr(self, '_contact_now', 0.0), lambda: dict(
+                (0.0 if self._contact_now is None else self._contact_now), lambda: dict(
                     actor=state['id'], pose=dict((name, state.get(name)) for name in
                         ('x', 'y', 'z', 'yaw', 'aim_yaw', 'turret_yaw', 'gun_pitch')),
                     impulse=dict(result)), interval=0.25, limit=48)
@@ -12006,7 +11101,7 @@ class BotRuntime(object):
         if detailed_enabled():
             from .native_input_diagnostics import battle_review_record
             battle_review_record(self, 'wreck_motion_outcome', state['id'],
-                getattr(self, '_contact_now', 0.0), lambda: dict(
+                (0.0 if self._contact_now is None else self._contact_now), lambda: dict(
                     actor=state['id'], before=list(before), old_yaw=old_yaw,
                     impulse=dict(result), requested_movement=list(movement),
                     vertical_rejected=bool(vertical_rejected),
@@ -12015,13 +11110,13 @@ class BotRuntime(object):
                          'gun_pitch', 'push_x', 'push_z', 'push_yaw'))),
                 interval=2.0, limit=256)
             battle_review_record(self, 'worker_wreck_after', state['id'],
-                getattr(self, '_contact_now', 0.0), lambda: dict(
+                (0.0 if self._contact_now is None else self._contact_now), lambda: dict(
                     actor=state['id'], vertical_rejected=bool(vertical_rejected),
                     pose=dict((name, state.get(name)) for name in
                         ('x', 'y', 'z', 'yaw', 'aim_yaw', 'turret_yaw', 'gun_pitch'))),
                 interval=0.25, limit=48)
         moved = _position(state) != before or state['yaw'] != old_yaw
-        now = getattr(self, '_contact_now', None)
+        now = self._contact_now
         if moved and now is not None and now >= state.get('_wreck_motion_log_time', 0.0):
             state['_wreck_motion_log_time'] = now + 2.0
             sys.stdout.write(
@@ -12331,10 +11426,7 @@ class BotRuntime(object):
         self._contact_lease_elapsed = {}
         if not contacted:
             return
-        driver = getattr(self.adapter, 'driver', None)
-        wait = getattr(driver, 'wait_for_traffic', None)
-        if not callable(wait):
-            return
+        wait = self.adapter.driver.wait_for_traffic
         for bot_id in sorted(contacted):
             try:
                 wait(bot_id, contacted[bot_id])
@@ -12372,9 +11464,6 @@ class BotRuntime(object):
                 self._apply_tank_contact_response(
                     state, {'delta_velocity': delta, 'correction': (0.0, 0.0)},
                     0.0, advance_push=False, apply_correction=False)
-                motion = self._native_motion_for(bot_id)
-                if motion is not None:
-                    motion.patch_external(bot_id, ('velocity',))
                 if previous is not None:
                     acknowledgements.remove(previous)
                 acknowledgements.append([player_id] + row[1:])
@@ -12388,12 +11477,10 @@ class BotRuntime(object):
     @timed('bot.vehicle_contacts')
     def _resolve_tank_contacts(self, players, now, step):
         """Apply reciprocal chassis OBB response and report rams."""
-        if self.native_motion:
-            return []
         self._contact_players = players or ()
         self._contact_now = now
         self._consume_human_contact_pushes(players, now)
-        stack_update = getattr(self,'stack_update',None)
+        stack_update = self.stack_update
         if callable(stack_update):
             stack_update(players,step)
         tanks = []
@@ -12449,7 +11536,7 @@ class BotRuntime(object):
             tanks.append({
                 'id': player_id, 'kind': 'player',
                 'network_id': int(raw['id']), 'alive': alive,
-                'stack_carrier': getattr(self,'_stack_current_carriers',{}).get(('player',int(raw['id']))),
+                'stack_carrier': self._stack_current_carriers.get(('player',int(raw['id']))),
                 'team': int(raw.get('team', 0)),
                 'vehicle': str(raw.get('vehicle') or ''),
                 # Current senders report the human's contact momentum above.
@@ -12476,7 +11563,7 @@ class BotRuntime(object):
 
         by_id = dict((tank['id'], tank) for tank in tanks)
         from gui.mods.offline_lan_0922 import environment_push
-        proofs = getattr(self, '_environment_push_proofs', {})
+        proofs = self._environment_push_proofs
         self._environment_push_proofs = proofs
         # Frozen contact bodies precede impulse integration. Record even slow
         # friendly shoves, which deliberately produce no ram HP event.
@@ -12606,7 +11693,6 @@ class BotRuntime(object):
             if state_alive:
                 resolve_kwargs = {
                     'now': now,
-                    'ram_cooldowns': self._ram_cooldowns,
                     'active_ram_contacts': frozenset(
                         set(previous_ram_contacts) | current_ram_contacts),
                 }
@@ -12660,7 +11746,7 @@ class BotRuntime(object):
                 if owner is None:
                     continue
                 attacker, victim = (first, second) if owner == 0 else (second, first)
-                self._environment_push_seq = getattr(self, '_environment_push_seq', 0) + 1
+                self._environment_push_seq = self._environment_push_seq + 1
                 key = (victim['kind'], int(victim.get('network_id', victim['id'])))
                 proofs[key] = dict(
                     seq=self._environment_push_seq,
@@ -12668,7 +11754,6 @@ class BotRuntime(object):
                     attacker_id=int(attacker.get('network_id', attacker['id'])),
                     target_kind=key[0], target_id=key[1])
             if state_alive:
-                self._ram_cooldowns = result['cooldowns']
                 current_ram_contacts.update(result['contacts'])
             if not state_alive:
                 self._apply_wreck_contact_response(state, result, step)
@@ -12738,10 +11823,6 @@ class BotRuntime(object):
         still drives into it. The navigator recomputes only when this set
         actually changes, which is once per death.
         """
-        grid = getattr(self.navigator, 'grid', None)
-        publish = getattr(grid, 'set_static_hulls', None)
-        if not callable(publish):
-            return
         hulls = []
         for bot_id, state in self.states.items():
             if state.get('alive', True):
@@ -12771,7 +11852,7 @@ class BotRuntime(object):
         # wreck's advisory outline is inset; local motion keeps its full sweep.
         clearance = max([0.0] + [_number(state.get('half_width'), 1.7)
             for state in self.states.values() if state.get('alive', True)])
-        publish(hulls, clearance=clearance)
+        self.navigator.grid.set_static_hulls(hulls, clearance=clearance)
 
     @staticmethod
     def _target_velocity(target):
@@ -13043,7 +12124,7 @@ class BotRuntime(object):
                                   shell_index):
         """Solve the ordinary low arc and moving-target lead without BSP."""
         from .native_input_diagnostics import write_json_record
-        receipt = dict(at=getattr(self, '_contact_now', state.get('now')),
+        receipt = dict(at=(state.get('now') if self._contact_now is None else self._contact_now),
             target=self._artillery_target_identity(target), shell_index=shell_index,
             previous_refusal=state.get('_gun_angle_refusal'),
             position=_position(state), yaw=state.get('yaw'),
@@ -13169,7 +12250,7 @@ class BotRuntime(object):
         kind, actor = self._artillery_target_identity(target)
         peer = self.states.get(actor) if kind == 'bot' else None
         if kind == 'human':
-            raw = next((p for p in getattr(self, '_contact_players', ())
+            raw = next((p for p in self._contact_players
                         if int(p.get('id', -1)) == actor and p.get('world_pose') is not False), None)
             if raw is not None:
                 peer = dict(raw, collision_shape=self._player_collision_profile(raw)['shape'])
@@ -13555,7 +12636,7 @@ class BotRuntime(object):
             record['epoch'] = epoch
             record['error'] = bot_gunnery.engagement_error(
                 self.bot_rating(bot_id), self.round_id, bot_id,
-                record['key'], epoch, overrides=getattr(self, '_bot_behavior', {}).get(bot_id))
+                record['key'], epoch, overrides=self._bot_behavior.get(bot_id))
         return record['error']
 
     def _aimed_target(self, state, target, now):
@@ -13587,7 +12668,7 @@ class BotRuntime(object):
         lateral, vertical = bot_gunnery.aim_offset_metres(
             self.bot_rating(bot_id), error,
             gun_state.fully_aimed_dispersion, _distance(origin, position),
-            overrides=getattr(self, '_bot_behavior', {}).get(bot_id))
+            overrides=self._bot_behavior.get(bot_id))
         velocity = self._target_velocity(target)
         scale = float(error['lead_scale'])
         aimed = dict(target)
@@ -13608,7 +12689,7 @@ class BotRuntime(object):
         return bot_gunnery.may_fire(
             self.bot_rating(int(state['id'])), held[0], held[1],
             gun_state.current_dispersion_factor, held[2],
-            overrides=getattr(self, '_bot_behavior', {}).get(int(state['id'])))
+            overrides=self._bot_behavior.get(int(state['id'])))
 
     def _ballistic_solution(self, state, target, descriptor, shell_index,
                             now):
@@ -15015,7 +14096,7 @@ class BotRuntime(object):
             # Moving route followers use local traffic/contact avoidance. Their
             # temporary stop must not turn the next A* corner into a parking goal.
             if travel and other.get('alive', True) and not (
-                    (getattr(self, '_server_orders', {}).get(other['id']) or {}).get(
+                    (self._server_orders.get(other['id']) or {}).get(
                         'parking_phase') == 'waiting' or other.get('_spg_initial')):
                 continue
             shape = other.get('collision_shape') or tank_collision.DEFAULT_SHAPE
@@ -15024,7 +14105,7 @@ class BotRuntime(object):
             if other.get('alive', True) and plan is not None:
                 occupied.append((other.get('team'), tuple(plan['point'][axis]
                     for axis in ('x', 'y', 'z')), plan['clearance']))
-        for raw in getattr(self, '_contact_players', ()):
+        for raw in self._contact_players:
             if raw.get('world_pose') is False or raw.get('participating') is False:
                 continue
             shape = self._player_collision_profile(raw)['shape']
@@ -15045,7 +14126,7 @@ class BotRuntime(object):
                 spg_positions.CATALOG['maps'][initial['map']]['bounds'], initial['radius']):
             return False
         try:
-            cached = getattr(self, '_spg_parking_grid', None)
+            cached = self._spg_parking_grid
             if cached is None or cached[0] is not self.baked_graph:
                 cached = self._spg_parking_grid = (self.baked_graph,
                     bot_tactics_runtime.graph_view(initial['map'], self.baked_graph))
@@ -15807,7 +14888,7 @@ class BotRuntime(object):
             # A shared tick budget prevents simultaneous slope holds from
             # multiplying native clearance queries. Deferred selection does
             # not extend this Bot's absolute six-second deadline.
-            if getattr(self, '_gun_angle_candidate_tick', None) != now:
+            if self._gun_angle_candidate_tick != now:
                 self._gun_angle_candidate_tick = now
                 marker['selected'] = True
                 yaw = _number(state.get('yaw'))
@@ -16226,12 +15307,7 @@ class BotRuntime(object):
             # An already accepted burst still advances through its own path.
             return False
         if ammo_state is None:
-            ammo_state = self._ammo_states.get(int(state.get('id', 0)))
-        if ammo_state is None:
-            ammo_state = _BotAmmoState(
-                descriptor, state.get('profile') or {}, state)
-            self._ammo_states[int(state.get('id', 0))] = ammo_state
-            ammo_state.stage(state.get('shell_index', 0), True)
+            ammo_state = self._ammo_states[int(state.get('id', 0))]
         if not ammo_state.can_fire():
             return False
         count, interval = burst_mechanics.planned_count(
@@ -16243,10 +15319,7 @@ class BotRuntime(object):
         # has no burst artillery descriptor, so keep that exact path singular.
         if launch_receipt is not None:
             count, interval = 1, 0.0
-        burst_state = self._burst_states.get(int(state['id']))
-        if burst_state is None:
-            burst_state = burst_mechanics.BurstClock()
-            self._burst_states[int(state['id'])] = burst_state
+        burst_state = self._burst_states[int(state['id'])]
         first_seq = int(state.get('fire_seq', 0)) + 1
         if self._native_simulation is not None:
             edges = self._native_simulation.weapons.begin(
@@ -16424,10 +15497,7 @@ class BotRuntime(object):
         control_clock = self._control_clock if self._fixed_control else None
         deadline = control_clock() + WORKER_CONTROL_CALLBACK_SECONDS if control_clock else None
         self._drain_navigation_surface_trace(now)
-        navigator_begin = getattr(self.navigator, 'begin_frame', None)
-        navigator_end = getattr(self.navigator, 'end_frame', None)
-        if callable(navigator_begin):
-            navigator_begin(elapsed_input)
+        self.navigator.begin_frame(elapsed_input)
         outgoing = []
         native_diagnostic_owner = None
         receipt_frame_open = False
@@ -16463,10 +15533,8 @@ class BotRuntime(object):
                 else:
                     self._begin_visibility_frame()
                 visibility_frame_open = True
-            navigator_tick = getattr(self.navigator, 'tick', None)
-            if callable(navigator_tick):
-                timed_call(self._combat_diagnostics, 'bot.navigation_service',
-                           navigator_tick, now)
+            timed_call(self._combat_diagnostics, 'bot.navigation_service',
+                       self.navigator.tick, now)
             try:
                 if not self._fixed_control:
                     elapsed = self._accumulator
@@ -16552,8 +15620,7 @@ class BotRuntime(object):
                     self._finish_world_receipt_frame()
         finally:
             try:
-                if callable(navigator_end):
-                    navigator_end()
+                self.navigator.end_frame()
             finally:
                 if native_diagnostic_owner is not None:
                     native_diagnostic_owner.finish_diagnostic()
@@ -16687,9 +15754,6 @@ class BotRuntime(object):
         # Keep their source objects alive so every observer shares one result.
         pose_cache = {}
         visibility_tick = {'target_pose_snapshots': pose_cache}
-        native_motion = (self._native_simulation.motion
-                         if self._native_simulation is not None and
-                         not self.native_motion else None)
         native_control = (self._native_simulation.control
                           if self._native_simulation is not None and
                           self._fixed_control else None)
@@ -16760,11 +15824,7 @@ class BotRuntime(object):
         cover_jobs = []
         # Consume before drive integration; ACK retries at the final contact
         # pass are no-ops. Incoming momentum must affect this slice's drive.
-        if not self.native_motion:
-            self._consume_human_contact_pushes(players, now)
-        if native_motion is not None:
-            timed_call(self._combat_diagnostics, 'bot.motion_begin',
-                       native_motion.begin_slice, frame_step, now, players=players)
+        self._consume_human_contact_pushes(players, now)
         tick_poses = {}
         tick_suspension_states = {}
         tick_safe = {}
@@ -16784,12 +15844,6 @@ class BotRuntime(object):
                 diagnostic.phase('bot.prepare')
             if not state['alive']:
                 self._cancel_active_burst(state)
-                if native_motion is not None:
-                    timed_call(self._combat_diagnostics, 'bot.motion_prepare',
-                               native_motion.prepare_actor, state['id'])
-                    timed_call(self._combat_diagnostics, 'bot.motion_advance',
-                               native_motion.advance_actor, state['id'],
-                               0.0, 0.0, 0.0)
                 if native_control is not None:
                     native_control.update_actor(state)
                 continue
@@ -16803,18 +15857,9 @@ class BotRuntime(object):
             # contact/reload/vertical clock into the same canonical tick.
             step = frame_step
             integrated.add(state['id'])
-            critical_changed = self._advance_bot_critical(state, step, now)
-            if native_motion is not None and critical_changed:
-                native_motion.patch_external(state['id'],
-                                             ('terminal', 'velocity'))
+            self._advance_bot_critical(state, step, now)
             if not state['alive']:
                 self._cancel_active_burst(state)
-                if native_motion is not None:
-                    timed_call(self._combat_diagnostics, 'bot.motion_prepare',
-                               native_motion.prepare_actor, state['id'])
-                    timed_call(self._combat_diagnostics, 'bot.motion_advance',
-                               native_motion.advance_actor, state['id'],
-                               0.0, 0.0, 0.0)
                 if native_control is not None:
                     native_control.update_actor(state)
                 continue
@@ -16823,22 +15868,13 @@ class BotRuntime(object):
                 'siege_state', siege_mechanics.DISABLED)) in (
                     siege_mechanics.SWITCHING_ON,
                     siege_mechanics.SWITCHING_OFF)
-            if native_motion is not None:
-                timed_call(self._combat_diagnostics, 'bot.motion_prepare',
-                           native_motion.prepare_actor, state['id'])
-            else:
-                self._advance_bot_drowning(state, step)
+            self._advance_bot_drowning(state, step)
             if not state['alive']:
                 self._cancel_active_burst(state)
-                if native_motion is not None:
-                    timed_call(self._combat_diagnostics, 'bot.motion_advance',
-                               native_motion.advance_actor, state['id'],
-                               0.0, 0.0, 0.0)
                 if native_control is not None:
                     native_control.update_actor(state)
                 continue
-            if native_motion is None:
-                self._advance_bot_overturn(state, step)
+            self._advance_bot_overturn(state, step)
             if not state['alive']:
                 self._cancel_active_burst(state)
                 if native_control is not None:
@@ -16848,21 +15884,19 @@ class BotRuntime(object):
             # this Bot's ordinary decision/aim/fire work. Parse once only for
             # that stable portion of this authority tick.
             _cache_critical_parts_for_tick(state)
-            if native_motion is None:
-                self._advance_bot_siege(state, step)
+            self._advance_bot_siege(state, step)
             position = _position(state)
-            if native_motion is None:
-                state.pop('_primary_world_contact', None)
-                tick_poses[state['id']] = position
-                tick_suspension_states[state['id']] = \
-                    self._snapshot_bot_suspension_state(state)
-                tick_safe[state['id']] = prebaked_navigation.pose_is_safe(
-                    self.baked_graph, position, shoulder_cells=0,
-                    hazard_mask=prebaked_navigation.MOTION_FATAL_HAZARDS)
+            state.pop('_primary_world_contact', None)
+            tick_poses[state['id']] = position
+            tick_suspension_states[state['id']] = \
+                self._snapshot_bot_suspension_state(state)
+            tick_safe[state['id']] = prebaked_navigation.pose_is_safe(
+                self.baked_graph, position, shoulder_cells=0,
+                hazard_mask=prebaked_navigation.MOTION_FATAL_HAZARDS)
             if diagnostic is not None:
                 diagnostic.phase('bot.command')
             server_order = self._server_orders.get(state['id'])
-            decide_with_order = getattr(self.adapter, 'decide_with_order', None)
+            decide_with_order = self.adapter.decide_with_order
             cache_key = (('server', self._server_order_tokens.get(
                               state['id'], 0))
                          if server_order is not None else ('hold',))
@@ -16923,15 +15957,11 @@ class BotRuntime(object):
                             if not state.get('airborne', False) else None))
                 return planner_probe_samples[key]
 
-            grid = getattr(self.navigator, 'grid', None)
-            point_hazard = getattr(grid, 'point_has_baked_hazard', None)
-            baked_shallow_escape = bool(
-                callable(point_hazard) and point_hazard(
-                    position, BAKED_SHALLOW_WATER))
-            controlled_shallow = getattr(
-                self.navigator, 'controlled_shallow_step', None)
-            controlled_shallow_commit = getattr(
-                self.navigator, 'controlled_shallow_committed', None)
+            grid = self.navigator.grid
+            baked_shallow_escape = bool(grid.point_has_baked_hazard(
+                position, BAKED_SHALLOW_WATER))
+            controlled_shallow = self.navigator.controlled_shallow_step
+            controlled_shallow_commit = self.navigator.controlled_shallow_committed
 
             def sample_pose_clear_impl(sample_yaw, allow_wreck_push=False):
                 if not self._boundary_rotation_clear(state,position,state['yaw'],sample_yaw):
@@ -16954,18 +15984,16 @@ class BotRuntime(object):
                         neighbours, allow_wreck_push, planning_rotation_rosters) < 1.0:
                     planning_reason[0] = 'friendly_or_wreck_rotation'
                     return False
-                pose_grid = getattr(self.navigator, 'grid', None)
-                pose_probe = getattr(pose_grid, 'hull_pose_clear', None)
                 try:
                     current_grid_clear, candidate_grid_clear = self._planning_grid_pose_pair(
-                        pose_grid, position, state['yaw'], sample_yaw,
+                        self.navigator.grid, position, state['yaw'], sample_yaw,
                         state.get('half_length', 3.5), state.get('half_width', 1.7),
                         current_footprint_samples)
                 except Exception:
                     planning_reason[0] = 'baked_pose_probe_exception_defer_native_commit'
                     return True
                 native_rotation_refused = now < state.get('_native_rotation_refused_until', 0.0)
-                if (callable(self.rotation_resolver) and callable(pose_probe) and
+                if (callable(self.rotation_resolver) and
                         (not current_grid_clear or not candidate_grid_clear or native_rotation_refused)):
                     # A coarse missing cell can reject either the current or
                     # candidate hull. A recent realised refusal also disproves
@@ -16987,9 +16015,6 @@ class BotRuntime(object):
                         planning_reason[0] = 'coarse_candidate_rejected_native_sweep_unavailable'
                         return False
                     planning_reason[0] = 'coarse_baked_pose_missing_defer_native_commit'
-                    return True
-                if not callable(pose_probe):
-                    planning_reason[0] = 'baked_pose_probe_unavailable_defer_native_commit'
                     return True
                 planning_reason[0] = 'baked_hull_pose'
                 return candidate_grid_clear
@@ -17039,7 +16064,7 @@ class BotRuntime(object):
                 boundary_distance = (maximum_distance if maximum_distance is not None else
                     decision_state.get('navigation_probe_distance') if decision_state is not None else None)
                 if boundary_distance is None:
-                    boundary_distance = max(1., float(getattr(grid,'cell_size',4.)))
+                    boundary_distance = max(1., float(grid.cell_size))
                 boundary_end = (position[0]+math.sin(sample_yaw)*float(boundary_distance),
                     position[1],position[2]+math.cos(sample_yaw)*float(boundary_distance))
                 if not self._baked_pose_progress_clear(state,position,state['yaw'],
@@ -17061,9 +16086,8 @@ class BotRuntime(object):
                     wet_escape=(baked_shallow_escape or
                                 state.get('_water_depth', -1.0) >
                                 BOT_WATER_AVOID_DEPTH),
-                    allow_shallow=(callable(controlled_shallow) and
-                                   controlled_shallow(
-                                       state['id'], position, sample_yaw)))
+                    allow_shallow=controlled_shallow(
+                        state['id'], position, sample_yaw))
                 if advisory is False:
                     planning_reason[0] = 'baked_motion_hazard'
                     return False
@@ -17207,8 +16231,7 @@ class BotRuntime(object):
                 if (server_order or {}).get('empty_ammo'):
                     empty_ammo.handoff(self,state,server_order)
                     reposition_order=None
-                if (reposition_order is not None and
-                        callable(decide_with_order)):
+                if reposition_order is not None:
                     if diagnostic is not None:
                         diagnostic.count('decision_reposition_order')
                     if (server_order or {}).get('capture_area'):
@@ -17221,7 +16244,7 @@ class BotRuntime(object):
                         command['order_evidence'] = dict(sampled_at=now,
                             source='friendly_reposition', final_order=_order_evidence(reposition_order),
                             server_selection=(server_order or {}).get('tactical_evidence'))
-                elif server_order is not None and callable(decide_with_order):
+                elif server_order is not None:
                     if diagnostic is not None:
                         diagnostic.count('decision_server_order')
                     server_order = dict(server_order)
@@ -17409,21 +16432,9 @@ class BotRuntime(object):
             descriptor = self._descriptors.get(state['id'], {})
             profile = state.get('profile')
             profile = profile if isinstance(profile, dict) else {}
-            gun_state = self._gun_states.get(state['id'])
-            if gun_state is None:
-                gun_state = _BotGunState(
-                    descriptor, state.get('fire_seq', 0),
-                    _critical_factor(
-                        state, descriptor, 'dispersion'))
-                self._gun_states[state['id']] = gun_state
-            ammo_state = self._ammo_states.get(state['id'])
-            if ammo_state is None:
-                ammo_state = _BotAmmoState(descriptor, profile, state)
-                self._ammo_states[state['id']] = ammo_state
-            burst_state = self._burst_states.get(state['id'])
-            if burst_state is None:
-                burst_state = burst_mechanics.BurstClock()
-                self._burst_states[state['id']] = burst_state
+            gun_state = self._gun_states[state['id']]
+            ammo_state = self._ammo_states[state['id']]
+            burst_state = self._burst_states[state['id']]
             reload_factor = _critical_factor(
                 state, descriptor, 'reload')
             if self._native_simulation is not None:
@@ -17643,19 +16654,13 @@ class BotRuntime(object):
                 drive_targets[state['id']] = command.get('move_position')
             maximum_probe_distance = None
             move_position = command.get('move_position')
-            navigation_grid = getattr(self.navigator, 'grid', None)
-            if getattr(navigation_grid, 'prebaked', False):
-                baked_cell_size = _number(
-                    getattr(navigation_grid, 'cell_size',
-                            (self.baked_graph or {}).get('cell_size', 1.0)),
-                    1.0)
-                reactive_horizon = max(
-                    baked_cell_size,
-                    abs(state['speed']) *
-                    BAKED_MOTION_LOOKAHEAD_SECONDS)
-            else:
-                reactive_horizon = None
-            if (travel_sign > 0.0 and reactive_horizon is not None and
+            navigation_grid = self.navigator.grid
+            baked_cell_size = _number(navigation_grid.cell_size, 1.0)
+            reactive_horizon = max(
+                baked_cell_size,
+                abs(state['speed']) *
+                BAKED_MOTION_LOOKAHEAD_SECONDS)
+            if (travel_sign > 0.0 and
                     move_position is not None and
                     command.get('movement_intent', True) and
                     command.get('recovery_mode', 'drive') in
@@ -17682,7 +16687,7 @@ class BotRuntime(object):
                 maximum_probe_distance = max(ai_driver.RECOVERY_COMMIT_MINIMUM, _number(
                     command.get('recovery_probe_distance'),
                     ai_driver.recovery_probe_distance(state.get('half_length', 3.5))))
-            elif (travel_sign < 0.0 and reactive_horizon is not None and
+            elif (travel_sign < 0.0 and
                     command.get('recovery_mode') in ('reverse_turn', 'reverse_withdraw')):
                 # Recovery is intentionally a short backing manoeuvre. A wall
                 # beyond that escape edge must not veto clear space at the rear.
@@ -17699,9 +16704,7 @@ class BotRuntime(object):
                     frame_reach = max(
                         0.4, abs(state['speed']) * min(0.2, step) + 0.2)
                     endpoint_reach = leading + remaining
-                    maximum_probe_distance = (
-                        endpoint_reach if reactive_horizon is None else
-                        min(endpoint_reach, reactive_horizon))
+                    maximum_probe_distance = min(endpoint_reach, reactive_horizon)
                     maximum_probe_distance = max(
                         leading + frame_reach, maximum_probe_distance)
                     if remaining <= 0.0:
@@ -17949,10 +16952,8 @@ class BotRuntime(object):
                           self._probe_is_clear(motion_probe))
             if not path_clear:
                 throttle = 0.0
-                driver = getattr(self.adapter, 'driver', None)
-                remember = getattr(driver, 'remember_failure', None)
-                if callable(remember) and not probe_deferred:
-                    remember(state['id'], travel_yaw, None, dict(
+                if not probe_deferred:
+                    self.adapter.driver.remember_failure(state['id'], travel_yaw, None, dict(
                         source='motion_forecast', origin=_position(state),
                         distance=float((self._motion_probe_cache.get(state['id']) or {}).get(
                             'probe_distance', maximum_probe_distance or
@@ -17961,33 +16962,13 @@ class BotRuntime(object):
                         pitch=BotRuntime._terrain_pitch(state), roll=state.get('roll'),
                         probe={key: motion_probe.get(key) for key in (
                             'clear', 'collision', 'water', 'slope', 'probe_failed')}))
-                report_blocked = getattr(
-                    self.navigator, 'report_blocked_step', None)
                 # A hull contact escalates from its realised status below.
-                if (callable(report_blocked) and not probe_deferred and
+                if (not probe_deferred and
                         not (isinstance(motion_probe, dict) and
                              motion_probe.get('collision', False)) and
                         command.get('move_position') is not None):
-                    blocked_target = command.get('move_position')
-                    if navigation_grid is not None:
-                        # The generic probe just rejected travel_yaw before
-                        # this slice turns the hull.  Mark that local edge,
-                        # rather than the strategic waypoint it was pursuing.
-                        edge_length = _number(
-                            getattr(navigation_grid, 'cell_size', 0.0), 0.0)
-                        if edge_length > 0.0:
-                            blocked_target = (
-                                position[0] + math.sin(travel_yaw) *
-                                edge_length,
-                                position[1],
-                                position[2] + math.cos(travel_yaw) *
-                                edge_length)
-                    stable_report = getattr(self.navigator, 'report_blocked_corridor', None)
-                    if callable(stable_report):
-                        stable_report(state['id'], position,
-                            command['move_position'], travel_yaw, now)
-                    else:
-                        report_blocked(state['id'], position, blocked_target, now)
+                    self.navigator.report_blocked_corridor(state['id'], position,
+                        command['move_position'], travel_yaw, now)
             steer_dir = 0
             if abs(turn) > 0.01:
                 # LocalDriver already inverts reverse recovery steering for the
@@ -17998,402 +16979,363 @@ class BotRuntime(object):
                 1 if throttle > 0.01 else (-1 if throttle < -0.01 else 0))
             state['rotation_dir'] = steer_dir
             state.pop('_contact_motor_turn', None)
-            self._log_direction_flip(state, path_clear, motion_probe, now)
             self._log_motion_stall(
                 state, command, throttle, turn, path_clear, motion_probe, now,
                 pose_frozen, traffic_input=traffic_input, traffic_output=safety)
             if diagnostic is not None:
                 diagnostic.phase('bot.integrate')
-            if native_motion is not None:
-                timed_call(
-                    self._combat_diagnostics, 'bot.motion_advance',
-                    native_motion.advance_actor, state['id'], throttle, turn,
-                    _motion_drive_pitch(motion_probe, travel_sign, state),
-                    travel_sign=travel_sign, path_clear=path_clear,
-                    pose_frozen=pose_frozen,
-                    generic_collision=bool(isinstance(motion_probe, dict) and
-                                           motion_probe.get('collision', False)),
-                    exact_collision=exact_motion_owns_collision,
-                    wet_escape=baked_shallow_escape,
-                    siege_locked=siege_motion_locked,
-                    move_position=command.get('move_position'))
-            elif not self.native_motion:
-                params = self._physics_params_for(state['id'])
-                # Direction probes follow travel_yaw, while copied physics and
-                # stored pose pitch use the hull-forward axis. Convert reverse
-                # probes once, after excluding no-ground/error sentinels.
-                slope_pitch = _motion_drive_pitch(
-                    motion_probe, travel_sign, state)
-                turn_speed = (0.0 if siege_motion_locked else
-                    vehicle_physics.traverse_step(
-                        params, self._turn_speeds.get(state['id'], 0.0),
-                        turn, state['speed'], step,
-                        drive_intent=throttle))
-                old_hull_yaw = state['yaw']
-                allowed = 1.0
-                candidate_hull_yaw = old_hull_yaw + turn_speed * step
-                while candidate_hull_yaw > math.pi:
-                    candidate_hull_yaw -= math.pi * 2.0
-                while candidate_hull_yaw < -math.pi:
-                    candidate_hull_yaw += math.pi * 2.0
-                if abs(_angle_delta(candidate_hull_yaw, old_hull_yaw)) > 1.0e-9:
-                    allowed = self._rotation_fraction_for(
-                        state, position, old_hull_yaw, candidate_hull_yaw,
-                        neighbours, current_roster=rotation_roster)
-                    if allowed < 1.0:
-                        candidate_hull_yaw = old_hull_yaw + _angle_delta(
-                            candidate_hull_yaw, old_hull_yaw)*allowed
-                        turn_speed = 0.0
-                        # Preserve the motor command. The contact solver must
-                        # spend this track torque even when actual yaw is held.
-                        state['_rotation_contact_blocked'] = True
-                        # Contact response consumes its traffic flag later in
-                        # this frame. Preserve the denied laying receipt for
-                        # the next tactical handoff, bound to pose and target.
-                        if state.get('_rear_aim_episode') is not None:
-                            state['_rear_contact_refusal'] = dict(
-                                at=now, position=tuple(position), yaw=old_hull_yaw,
-                                identity=state['_rear_aim_episode']['identity'],
-                                fraction=allowed)
-                        state['_contact_motor_turn'] = steer_dir
-                        state['rotation_dir'] = 0
-                rotation_blocked = (not self._boundary_rotation_clear(
-                        state, position, old_hull_yaw,candidate_hull_yaw) or
-                        (abs(_angle_delta(candidate_hull_yaw,
-                                          old_hull_yaw)) > 1.0e-8 and
-                         not self._turret_pose_is_clear(
-                             state, position, old_hull_yaw,
-                             position, candidate_hull_yaw)))
-                rotation_block_reason = 'arena_or_turret' if rotation_blocked else None
-                rotation_drive_held = False
-                if (not rotation_blocked and self.rotation_resolver is not None and
-                        not state.get('airborne', False) and
-                        abs(_angle_delta(candidate_hull_yaw, old_hull_yaw)) > 1.0e-8):
-                    rotation_blocked = not bool(timed_call(
-                        self._combat_diagnostics, 'bot.physics', self.rotation_resolver,
-                        state['id'], position, old_hull_yaw, candidate_hull_yaw,
-                        descriptor, step, now, params['rotSpd']))
-                    if rotation_blocked:
-                        rotation_block_reason = 'native_world'
-                        state['_native_rotation_refused_until'] = now + 2.0
-                if rotation_blocked:
-                    # Pure hull laying also needs a fresh decision after a
-                    # realised refusal; a cached zero-throttle pivot otherwise
-                    # hides the collision from its bounded recovery owner.
-                    self._decision_cache.pop(state['id'], None)
-                    rejected_delta = _angle_delta(candidate_hull_yaw, old_hull_yaw)
-                    if abs(rejected_delta) > 1.0e-8:
-                        side = 1 if rejected_delta > 0.0 else -1
-                        state.setdefault('_blocked_rotations', {})[side] = (
-                            tuple(position), old_hull_yaw, rejected_delta, now + 2.0)
-                    # Turning is a pose change even without translation. Keep
-                    # the prior legal OBB until the hull first moves far enough
-                    # inward to rotate without crossing a red line or turret.
+            params = self._physics_params_for(state['id'])
+            # Direction probes follow travel_yaw, while copied physics and
+            # stored pose pitch use the hull-forward axis. Convert reverse
+            # probes once, after excluding no-ground/error sentinels.
+            slope_pitch = _motion_drive_pitch(
+                motion_probe, travel_sign, state)
+            turn_speed = (0.0 if siege_motion_locked else
+                vehicle_physics.traverse_step(
+                    params, self._turn_speeds.get(state['id'], 0.0),
+                    turn, state['speed'], step,
+                    drive_intent=throttle))
+            old_hull_yaw = state['yaw']
+            allowed = 1.0
+            candidate_hull_yaw = old_hull_yaw + turn_speed * step
+            while candidate_hull_yaw > math.pi:
+                candidate_hull_yaw -= math.pi * 2.0
+            while candidate_hull_yaw < -math.pi:
+                candidate_hull_yaw += math.pi * 2.0
+            if abs(_angle_delta(candidate_hull_yaw, old_hull_yaw)) > 1.0e-9:
+                allowed = self._rotation_fraction_for(
+                    state, position, old_hull_yaw, candidate_hull_yaw,
+                    neighbours, current_roster=rotation_roster)
+                if allowed < 1.0:
+                    candidate_hull_yaw = old_hull_yaw + _angle_delta(
+                        candidate_hull_yaw, old_hull_yaw)*allowed
                     turn_speed = 0.0
-                    candidate_hull_yaw = old_hull_yaw
+                    # Preserve the motor command. The contact solver must
+                    # spend this track torque even when actual yaw is held.
+                    state['_rotation_contact_blocked'] = True
+                    # Contact response consumes its traffic flag later in
+                    # this frame. Preserve the denied laying receipt for
+                    # the next tactical handoff, bound to pose and target.
+                    if state.get('_rear_aim_episode') is not None:
+                        state['_rear_contact_refusal'] = dict(
+                            at=now, position=tuple(position), yaw=old_hull_yaw,
+                            identity=state['_rear_aim_episode']['identity'],
+                            fraction=allowed)
+                    state['_contact_motor_turn'] = steer_dir
                     state['rotation_dir'] = 0
-                    if abs(turn) > 0.01 and abs(throttle) > 0.01:
-                        throttle = 0.0
-                        state['movement_dir'] = 0
-                        state.pop('_contact_motor_turn', None)
-                        rotation_drive_held = True
-                self._turn_speeds[state['id']] = turn_speed
-                state['yaw'] = candidate_hull_yaw
-                committed_travel_yaw = (
-                    candidate_hull_yaw if travel_sign > 0.0 else
-                    candidate_hull_yaw + math.pi)
-                attempted_yaws[state['id']] = committed_travel_yaw
-                committed_wet_escape = bool(
-                    baked_shallow_escape or
-                    state.get('_water_depth', -1.0) >
-                    BOT_WATER_AVOID_DEPTH)
-                # The planner cone belongs to the candidate fan, where the
-                # sampled yaw is the intended heading. The committed hull yaw
-                # lags that candidate by one traverse step, so it also needs
-                # the commitment test: is this hull still closing on the ford
-                # A* selected?
-                committed_shallow_admitted = bool(
-                    (callable(controlled_shallow) and
-                     controlled_shallow(
-                         state['id'], position, committed_travel_yaw)) or
-                    (callable(controlled_shallow_commit) and
-                     controlled_shallow_commit(
-                         state['id'], position, committed_travel_yaw)))
-                committed_evidence = {}
-                committed_corridor = self._planner_corridor_clear(
-                    position, committed_travel_yaw,
-                    state.get('speed', 0.0),
-                    wet_escape=committed_wet_escape,
-                    allow_shallow=committed_shallow_admitted,
-                    hazard_only=True, maximum_distance=maximum_probe_distance,
-                    evidence=committed_evidence)
-                state['_committed_corridor'] = dict(
-                    reason=('hazard_rejected' if committed_corridor is False else
-                            'clear' if committed_corridor is True else 'native_deferred'),
-                    at=now, origin=tuple(position), yaw=committed_travel_yaw,
-                    maximum_distance=maximum_probe_distance,
-                    wet_escape=committed_wet_escape,
-                    allow_shallow=committed_shallow_admitted,
-                    throttle_before=throttle, turn=turn,
-                    recovery_mode=command.get('recovery_mode'),
-                    command_target_yaw=command.get('target_yaw'))
-                state['_committed_corridor']['hazard_evidence'] = committed_evidence
-                if committed_corridor is False:
-                    state['_motion_control_gates'].append('committed_baked_corridor')
-                    # Copied physics integrates the post-turn hull yaw, while
-                    # the native motion receipt above proves the pre-turn
-                    # corridor. Keep the baked hazard veto on every slice, but
-                    # do not treat its lookahead as a realised motion failure.
-                    # The hull may still be turning toward a clear candidate:
-                    # invalidating that command cancels its remaining catch-up
-                    # turns and repeatedly discards the driver's chosen exit.
-                    # Actual contact and the realised-pose guard still retire
-                    # failed commands below.
-                    path_clear = False
+            rotation_blocked = (not self._boundary_rotation_clear(
+                    state, position, old_hull_yaw,candidate_hull_yaw) or
+                    (abs(_angle_delta(candidate_hull_yaw,
+                                      old_hull_yaw)) > 1.0e-8 and
+                     not self._turret_pose_is_clear(
+                         state, position, old_hull_yaw,
+                         position, candidate_hull_yaw)))
+            rotation_block_reason = 'arena_or_turret' if rotation_blocked else None
+            rotation_drive_held = False
+            if (not rotation_blocked and self.rotation_resolver is not None and
+                    not state.get('airborne', False) and
+                    abs(_angle_delta(candidate_hull_yaw, old_hull_yaw)) > 1.0e-8):
+                rotation_blocked = not bool(timed_call(
+                    self._combat_diagnostics, 'bot.physics', self.rotation_resolver,
+                    state['id'], position, old_hull_yaw, candidate_hull_yaw,
+                    descriptor, step, now, params['rotSpd']))
+                if rotation_blocked:
+                    rotation_block_reason = 'native_world'
+                    state['_native_rotation_refused_until'] = now + 2.0
+            if rotation_blocked:
+                # Pure hull laying also needs a fresh decision after a
+                # realised refusal; a cached zero-throttle pivot otherwise
+                # hides the collision from its bounded recovery owner.
+                self._decision_cache.pop(state['id'], None)
+                rejected_delta = _angle_delta(candidate_hull_yaw, old_hull_yaw)
+                if abs(rejected_delta) > 1.0e-8:
+                    side = 1 if rejected_delta > 0.0 else -1
+                    state.setdefault('_blocked_rotations', {})[side] = (
+                        tuple(position), old_hull_yaw, rejected_delta, now + 2.0)
+                # Turning is a pose change even without translation. Keep
+                # the prior legal OBB until the hull first moves far enough
+                # inward to rotate without crossing a red line or turret.
+                turn_speed = 0.0
+                candidate_hull_yaw = old_hull_yaw
+                state['rotation_dir'] = 0
+                if abs(turn) > 0.01 and abs(throttle) > 0.01:
                     throttle = 0.0
                     state['movement_dir'] = 0
-                    if ((command.get('recovery_mode') in
-                            ('short_forward_escape', 'short_reverse_escape') or
-                            (command.get('recovery_mode') == 'forward_escape' and
-                             abs(state['_committed_corridor']['throttle_before']) > 0.01)) and
-                            abs(_angle_delta(candidate_hull_yaw,
-                                command.get('target_yaw', candidate_hull_yaw))) < 0.03):
-                        # A straight escape is already aligned, so there is no
-                        # catch-up turn to preserve. Recheck its remaining
-                        # interval at the next decision; do not keep replaying
-                        # a cached lease which the execution guard refused.
-                        self._decision_cache.pop(state['id'], None)
-                        state['_committed_corridor']['cache_retired'] = True
-                        if command.get('recovery_mode') == 'forward_escape':
-                            # This is a forecast refusal, not physical contact.
-                            # Feed it to the existing finite retry ledger so a
-                            # fresh decision cannot retain the same escape.
-                            self._motion_probe_cache.pop(state['id'], None)
-                            driver = getattr(self.adapter, 'driver', None)
-                            remember = getattr(driver, 'remember_failure', None)
-                            if callable(remember):
-                                remember(state['id'], committed_travel_yaw, None, dict(
-                                    source='motion_forecast', origin=tuple(position),
-                                    distance=maximum_probe_distance,
-                                    reason='committed_baked_corridor'))
-                            state['_committed_corridor']['retry_feedback'] = bool(callable(remember))
-                        from .native_input_diagnostics import write_json_record
-                        write_json_record('BOT RECOVERY COMMIT', dict(
-                            round=self.round_id, bot=state['id'], vehicle=state.get('vehicle'),
-                            at=now, outcome='rejected_action_retired',
-                            committed=dict(state['_committed_corridor']),
-                            planning=command.get('planning_receipt')))
-                # The corridor grade ranks future navigation, but a trench
-                # below that probe need not support the tracks now. Reuse the
-                # accepted suspension plane for drive gravity, projected onto
-                # the post-turn hull heading used by this integration slice.
-                supported_pitch = vehicle_physics.suspension_drive_pitch(
-                    state.get('_suspension_ground_plane'), candidate_hull_yaw)
-                if supported_pitch is not None:
-                    slope_pitch = supported_pitch
-                previous_speed = state['speed']
+                    state.pop('_contact_motor_turn', None)
+                    rotation_drive_held = True
+            self._turn_speeds[state['id']] = turn_speed
+            state['yaw'] = candidate_hull_yaw
+            committed_travel_yaw = (
+                candidate_hull_yaw if travel_sign > 0.0 else
+                candidate_hull_yaw + math.pi)
+            attempted_yaws[state['id']] = committed_travel_yaw
+            committed_wet_escape = bool(
+                baked_shallow_escape or
+                state.get('_water_depth', -1.0) >
+                BOT_WATER_AVOID_DEPTH)
+            # The planner cone belongs to the candidate fan, where the
+            # sampled yaw is the intended heading. The committed hull yaw
+            # lags that candidate by one traverse step, so it also needs
+            # the commitment test: is this hull still closing on the ford
+            # A* selected?
+            committed_shallow_admitted = bool(
+                controlled_shallow(
+                    state['id'], position, committed_travel_yaw) or
+                controlled_shallow_commit(
+                    state['id'], position, committed_travel_yaw))
+            committed_evidence = {}
+            committed_corridor = self._planner_corridor_clear(
+                position, committed_travel_yaw,
+                state.get('speed', 0.0),
+                wet_escape=committed_wet_escape,
+                allow_shallow=committed_shallow_admitted,
+                hazard_only=True, maximum_distance=maximum_probe_distance,
+                evidence=committed_evidence)
+            state['_committed_corridor'] = dict(
+                reason=('hazard_rejected' if committed_corridor is False else
+                        'clear' if committed_corridor is True else 'native_deferred'),
+                at=now, origin=tuple(position), yaw=committed_travel_yaw,
+                maximum_distance=maximum_probe_distance,
+                wet_escape=committed_wet_escape,
+                allow_shallow=committed_shallow_admitted,
+                throttle_before=throttle, turn=turn,
+                recovery_mode=command.get('recovery_mode'),
+                command_target_yaw=command.get('target_yaw'))
+            state['_committed_corridor']['hazard_evidence'] = committed_evidence
+            if committed_corridor is False:
+                state['_motion_control_gates'].append('committed_baked_corridor')
+                # Copied physics integrates the post-turn hull yaw, while
+                # the native motion receipt above proves the pre-turn
+                # corridor. Keep the baked hazard veto on every slice, but
+                # do not treat its lookahead as a realised motion failure.
+                # The hull may still be turning toward a clear candidate:
+                # invalidating that command cancels its remaining catch-up
+                # turns and repeatedly discards the driver's chosen exit.
+                # Actual contact and the realised-pose guard still retire
+                # failed commands below.
+                path_clear = False
+                throttle = 0.0
+                state['movement_dir'] = 0
+                if ((command.get('recovery_mode') in
+                        ('short_forward_escape', 'short_reverse_escape') or
+                        (command.get('recovery_mode') == 'forward_escape' and
+                         abs(state['_committed_corridor']['throttle_before']) > 0.01)) and
+                        abs(_angle_delta(candidate_hull_yaw,
+                            command.get('target_yaw', candidate_hull_yaw))) < 0.03):
+                    # A straight escape is already aligned, so there is no
+                    # catch-up turn to preserve. Recheck its remaining
+                    # interval at the next decision; do not keep replaying
+                    # a cached lease which the execution guard refused.
+                    self._decision_cache.pop(state['id'], None)
+                    state['_committed_corridor']['cache_retired'] = True
+                    if command.get('recovery_mode') == 'forward_escape':
+                        # This is a forecast refusal, not physical contact.
+                        # Feed it to the existing finite retry ledger so a
+                        # fresh decision cannot retain the same escape.
+                        self._motion_probe_cache.pop(state['id'], None)
+                        self.adapter.driver.remember_failure(
+                            state['id'], committed_travel_yaw, None, dict(
+                                source='motion_forecast', origin=tuple(position),
+                                distance=maximum_probe_distance,
+                                reason='committed_baked_corridor'))
+                    from .native_input_diagnostics import write_json_record
+                    write_json_record('BOT RECOVERY COMMIT', dict(
+                        round=self.round_id, bot=state['id'], vehicle=state.get('vehicle'),
+                        at=now, outcome='rejected_action_retired',
+                        committed=dict(state['_committed_corridor']),
+                        planning=command.get('planning_receipt')))
+            # The corridor grade ranks future navigation, but a trench
+            # below that probe need not support the tracks now. Reuse the
+            # accepted suspension plane for drive gravity, projected onto
+            # the post-turn hull heading used by this integration slice.
+            supported_pitch = vehicle_physics.suspension_drive_pitch(
+                state.get('_suspension_ground_plane'), candidate_hull_yaw)
+            if supported_pitch is not None:
+                slope_pitch = supported_pitch
+            previous_speed = state['speed']
+            forced_speed = self._retained_contact_speed(
+                previous_speed, state.get('_contact_forward_speed', 0.0))
+            state['service_brake'] = vehicle_physics.direction_brake(
+                state.get('_direction_command', 0),
+                state.get('service_brake', False), throttle,
+                previous_speed - forced_speed)
+            state['_direction_command'] = throttle
+            speed = (0.0 if siege_motion_locked else
+                vehicle_physics.longitudinal_step(
+                    params, previous_speed, throttle,
+                    turn if steer_dir else 0.0, slope_pitch, step,
+                    bool(state.get('airborne', False)), 0, bool(command.get('brake', False)),
+                    state['service_brake']))
+            if forced_speed:
+                # Advance the combined velocity once. A counterfactual
+                # drive-only step identifies the surviving external share
+                # without charging another brake/friction budget to it.
+                unforced_speed = vehicle_physics.longitudinal_step(
+                    params, previous_speed - forced_speed, throttle,
+                    turn if steer_dir else 0.0, slope_pitch, step,
+                    bool(state.get('airborne', False)), 0, bool(command.get('brake', False)),
+                    state['service_brake'])
                 forced_speed = self._retained_contact_speed(
-                    previous_speed, state.get('_contact_forward_speed', 0.0))
-                state['service_brake'] = vehicle_physics.direction_brake(
-                    state.get('_direction_command', 0),
-                    state.get('service_brake', False), throttle,
-                    previous_speed - forced_speed)
-                state['_direction_command'] = throttle
-                speed = (0.0 if siege_motion_locked else
-                    vehicle_physics.longitudinal_step(
-                        params, previous_speed, throttle,
-                        turn if steer_dir else 0.0, slope_pitch, step,
-                        bool(state.get('airborne', False)), 0, bool(command.get('brake', False)),
-                        state['service_brake']))
-                if forced_speed:
-                    # Advance the combined velocity once. A counterfactual
-                    # drive-only step identifies the surviving external share
-                    # without charging another brake/friction budget to it.
-                    unforced_speed = vehicle_physics.longitudinal_step(
-                        params, previous_speed - forced_speed, throttle,
-                        turn if steer_dir else 0.0, slope_pitch, step,
-                        bool(state.get('airborne', False)), 0, bool(command.get('brake', False)),
-                        state['service_brake'])
-                    forced_speed = self._retained_contact_speed(
-                        speed, speed - unforced_speed)
-                state['_contact_forward_speed'] = forced_speed
-                state['last_drive_pitch'] = slope_pitch
-                trace = state.get('_motion_stall_pending')
-                if trace is not None:
-                    trace.update({
-                        'dt': step, 'drive_speed': speed,
-                        'rotation_blocked': rotation_blocked,
-                        'hull_rotation_contact_blocked': allowed < 1.0,
-                        'hull_rotation_fraction': allowed,
-                        'rotation_block_reason': rotation_block_reason,
-                        'rotation_drive_held': rotation_drive_held,
-                        'actual_turn_speed': turn_speed,
-                        'drive_pitch': slope_pitch, 'throttle': throttle,
-                        'baked_veto': committed_corridor is False,
-                        'path_clear': bool(path_clear),
-                        'frozen': bool(pose_frozen),
-                        'mass': params['mass'], 'powerW': params['powerW'],
-                        'nativePowerRatio': params.get('nativePowerRatio', 1.0),
-                        'terrainResist': params['terrainResist'],
-                        'specificFriction': params['specificFriction'],
-                    })
-                hard_contact = False
-                contact_position = position
-                contact_deflected = False
-                if forced_speed:
-                    # Always keep external travel after the autonomous pose
-                    # guard, including when the forecast was clear but the
-                    # realised endpoint enters a hazard. A planning ray's
-                    # collision flag is not a physical veto of this short
-                    # shove: the passive native sweep below owns that proof.
-                    passive_forwards[state['id']] = forced_speed
-                    speed -= forced_speed
-                    state['_contact_forward_speed'] = 0.0
-                if not path_clear:
-                    if (isinstance(motion_probe, dict) and
-                          motion_probe.get('collision', False) and
-                          not exact_motion_owns_collision):
-                        hard_contact = True
-                    else:
-                        # A baked veto may have withheld a step whose generic
-                        # ray saw a distant obstacle. When the exact resolver
-                        # owns contact, that forecast cannot trigger a passive
-                        # slide or a blocked-edge report without a hull sweep.
-                        # Keep the existing AI safety damping for this veto.
-                        speed *= 0.2
-                    state.pop('destructible_contact_speed', None)
-                motion_status = 'clear'
-                resolved_motion = False
-                contact_speed = state.get('destructible_contact_speed', speed)
-                contact_v0 = speed
-                realised_contact_yaw = None
-                if (path_clear and not pose_frozen and
-                        abs(speed) > 0.0001 and
-                        callable(self.motion_resolver)):
-                    # A frozen catch-up slice realises no translation, so the
-                    # exact resolver must not sweep (and possibly crush) along
-                    # a corridor the hull is not travelling this slice.
-                    resolved_motion = True
-                    if not self._probe_timing_enabled():
+                    speed, speed - unforced_speed)
+            state['_contact_forward_speed'] = forced_speed
+            state['last_drive_pitch'] = slope_pitch
+            trace = state.get('_motion_stall_pending')
+            if trace is not None:
+                trace.update({
+                    'dt': step, 'drive_speed': speed,
+                    'rotation_blocked': rotation_blocked,
+                    'hull_rotation_contact_blocked': allowed < 1.0,
+                    'hull_rotation_fraction': allowed,
+                    'rotation_block_reason': rotation_block_reason,
+                    'rotation_drive_held': rotation_drive_held,
+                    'actual_turn_speed': turn_speed,
+                    'drive_pitch': slope_pitch, 'throttle': throttle,
+                    'baked_veto': committed_corridor is False,
+                    'path_clear': bool(path_clear),
+                    'frozen': bool(pose_frozen),
+                    'mass': params['mass'], 'powerW': params['powerW'],
+                    'nativePowerRatio': params.get('nativePowerRatio', 1.0),
+                    'terrainResist': params['terrainResist'],
+                    'specificFriction': params['specificFriction'],
+                })
+            hard_contact = False
+            contact_position = position
+            contact_deflected = False
+            if forced_speed:
+                # Always keep external travel after the autonomous pose
+                # guard, including when the forecast was clear but the
+                # realised endpoint enters a hazard. A planning ray's
+                # collision flag is not a physical veto of this short
+                # shove: the passive native sweep below owns that proof.
+                passive_forwards[state['id']] = forced_speed
+                speed -= forced_speed
+                state['_contact_forward_speed'] = 0.0
+            if not path_clear:
+                if (isinstance(motion_probe, dict) and
+                      motion_probe.get('collision', False) and
+                      not exact_motion_owns_collision):
+                    hard_contact = True
+                else:
+                    # A baked veto may have withheld a step whose generic
+                    # ray saw a distant obstacle. When the exact resolver
+                    # owns contact, that forecast cannot trigger a passive
+                    # slide or a blocked-edge report without a hull sweep.
+                    # Keep the existing AI safety damping for this veto.
+                    speed *= 0.2
+                state.pop('destructible_contact_speed', None)
+            motion_status = 'clear'
+            contact_speed = state.get('destructible_contact_speed', speed)
+            contact_v0 = speed
+            realised_contact_yaw = None
+            if (path_clear and not pose_frozen and
+                    abs(speed) > 0.0001 and
+                    callable(self.motion_resolver)):
+                # A frozen catch-up slice realises no translation, so the
+                # exact resolver must not sweep (and possibly crush) along
+                # a corridor the hull is not travelling this slice.
+                if not self._probe_timing_enabled():
+                    motion_status = timed_call(
+                        self._combat_diagnostics, 'bot.physics',
+                        self.motion_resolver,
+                        state['id'], position, state['yaw'], speed,
+                        descriptor, step, now)
+                else:
+                    probe_started = self._probe_started()
+                    try:
                         motion_status = timed_call(
                             self._combat_diagnostics, 'bot.physics',
                             self.motion_resolver,
                             state['id'], position, state['yaw'], speed,
                             descriptor, step, now)
-                    else:
-                        probe_started = self._probe_started()
-                        try:
-                            motion_status = timed_call(
-                                self._combat_diagnostics, 'bot.physics',
-                                self.motion_resolver,
-                                state['id'], position, state['yaw'], speed,
-                                descriptor, step, now)
-                        finally:
-                            self._probe_finished(4, probe_started)
-                    if motion_status not in (
-                            'clear', 'crushed', 'soft', 'cap_crushed',
-                            'hard'):
-                        raise RuntimeError(
-                            'bot motion resolver returned an invalid status')
-                    if motion_status not in ('clear', 'crushed'):
-                        path_clear = False
-                        if motion_status == 'soft':
-                            # Native contact has not cleared yet. Freeze the
-                            # copied wheel speed at the real impact value; do
-                            # not accelerate against a pose that did not move.
-                            contact_speed = min(abs(contact_speed), abs(speed))
-                            speed = (-contact_speed if speed < 0.0 else
-                                     contact_speed)
-                            state['destructible_contact_speed'] = speed
-                        elif motion_status == 'cap_crushed':
-                            # The directional cap is a stock-gate proof, not
-                            # physical momentum.  The accepted item blocks this
-                            # tick while the bot keeps its pre-step real speed.
-                            speed = previous_speed
-                            state.pop('destructible_contact_speed', None)
-                        elif motion_status == 'hard':
-                            self._apply_world_contact_impact(
-                                state, contact_v0, now)
-                            realised_contact_yaw = state['yaw']
-                            if contact_v0 < 0.0:
-                                realised_contact_yaw += math.pi
-                            self._invalidate_realised_motion(
-                                state['id'], realised_contact_yaw, 'hard_translation_contact')
-                            hard_contact = True
-                            state.pop('destructible_contact_speed', None)
-                    else:
+                    finally:
+                        self._probe_finished(4, probe_started)
+                if motion_status not in (
+                        'clear', 'crushed', 'soft', 'cap_crushed',
+                        'hard'):
+                    raise RuntimeError(
+                        'bot motion resolver returned an invalid status')
+                if motion_status not in ('clear', 'crushed'):
+                    path_clear = False
+                    if motion_status == 'soft':
+                        # Native contact has not cleared yet. Freeze the
+                        # copied wheel speed at the real impact value; do
+                        # not accelerate against a pose that did not move.
+                        contact_speed = min(abs(contact_speed), abs(speed))
+                        speed = (-contact_speed if speed < 0.0 else
+                                 contact_speed)
+                        state['destructible_contact_speed'] = speed
+                    elif motion_status == 'cap_crushed':
+                        # The directional cap is a stock-gate proof, not
+                        # physical momentum.  The accepted item blocks this
+                        # tick while the bot keeps its pre-step real speed.
+                        speed = previous_speed
                         state.pop('destructible_contact_speed', None)
-                if (hard_contact and
-                        not state.get('airborne', False)):
-                    speed, contact_position, contact_deflected = \
-                        self._hard_contact_response(
-                            state, position, state['yaw'], speed,
-                            descriptor, step, now)
-                    report_contact = getattr(
-                        self.navigator, 'report_blocked_step', None)
-                    contact_target = command.get('move_position')
-                    if (contact_target is not None and
-                            navigation_grid is not None):
-                        # A generic contact came from the pre-turn direction
-                        # probe.  A resolved one came from this exact hull yaw
-                        # and signed speed; a reversing command can still be
-                        # braking a forward-moving hull (or vice versa).
-                        contact_yaw = travel_yaw
-                        if realised_contact_yaw is not None:
-                            contact_yaw = realised_contact_yaw
-                        edge_length = _number(
-                            getattr(navigation_grid, 'cell_size', 0.0), 0.0)
-                        if edge_length > 0.0:
-                            contact_target = (
-                                position[0] + math.sin(
-                                    contact_yaw) * edge_length,
-                                position[1],
-                                position[2] + math.cos(
-                                    contact_yaw) * edge_length)
-                    if (callable(report_contact) and
-                            contact_target is not None):
-                        review = getattr(
-                            self.navigator, 'report_blocked_plan', None)
-                        if callable(review):
-                            review(position, contact_target)
-                        stable_report = getattr(self.navigator, 'report_hard_contact', None)
-                        if callable(stable_report):
-                            stable_report(state['id'], position,
-                                command.get('move_position'),
-                                realised_contact_yaw if realised_contact_yaw is not None else travel_yaw,
-                                now)
-                        else:
-                            report_contact(state['id'], position, contact_target, now)
-                elif motion_status in ('soft', 'cap_crushed'):
-                    self._hard_contact_grinds[state['id']] = 1
-                if resolved_motion and callable(self.motion_report):
-                    self.motion_report(
-                        state['id'], motion_status, contact_v0, speed)
-                state['speed'] = speed
-                state['_contact_forward_speed'] = self._retained_contact_speed(
-                    speed, state.get('_contact_forward_speed', 0.0))
-                if state.get('siege_state') == siege_mechanics.ENABLED:
-                    siege_limit = siege_mechanics.enabled_speed_limit(
-                        state.get('vehicle', ''))
-                    if siege_limit is not None:
-                        speed = max(-siege_limit, min(siege_limit, speed))
-                        state['speed'] = speed
-                if contact_deflected:
-                    state['x'], state['y'], state['z'] = contact_position
-                elif path_clear and not pose_frozen:
-                    state['x'] += math.sin(state['yaw']) * speed * step
-                    state['z'] += math.cos(state['yaw']) * speed * step
-                    if abs(speed) > 0.0001:
-                        bot_id = int(state['id'])
-                        self._hard_contact_grinds[bot_id] = max(
-                            0, self._hard_contact_grinds.get(bot_id, 0) - 1)
-                if trace is not None:
-                    trace.update({
-                        'world_status': motion_status,
-                        'hard_contact': bool(hard_contact),
-                        'integrated': _position(state),
-                        'world_speed': state['speed'],
-                    })
+                    elif motion_status == 'hard':
+                        self._apply_world_contact_impact(
+                            state, contact_v0, now)
+                        realised_contact_yaw = state['yaw']
+                        if contact_v0 < 0.0:
+                            realised_contact_yaw += math.pi
+                        self._invalidate_realised_motion(
+                            state['id'], realised_contact_yaw, 'hard_translation_contact')
+                        hard_contact = True
+                        state.pop('destructible_contact_speed', None)
+                else:
+                    state.pop('destructible_contact_speed', None)
+            if (hard_contact and
+                    not state.get('airborne', False)):
+                speed, contact_position, contact_deflected = \
+                    self._hard_contact_response(
+                        state, position, state['yaw'], speed,
+                        descriptor, step, now)
+                contact_target = command.get('move_position')
+                if contact_target is not None:
+                    # A generic contact came from the pre-turn direction
+                    # probe.  A resolved one came from this exact hull yaw
+                    # and signed speed; a reversing command can still be
+                    # braking a forward-moving hull (or vice versa).
+                    contact_yaw = travel_yaw
+                    if realised_contact_yaw is not None:
+                        contact_yaw = realised_contact_yaw
+                    edge_length = navigation_grid.cell_size
+                    contact_target = (
+                        position[0] + math.sin(
+                            contact_yaw) * edge_length,
+                        position[1],
+                        position[2] + math.cos(
+                            contact_yaw) * edge_length)
+                    self.navigator.report_blocked_plan(position, contact_target)
+                    self.navigator.report_hard_contact(state['id'], position,
+                        command.get('move_position'),
+                        realised_contact_yaw if realised_contact_yaw is not None else travel_yaw,
+                        now)
+            elif motion_status in ('soft', 'cap_crushed'):
+                self._hard_contact_grinds[state['id']] = 1
+            state['speed'] = speed
+            state['_contact_forward_speed'] = self._retained_contact_speed(
+                speed, state.get('_contact_forward_speed', 0.0))
+            if state.get('siege_state') == siege_mechanics.ENABLED:
+                siege_limit = siege_mechanics.enabled_speed_limit(
+                    state.get('vehicle', ''))
+                if siege_limit is not None:
+                    speed = max(-siege_limit, min(siege_limit, speed))
+                    state['speed'] = speed
+            if contact_deflected:
+                state['x'], state['y'], state['z'] = contact_position
+            elif path_clear and not pose_frozen:
+                state['x'] += math.sin(state['yaw']) * speed * step
+                state['z'] += math.cos(state['yaw']) * speed * step
+                if abs(speed) > 0.0001:
+                    bot_id = int(state['id'])
+                    self._hard_contact_grinds[bot_id] = max(
+                        0, self._hard_contact_grinds.get(bot_id, 0) - 1)
+            if trace is not None:
+                trace.update({
+                    'world_status': motion_status,
+                    'hard_contact': bool(hard_contact),
+                    'integrated': _position(state),
+                    'world_speed': state['speed'],
+                })
             if diagnostic is not None:
                 diagnostic.phase('bot.aim_fire')
             ammo_state.publish(state)
@@ -18560,10 +17502,6 @@ class BotRuntime(object):
                                    dict(target),
                                    command.get('move_position', position)))
             _clear_critical_parts_tick_cache(state)
-            motion = self._native_motion_for(state['id'])
-            if motion is not None:
-                timed_call(self._combat_diagnostics, 'bot.motion_sync',
-                           motion.after_weapon, state['id'])
             if native_control is not None:
                 native_control.update_actor(state)
             processed_bot_ids.add(int(state['id']))
@@ -18645,8 +17583,7 @@ class BotRuntime(object):
                     try:
                         candidates = (self.cover_probe(
                             source, target, route, allies,
-                            (self.navigator.grid.segment_clear
-                             if self.navigator is not None else None))
+                            self.navigator.grid.segment_clear)
                                       if current else ())
                     finally:
                         self._probe_finished(2, probe_started)
@@ -18704,20 +17641,19 @@ class BotRuntime(object):
         # settled Y/pitch/roll, not the previous suspension pose. Resolve the
         # complete roster only after every live body reaches that boundary.
         pending_ram_count = len(self._pending_ram_reports)
-        if not self.native_motion:
-            self._guard_tank_translations(players, tick_poses, step_end_time_us, frame_step)
-            self._contact_players = players
-            self._contact_now = now
-            for bot_id, forced_speed in passive_forwards.items():
-                state = self.states[bot_id]
-                if not state.get('alive', True) or bot_id in siege_locked_poses:
-                    continue
-                yaw = state['yaw']
-                self._apply_tank_contact_response(state, {
-                    'delta_velocity': (math.sin(yaw)*forced_speed,
-                                       math.cos(yaw)*forced_speed),
-                    'correction': (0.0, 0.0)}, frame_step,
-                    advance_push=False, advance_forward=True)
+        self._guard_tank_translations(players, tick_poses, step_end_time_us, frame_step)
+        self._contact_players = players
+        self._contact_now = now
+        for bot_id, forced_speed in passive_forwards.items():
+            state = self.states[bot_id]
+            if not state.get('alive', True) or bot_id in siege_locked_poses:
+                continue
+            yaw = state['yaw']
+            self._apply_tank_contact_response(state, {
+                'delta_velocity': (math.sin(yaw)*forced_speed,
+                                   math.cos(yaw)*forced_speed),
+                'correction': (0.0, 0.0)}, frame_step,
+                advance_push=False, advance_forward=True)
         self._pending_ram_reports.extend(
             self._resolve_tank_contacts(players, now, frame_step))
         # A Siege transition is immobile for its complete starting slice.
@@ -18780,17 +17716,13 @@ class BotRuntime(object):
             # rejected prop deck clears its own evidence every single tick.
             goal = drive_targets.get(bot_id)
             if support_blocked_by_id.get(bot_id, False) and goal is not None:
-                report = getattr(self.navigator, 'report_hard_contact', None)
-                if callable(report):
-                    report(bot_id, tick_poses[bot_id], goal,
-                           attempted_yaw, now)
+                self.navigator.report_hard_contact(bot_id, tick_poses[bot_id], goal,
+                                                   attempted_yaw, now)
                 self._invalidate_realised_motion(bot_id, attempted_yaw, 'post_contact_support')
             elif (not pose_rollback and not ballistic_ticks.get(bot_id, False)
                   and ((tick_poses[bot_id][0] - settled[0]) ** 2 +
                        (tick_poses[bot_id][2] - settled[2]) ** 2) > 1.0e-12):
-                clear_contact = getattr(self.navigator, 'clear_blocked_contact', None)
-                if callable(clear_contact):
-                    clear_contact(bot_id)
+                self.navigator.clear_blocked_contact(bot_id)
             self._settle_unresolved_drive_sweep(state)
             state.pop('_support_release_after_contacts', None)
             if state.get('_edge_support_active'):
@@ -18816,9 +17748,6 @@ class BotRuntime(object):
                 attempt = candidate.get('_slope_pose_attempt', 0)
                 changed = self._update_slope_pose(candidate)
                 if changed or candidate.get('_slope_pose_attempt', 0) != attempt:
-                    motion = self._native_motion_for(candidate['id'])
-                    if motion is not None:
-                        motion.patch_external(candidate['id'], ('pose', 'hydraulic'))
                     sampled += 1
                 visited += 1
             self._slope_pose_cursor = (
@@ -18896,16 +17825,16 @@ class BotRuntime(object):
             'edge_revision': edge_revision,
         }
         publication['push_contacts'] = dict(
-            contacts=list(getattr(self, '_environment_push_proofs', {}).values()),
+            contacts=list(self._environment_push_proofs.values()),
             hazards=[int(state['id']) for state in ordered_states
                      if state.get('airborne') or state.get('_drowning')],
             falls=[[int(key), int(value)] for key, value in
-                   getattr(self, '_environment_fall_totals', {}).items()],
+                   self._environment_fall_totals.items()],
             critical_totals=[[key[0], key[1], key[2], int(value)] for key, value in
                              sorted(self._environment_critical_totals.items())],
             environment_fires=[int(state['id']) for state in ordered_states
                                if state.get('_environment_fire')])
-        stack_publication = getattr(self,'stack_publication',None)
+        stack_publication = self.stack_publication
         if callable(stack_publication):
             publication['push_contacts']['stacks'] = stack_publication()
         if launches:

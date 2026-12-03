@@ -122,11 +122,6 @@ class DecodedInteriorResolutionTests(unittest.TestCase):
                 holed += any(zone is None for zone in record[5])
         self.assertGreater(holed, 0)
 
-    def test_unavailable_sources_do_not_acquire_decoded_geometry(self):
-        self.assertFalse(internal_hit_layouts.decoded_layout_available('ussr:R999_not_a_vehicle'))
-        for key in internal_layout_console.CONSOLE_LAYOUTS_0922:
-            self.assertTrue(internal_hit_layouts.decoded_layout_available('%s:%s' % key))
-
     def test_archetype_only_vehicle_is_explicitly_reconstructed(self):
         key = next(key for key in internal_layout_profiles.PROFILES
                    if key not in internal_layout_console.CONSOLE_LAYOUTS_0922)

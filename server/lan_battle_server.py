@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Small LAN battle server for the supported offline LAN clients.
 
 This is deliberately a separate, dependency-free process.  It is the first
@@ -14,7 +13,6 @@ local garage.
 
 from __future__ import annotations
 
-import argparse
 import base64
 import copy
 import hashlib
@@ -32,7 +30,7 @@ import traceback
 import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 _SERVER_ROOT = os.path.abspath(os.path.dirname(__file__))
 if _SERVER_ROOT not in sys.path:
@@ -247,8 +245,8 @@ MODERN_VISIBLE_MESSAGE_TYPES = frozenset((
     "team_chat",
 ))
 # The elected #1513 authority uses the same bounded in-process manager.  The
-# server must never admit more durable launches than a takeover client can
-# restore and simulate.
+# server must never admit more durable launches than that client can
+# simulate.
 PROJECTILE_MAX_ACTIVE = 128
 PROJECTILE_MAX_PER_SHOOTER = 32
 PROJECTILE_MAX_ID = 2147483647
@@ -302,7 +300,6 @@ TEAM_COMMAND_AIM_POINT_HIGH = (5000.0, 5000.0, 5000.0)
 # admission.  Half a second bounds a stalled sender without letting a broken
 # clock rewind the round projectile ledger.
 PLAYER_TRIGGER_MAX_LAG_MS = 500
-PLAYER_FIRE_ORIGIN_RADIUS = 25.0
 MAX_PLAYER_DISPERSION_ANGLE = 0.5
 MAX_PLAYER_CLIP_SIZE = 255
 PROJECTILE_MAX_GRAVITY = 500.0
@@ -341,7 +338,7 @@ MODERN_INPUT_FIELDS = frozenset((
     "x", "y", "z", "yaw", "pitch", "roll", "pose_time_us",
     "fire_seq", "shell_index", "next_shell_index",
     "shell_change_pending", "gun_checkpoint", "ram_contacts", "tank_pushes", "turret_pushes",
-    "ram_contact", "destructible_contacts", "siege_enabled",
+    "destructible_contacts", "siege_enabled",
     "up_cosine", "wreck_pose",
 ))
 MODERN_INPUT_REQUIRED_FIELDS = frozenset(("round_id",))
@@ -421,8 +418,6 @@ SIMULATION_WORKER_ADVANCEMENT_TYPES = frozenset((
 FATAL_BOT_STATE_REJECT_CODES = frozenset((
     "round", "authority", "manifest_authority", "manifest_missing",
 ))
-AUTHORITY_DESCRIPTOR_TIMEOUT_SECONDS = 30.0
-AUTHORITY_DESTRUCTIBLE_TIMEOUT_SECONDS = 120.0
 DESTRUCTIBLE_KINDS = frozenset(("tree", "column", "fragile", "module"))
 COMBAT_EVENT_KINDS = frozenset((
     "health", "hit", "bot_hit", "bot_human_hit", "bot_bot_hit",
@@ -454,7 +449,6 @@ VEHICLE_CLASS_TAGS = frozenset((
 SNIPER_SHOT_DISTANCE = 300.0
 SPARTAN_HEALTH_PERCENT = 10.0
 LUCKY_DEVIL_RADIUS = ACHIEVEMENT_CONDITIONS["luckyDevil"]["radius"]
-ROCK_SOLID_MAX_SPEED = ACHIEVEMENT_CONDITIONS["monolith"]["maxSpeed_ms"]
 CRITICAL_STATES = frozenset(("normal", "critical", "destroyed"))
 CRITICAL_CAUSES = frozenset((
     "shot", "explosion", "repair", "fire", "drowning", "ramming", "world_collision"))
@@ -499,11 +493,8 @@ def _validated_marks_on_gun(value):
 
     ``dossiers2.custom.records`` stores ``marksOnGun`` as a 'B' capped at
     three, and the client publishes only its own account's value.  This is
-    presentation bookkeeping on a trusted LAN, not an authority input: a
-    missing field is no marks rather than a refused join.
+    presentation bookkeeping on a trusted LAN, not an authority input.
     """
-    if value is None:
-        return 0
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError("invalid gun mark count")
     if not 0 <= value <= MAX_MARKS_ON_GUN:
@@ -808,43 +799,6 @@ def _validated_bot_reload_progress(raw, required=False):
 INPUT_OUTCOME_APPLIED = "applied"
 INPUT_OUTCOME_INACTIVE = "inactive"
 INPUT_OUTCOME_REJECTED = "rejected"
-PLAYER_INPUT_FAULT_ENV = "WOT_0922_INPUT_FAULT"
-# Deterministic acceptance hook.  Each entry rewrites exactly one field of one
-# ordered input frame into a value the shipping client never emits, so the
-# frame then fails the *production* pre-admission validator.  Nothing here
-# bypasses validation, and the hook stays inert unless the environment
-# variable names a class.
-PLAYER_INPUT_FAULT_CLASSES = {
-    "aim_yaw": ("aim_yaw", 7.0),
-    "gun_pitch": ("gun_pitch", 2.5),
-    "vehicle_yaw": ("yaw", 9.0),
-    "position": ("x", 4000.0),
-    "up_cosine": ("up_cosine", 1.5),
-    "pose_clock": ("pose_time_us", 1.5),
-    "fire_seq": ("fire_seq", True),
-    "shell_pair": ("next_shell_index", 10),
-    "gun_checkpoint": ("gun_checkpoint", {"reload_time": 0.0}),
-    "siege_state": ("siege_enabled", 1),
-    "extra_field": ("damage", 1000),
-    "missing_field": ("round_id", None),
-}
-
-
-def _player_input_fault_class():
-    """Return the armed recoverable input-fault class, or an empty string."""
-    selected = str(os.environ.get(PLAYER_INPUT_FAULT_ENV, "") or "").strip()
-    return selected if selected in PLAYER_INPUT_FAULT_CLASSES else ""
-
-
-def _injected_player_input_fault(message, fault_class):
-    """Return one copy of ``message`` broken in exactly one field."""
-    name, value = PLAYER_INPUT_FAULT_CLASSES[fault_class]
-    faulted = dict(message)
-    if value is None:
-        faulted.pop(name, None)
-    else:
-        faulted[name] = value
-    return faulted
 
 
 def _canonical_human_gun_checkpoint(raw):
@@ -1783,10 +1737,6 @@ class _EndpointSendMixin:
         self._snapshot_sequence = 0
         self.snapshot_resync_requested = False
         self._destructible_replay_required = False
-        self._snapshot_wire_profile = (
-            [time.monotonic(), 0, 0, 0, 0.0]
-            if os.environ.get("WOT_OFFLINE_COMBAT_PROFILE") == "1"
-            else None)
 
     def __post_init__(self):
         self._initialize_outbox()
@@ -1813,10 +1763,6 @@ class _EndpointSendMixin:
                 shutdown(socket.SHUT_RDWR)
             except (OSError, TypeError, ValueError):
                 pass
-
-    def disconnect(self):
-        self._mark_disconnected()
-        self._shutdown_transport()
 
     def _mark_disconnected(self):
         condition = self._ensure_outbox()
@@ -1881,9 +1827,7 @@ class _EndpointSendMixin:
             raise
         if len(payload) > MAX_LINE_BYTES:
             try:
-                framed = state_transfer.frame_payload(
-                    outgoing, payload,
-                    state_transfer.CAPABILITY in getattr(self, "capabilities", ()))
+                framed = state_transfer.frame_payload(outgoing, payload)
             except state_transfer.TransferError:
                 if report_failure:
                     self._record_outbound_failure(
@@ -1944,8 +1888,6 @@ class _EndpointSendMixin:
             payload = None
         baseline = None
         actor_snapshot = self._is_actor_snapshot(message)
-        profiling = actor_snapshot and self._snapshot_wire_profile is not None
-        encode_started = time.perf_counter() if profiling else None
         if actor_snapshot:
             sequence = self._snapshot_sequence + 1
             try:
@@ -1982,8 +1924,6 @@ class _EndpointSendMixin:
             if message.get("type") == "snapshot":
                 self.snapshot_resync_requested = True
             return False
-        encode_ms = ((time.perf_counter() - encode_started) * 1000.0
-                     if profiling else 0.0)
         self._write_payload(payload, outgoing)
         if baseline is not None:
             self._snapshot_baseline = baseline
@@ -1998,31 +1938,7 @@ class _EndpointSendMixin:
             self.destructible_revision_sent = -1
             self._destructible_replay_required = True
         self._mark_message_sent(outgoing)
-        if profiling:
-            try:
-                self._record_snapshot_wire(outgoing, len(payload), encode_ms)
-            except Exception:
-                # Diagnostic I/O must not change a completed send.
-                pass
         return True
-
-    def _record_snapshot_wire(self, message, byte_count, encode_ms):
-        """Summarize actual writes only during the opt-in profiling run."""
-        stats = self._snapshot_wire_profile
-        stats[1 if message.get("snapshot_delta") is True else 2] += 1
-        stats[3] += byte_count
-        stats[4] += encode_ms
-        now = time.monotonic()
-        if now - stats[0] < 5.0:
-            return
-        worker = isinstance(self, SimulationWorker)
-        _server_log(
-            "SNAPSHOT_WIRE role=%s endpoint=%d elapsed=%.3f "
-            "delta=%d full=%d bytes=%d encode_ms=%.3f" % (
-                "worker" if worker else "player",
-                self.worker_id if worker else self.player_id,
-                now - stats[0], stats[1], stats[2], stats[3], stats[4]))
-        self._snapshot_wire_profile = [now, 0, 0, 0, 0.0]
 
     def _send_direct(self, message, full_snapshot=True, repair_snapshot=False):
         if not self.connected:
@@ -2395,7 +2311,6 @@ class Player(_EndpointSendMixin):
     last_input_reject: dict = field(default_factory=dict, repr=False)
     input_reject_counts: dict = field(
         default_factory=dict, repr=False)
-    input_fault_round: int = 0
     landing_observation_seq: int = 0
     landing_observation_input_seq: int = 0
     landing_observation_fingerprints: OrderedDict = field(
@@ -2466,7 +2381,7 @@ class BattleState:
                  team_size=15,
                  receipt_state_path=None, team1_size=None, team2_size=None,
                  bot_tier_mode='random', bot_lineup=None,
-                 bot_skill_mode=None, bot_excluded_vehicles=None, bot_tactics_path=None):
+                 bot_skill_mode=None, *, bot_excluded_vehicles, bot_tactics_path):
         self.map_option = map_name
         self.map_name = self._choose_map()
         self.client_build = None
@@ -2493,12 +2408,8 @@ class BattleState:
             self.bot_tier_mode = 'random'
             self.bot_skill_mode = 'mixed'
             self.team_classes = bot_tactics.team_class_choices()
-            team1_size, team2_size = self.team_sizes[1], self.team_sizes[2]
         self.bot_excluded_vehicles = self._normalize_bot_excluded_vehicles(
             bot_excluded_vehicles)
-        # Keep the old scalar on the wire for older protocol-v5 consumers.
-        # New consumers use team_sizes; max remains a safe roster upper bound.
-        self.team_size = max(team1_size, team2_size)
         self.players: Dict[int, Player] = {}
         self.simulation_worker: Optional[SimulationWorker] = None
         self.worker_ping_pending = {}
@@ -2560,7 +2471,6 @@ class BattleState:
         self.human_collision_profiles = {}
         self.human_collision_profile_authority_id = None
         self.human_collision_manifest_fingerprint = None
-        self.human_ram_cooldowns = {}
         self.human_ram_contacts = frozenset()
         self.human_ram_pair_frontiers = {}
         self.human_ram_episode_seq = {}
@@ -2640,8 +2550,6 @@ class BattleState:
 
     @staticmethod
     def _normalize_bot_excluded_vehicles(value):
-        if value is None:
-            return []
         if not isinstance(value, (list, tuple)) or len(value) > 4096:
             raise ValueError("invalid Bot vehicle exclusions")
         for name in value:
@@ -3164,14 +3072,6 @@ class BattleState:
                 return None, "invalid_team"
             capabilities = tuple(raw_capabilities)
             account_key = hello.get("account_key")
-            if account_key is None:
-                # Protocol-v5 #1513 clients released before durable receipts
-                # did not send this field. Current clients always send it.
-                fallback = "".join(
-                    character for character in str(
-                        hello.get("name", "player"))
-                    if character.isalnum())[:48]
-                account_key = "legacy_%s" % (fallback or "player")
             if (not isinstance(account_key, str) or
                     not 1 <= len(account_key) <= 64 or
                     any(character not in
@@ -3208,9 +3108,6 @@ class BattleState:
                     hello.get("max_health"), 1, 100000)
             except (TypeError, ValueError, OverflowError):
                 return None, "invalid_max_health"
-            if (self.client_build is not None and
-                    client_build != self.client_build):
-                return None, "incompatible_client_build"
             connected_players = [
                 participant for participant in self.players.values()
                 if participant.connected]
@@ -3432,7 +3329,6 @@ class BattleState:
                 participant.aim_yaw = participant.yaw
             self.team_sizes[team] = size
             self._trim_team_classes(team)
-            self.team_size = max(self.team_sizes.values())
             occupied_slots = {
                 (participant.team, participant.slot)
                 for participant in self.players.values()
@@ -3502,9 +3398,6 @@ class BattleState:
                 return None, "unsupported_capabilities"
             capabilities = tuple(raw_capabilities)
             client_build = CLIENT_BUILD_0922
-            if (self.client_build is not None and
-                    self.client_build != client_build):
-                return None, "incompatible_client_build"
             if self.client_build is None:
                 map_pool = MAP_POOL
                 if (self.map_option not in
@@ -3580,10 +3473,8 @@ class BattleState:
             vehicle = _safe_vehicle(message.get("vehicle"), player.vehicle)
             try:
                 outfits = _validated_outfits(message.get("outfits"))
-                marks_on_gun = (
-                    player.marks_on_gun
-                    if message.get("marks_on_gun") is None
-                    else _validated_marks_on_gun(message.get("marks_on_gun")))
+                marks_on_gun = _validated_marks_on_gun(
+                    message.get("marks_on_gun"))
                 vehicle_compact_descr = \
                     _validated_vehicle_compact_descr(
                         message.get("vehicle_compact_descr"))
@@ -3641,8 +3532,6 @@ class BattleState:
             self.vehicle_catalogs.pop(player_id, None)
             if player_id == self.host_player_id:
                 self._elect_room_host()
-            if player_id == self.bot_authority_id:
-                self._elect_bot_authority()
             if self.phase == "loading":
                 self._activate_battle_if_ready()
             reset = False
@@ -3793,7 +3682,6 @@ class BattleState:
             player.input_decisions.clear()
             player.last_input_reject = {}
             player.input_reject_counts.clear()
-            player.input_fault_round = 0
             player.landing_observation_seq = 0
             player.landing_observation_input_seq = 0
             player.landing_observation_fingerprints.clear()
@@ -3871,7 +3759,6 @@ class BattleState:
         self.human_collision_profiles = {}
         self.human_collision_profile_authority_id = None
         self.human_collision_manifest_fingerprint = None
-        self.human_ram_cooldowns = {}
         self.human_ram_contacts = frozenset()
         self.human_ram_pair_frontiers = {}
         self.human_ram_episode_seq = {}
@@ -3973,7 +3860,6 @@ class BattleState:
                 "map_pool": list(self._active_map_pool()),
                 "host_player_id": self.host_player_id,
                 "bot_authority_id": self.bot_authority_id,
-                "team_size": self.team_size,
                 "team_sizes": self._team_sizes_wire(),
                 "lineup_locked": self.lineup_locked,
                 "team_classes": copy.deepcopy(self.team_classes),
@@ -4025,59 +3911,6 @@ class BattleState:
             if (self.simulation_worker is None or
                     not self.simulation_worker.connected):
                 return None, "simulation_worker_required"
-            if any(
-                    PROJECTILE_CAPABILITY not in participant.capabilities
-                    for participant in self.players.values()
-                    if participant.connected):
-                return None, "missing_projectile_capability"
-            if (any(HUMAN_RAM_TIMELINE_CAPABILITY not in
-                         participant.capabilities
-                         for participant in self.players.values()
-                         if participant.connected) or
-                     self.simulation_worker is None or
-                     HUMAN_RAM_TIMELINE_CAPABILITY not in
-                     self.simulation_worker.capabilities):
-                return None, "missing_human_ram_timeline_capability"
-            if (any(RAM_CONTACT_LEDGER_CAPABILITY not in
-                         participant.capabilities
-                         for participant in self.players.values()
-                         if participant.connected) or
-                     self.simulation_worker is None or
-                     RAM_CONTACT_LEDGER_CAPABILITY not in
-                     self.simulation_worker.capabilities):
-                return None, "missing_ram_contact_ledger_capability"
-            if (any(PLAYER_PROJECTILE_OWNER_CAPABILITY not in
-                         participant.capabilities
-                         for participant in self.players.values()
-                         if participant.connected) or
-                     self.simulation_worker is None or
-                     PLAYER_PROJECTILE_OWNER_CAPABILITY not in
-                     self.simulation_worker.capabilities):
-                return None, "missing_player_projectile_owner_capability"
-            if (any(PLAYER_ENVIRONMENT_CAPABILITY not in
-                         participant.capabilities
-                         for participant in self.players.values()
-                         if participant.connected) or
-                     self.simulation_worker is None or
-                     PLAYER_ENVIRONMENT_CAPABILITY not in
-                     self.simulation_worker.capabilities):
-                return None, "missing_player_environment_capability"
-            if (any(EFFECTIVE_PARAMS_CAPABILITY not in
-                         participant.capabilities
-                         for participant in self.players.values()
-                         if participant.connected) or
-                     self.simulation_worker is None or
-                     EFFECTIVE_PARAMS_CAPABILITY not in
-                     self.simulation_worker.capabilities):
-                return None, "missing_effective_params_capability"
-            if (any(RICOCHET_CONTINUATION_CAPABILITY not in
-                         participant.capabilities
-                         for participant in self.players.values()
-                         if participant.connected) or
-                     self.simulation_worker is None or
-                     RICOCHET_CONTINUATION_CAPABILITY not in
-                     self.simulation_worker.capabilities):
-                return None, "missing_ricochet_continuation_capability"
             if any(
                     effective_params_wire.canonical(
                         participant.effective_params) is None
@@ -4230,7 +4063,6 @@ class BattleState:
                 "delay": 0.75,
                 "players": [self._public_player(p) for p in connected],
                 "bots": list(self.bot_roster),
-                "team_size": self.team_size,
                 "team_sizes": self._team_sizes_wire(),
                 "lineup_locked": self.lineup_locked,
                 "team_classes": copy.deepcopy(self.team_classes),
@@ -4241,7 +4073,6 @@ class BattleState:
                 "bot_tactics": copy.deepcopy(self.bot_tactics),
                 "bot_excluded_vehicles": list(self.bot_excluded_vehicles),
                 "bot_authority_id": self.bot_authority_id,
-                "bot_manifest": list(self.bot_manifest),
                 "bot_order_revision": self.bot_orders["revision"],
                 "bot_orders": list(self.bot_orders["orders"]),
                 "rules": self.rules_state,
@@ -4468,15 +4299,14 @@ class BattleState:
                         self.bot_authority_id !=
                         SIMULATION_WORKER_AUTHORITY_ID):
                     return None
+                bases = self._sanitize_capture_bases(message.get("bases"))
+                if bases:
+                    self.capture_bases = bases
             else:
                 player = self.players.get(player_id)
                 if (player is None or not player.connected or
                         not player.participating):
                     return None
-            if player_id == self.bot_authority_id:
-                bases = self._sanitize_capture_bases(message.get("bases"))
-                if bases:
-                    self.capture_bases = bases
             player.battle_ready_round = self.round_id
             return self._activate_battle_if_ready()
 
@@ -4972,8 +4802,6 @@ class BattleState:
                     "death_reason": 0,
                     "source": "player_left",
                 })
-            if player_id == self.bot_authority_id:
-                self._elect_bot_authority()
             if self.phase == "loading":
                 participants = [
                     value for value in self.players.values()
@@ -5002,77 +4830,6 @@ class BattleState:
             if accepted and was_loading:
                 self._broadcast_current_roster_locked()
             return accepted
-
-    def current_battle_message(self):
-        with self.lock:
-            if self.phase != "battle":
-                return None
-            connected = [
-                p for p in self.players.values()
-                if p.connected and p.participating]
-            takeover_manifest = []
-            for identity in self.bot_manifest:
-                entry = dict(identity)
-                state = self.bot_states.get(int(identity["id"]))
-                if state is None:
-                    raise RuntimeError(
-                        "bot takeover manifest has no canonical state")
-                _validated_bot_reload_progress(state, required=True)
-                for name in (
-                        "fire_seq", "reload_time", "reload_duration",
-                        "equipment_states", "critical",
-                        "combat_revision", "combat_base_revision",
-                        "combat_ack_seq", "combat_fire_elapsed",
-                        "combat_fire_timer", "stun_end_server_time_ms",
-                        "stun_attacker_kind", "stun_attacker_id"):
-                    entry[name] = state[name]
-                entry['stun_factors'] = dict(state.get('stun_factors') or {})
-                takeover_manifest.append(entry)
-            message = {
-                "type": "battle_start",
-                "battle_mode": self.battle_mode,
-                "training_bots": self.training_bots,
-                "protocol": PROTOCOL_VERSION,
-                "round_id": self.round_id,
-                "state_revision": self.state_revision,
-                "map": self.map_name,
-                "requested_by": 0,
-                "host_player_id": self.host_player_id,
-                "delay": 0.75,
-                "late_join": True,
-                "players": [self._public_player(p) for p in connected],
-                "bots": list(self.bot_roster),
-                "team_size": self.team_size,
-                "team_sizes": self._team_sizes_wire(),
-                "lineup_locked": self.lineup_locked,
-                "team_classes": copy.deepcopy(self.team_classes),
-                "team_class_notice": copy.deepcopy(self.team_class_notice),
-                "bot_tier_mode": self.bot_tier_mode,
-                "bot_skill_mode": self.bot_skill_mode,
-                "bot_lineup": list(self.bot_lineup),
-                "bot_tactics": copy.deepcopy(self.bot_tactics),
-                "bot_excluded_vehicles": list(self.bot_excluded_vehicles),
-                "bot_authority_id": self.bot_authority_id,
-                "bot_manifest": takeover_manifest,
-                "bot_order_revision": self.bot_orders["revision"],
-                "bot_orders": list(self.bot_orders["orders"]),
-                "rules": self.rules_state,
-                "battle_result": self.battle_result,
-                # The cumulative ledger is replayed in byte-budgeted snapshot
-                # pages immediately after this late-join barrier.  Embedding
-                # it here could make a long scenery-heavy round impossible to
-                # rejoin with the protocol's fixed one-line frame limit.
-                "destructible_revision": self.destructible_revision,
-                "detached_turrets": self._detached_turret_snapshot(),
-            }
-            message.update({
-                "authority_epoch": self.authority_epoch,
-                "server_time_ms": self._server_time_ms(),
-                "projectile_revision": self.projectile_revision,
-                "projectiles": self._projectile_snapshot(),
-            })
-            message.update(self._authority_fields())
-            return message
 
     def _human_ram_profiles_required(self):
         """Require authority-derived human bodies for every modern round."""
@@ -5225,7 +4982,8 @@ class BattleState:
             terminal_criticals = {}
             seen = set()
             required = ("id", "team", "slot", "vehicle", "health",
-                        "max_health", "x", "y", "z", "yaw")
+                        "max_health", "x", "y", "z", "yaw",
+                        "skill", "skill_rating", "fitting")
             for raw in incoming:
                 if (not isinstance(raw, dict) or
                         not all(key in raw for key in required) or
@@ -5303,33 +5061,27 @@ class BattleState:
                 entry['vehicle_tier'] = (previous['vehicle_tier']
                     if previous is not None and 'vehicle_tier' in previous else
                     self._result_vehicle_tier(entry['vehicle']))
-                if 'skill' in raw:
-                    if raw['skill'] not in bot_gunnery.SKILL_TIERS:
+                if raw['skill'] not in bot_gunnery.SKILL_TIERS:
+                    return False
+                # Keep the worker's resolved tier on canonical identity;
+                # snapshots are rebuilt from it.
+                entry['skill'] = raw['skill']
+                rating = _finite_float(raw['skill_rating'], -1.0)
+                if rating < 0.0 or rating > 1.0:
+                    return False
+                # The rating is what the tactical planner reads. It rides
+                # canonical identity beside the tier name.
+                entry['skill_rating'] = rating
+                from gui.mods.offline_lan_0922 import bot_fittings
+                try:
+                    entry['fitting'] = bot_fittings.canonical(raw['fitting'])
+                    previous_identity = next((item for item in self.bot_manifest
+                        if item['id'] == bot_id), None)
+                    if (entry['fitting']['vehicle'] != entry['vehicle'] or
+                            entry['fitting']['tier'] != entry['skill'] or
+                            (previous_identity is not None and previous_identity['fitting'] != entry['fitting'])):
                         return False
-                    # Keep the worker's resolved tier on canonical identity;
-                    # snapshots and takeover messages are rebuilt from it.
-                    entry['skill'] = raw['skill']
-                if 'skill_rating' in raw:
-                    rating = _finite_float(raw['skill_rating'], -1.0)
-                    if rating < 0.0 or rating > 1.0:
-                        return False
-                    # The rating is what the tactical planner reads. It rides
-                    # canonical identity beside the tier name so a takeover
-                    # reinstalls the same Bot rather than re-drawing one.
-                    entry['skill_rating'] = rating
-                if 'fitting' in raw:
-                    from gui.mods.offline_lan_0922 import bot_fittings
-                    try:
-                        entry['fitting'] = bot_fittings.canonical(raw['fitting'])
-                        previous_identity = next((item for item in self.bot_manifest
-                            if item['id'] == bot_id), None)
-                        if (entry['fitting']['vehicle'] != entry['vehicle'] or
-                                entry['fitting']['tier'] != entry.get('skill') or
-                                (previous_identity is not None and previous_identity.get('fitting') != entry['fitting'])):
-                            return False
-                    except (ValueError, TypeError, KeyError):
-                        return False
-                elif previous is not None and previous.get('fitting'):
+                except (ValueError, TypeError, KeyError):
                     return False
                 from gui.mods.offline_lan_0922.bot_fitting_data import CLASSES
                 tag=CLASSES.get(entry['vehicle'],entry['profile'].get('class_tag','mediumTank'))
@@ -7041,8 +6793,7 @@ class BattleState:
             result['stun_factors'] = {}
             result["stun_attacker_kind"] = ""
             result["stun_attacker_id"] = 0
-        if identity.get('fitting') is not None:
-            result['fitting'] = copy.deepcopy(identity['fitting'])
+        result['fitting'] = copy.deepcopy(identity['fitting'])
         return result
 
     @staticmethod
@@ -8609,13 +8360,6 @@ class BattleState:
             self._record_damage(None, ('player', player.player_id), damage, critical_before)
         return True
 
-    def _player_overturn_danger(self, player_id):
-        state = self.player_overturn_state.get(int(player_id))
-        return bool(
-            isinstance(state, dict) and int(state.get("level", 0)) == 2 and
-            float(state.get("check", 0.0)) + 0.000001 >=
-            PLAYER_OVERTURN_IGNORE_SECONDS)
-
     def _tick_player_overturn(self, dt):
         """Own the shared ignore gate and thirty-second terminal countdown."""
         if not self._combat_accepting() or self.battle_result is not None:
@@ -8684,10 +8428,7 @@ class BattleState:
         """Apply fall damage from one sequenced physical impact sample."""
         with self.lock:
             player = self.players.get(player_id)
-            if (self.client_build != CLIENT_BUILD_0922 or
-                    player is None or not player.connected or
-                    PLAYER_ENVIRONMENT_CAPABILITY not in
-                    player.capabilities or
+            if (player is None or not player.connected or
                     not isinstance(message, dict) or
                     set(message) - {'module_contacts', 'vehicle_contact', 'contact_normal'} != {
                         "type", "round_id", "authority_epoch",
@@ -8994,9 +8735,6 @@ class BattleState:
         with self.lock:
             reject_kind = "projectile_launch"
             self._clear_protocol_reject(reject_kind)
-            if self.client_build != CLIENT_BUILD_0922:
-                return self._set_protocol_reject(
-                    reject_kind, "build", "unsupported client build")
             if not self._message_round_matches(message):
                 return self._set_protocol_reject(
                     reject_kind, "round", "projectile round does not match")
@@ -9461,9 +9199,6 @@ class BattleState:
         with self.lock:
             reject_kind = "projectile_progress"
             self._clear_protocol_reject(reject_kind)
-            if self.client_build != CLIENT_BUILD_0922:
-                return self._set_protocol_reject(
-                    reject_kind, "build", "unsupported client build")
             if not self._message_round_matches(message):
                 return self._set_protocol_reject(
                     reject_kind, "round", "projectile round does not match")
@@ -9752,9 +9487,6 @@ class BattleState:
         with self.lock:
             reject_kind = "projectile_ricochet"
             self._clear_protocol_reject(reject_kind)
-            if self.client_build != CLIENT_BUILD_0922:
-                return self._set_protocol_reject(
-                    reject_kind, "build", "unsupported client build")
             if not self._message_round_matches(message):
                 return self._set_protocol_reject(
                     reject_kind, "round", "projectile round does not match")
@@ -10324,9 +10056,6 @@ class BattleState:
         with self.lock:
             reject_kind = "projectile_resolve"
             self._clear_protocol_reject(reject_kind)
-            if self.client_build != CLIENT_BUILD_0922:
-                return self._set_protocol_reject(
-                    reject_kind, "build", "unsupported client build")
             if not self._message_round_matches(message):
                 return self._set_protocol_reject(
                     reject_kind, "round", "projectile round does not match")
@@ -10565,8 +10294,6 @@ class BattleState:
             return True
 
     def _expire_projectiles(self):
-        if self.client_build != CLIENT_BUILD_0922:
-            return 0
         worker_connected = self._trusted_internal_projectile_authority(
             SIMULATION_WORKER_AUTHORITY_ID)
         now_ms = self._server_time_ms()
@@ -11863,10 +11590,6 @@ class BattleState:
         winner = next(iter(alive_teams)) if len(alive_teams) == 1 else 0
         return self._finish_battle(winner, "team_eliminated", 0)
 
-    def _validated_ram_contact(self, player, raw_ram):
-        """Compatibility surface for direct validators and older tests."""
-        return self._validate_ram_contact(player, raw_ram)[0]
-
     def _normalize_ram_contact_envelope(self, player, raw_ram):
         """Validate one receipt without consulting mutable Bot progress."""
         if (not isinstance(raw_ram, dict) or
@@ -12295,12 +12018,6 @@ class BattleState:
         ("roll", -math.pi, math.pi),
     )
 
-    def _modern_input_envelope_valid(self, player, message,
-                                     validate_contacts=False):
-        """Validate one input envelope without advancing any ledger."""
-        return not self._modern_input_envelope_failure(
-            player, message, validate_contacts)[0]
-
     def _modern_input_envelope_failure(self, player, message,
                                        validate_contacts=False):
         """Return one typed (reason, field) failure or ("", "")."""
@@ -12325,8 +12042,7 @@ class BattleState:
                 _exact_int(message[name], low, high)
             except (TypeError, ValueError, OverflowError):
                 return "envelope_integer", name
-        if ("input_seq" not in message and
-                HUMAN_RAM_TIMELINE_CAPABILITY in player.capabilities):
+        if "input_seq" not in message:
             return "envelope_integer", "input_seq"
         if ("siege_enabled" in message and
                 not isinstance(message["siege_enabled"], bool)):
@@ -12354,9 +12070,6 @@ class BattleState:
             if self._normalize_ram_contact_envelope(
                     player, raw_ram)[0] is None:
                 return "envelope_contacts", "ram_contacts"
-        if "ram_contact" in message and self._normalize_ram_contact_envelope(
-                player, message["ram_contact"])[0] is None:
-            return "envelope_contacts", "ram_contact"
         raw_destructible_contacts = message.get(
             "destructible_contacts", [])
         if (not isinstance(raw_destructible_contacts, list) or
@@ -12421,15 +12134,10 @@ class BattleState:
                 return ("shell_selection", "next_shell_index"), parsed
             parsed["shell_selection"] = (
                 loaded_shell, next_shell, pending_shell)
-        checkpoint_required = bool(
-            message.get("type") == "input" and
-            PLAYER_PROJECTILE_OWNER_CAPABILITY in player.capabilities)
-        if checkpoint_required and "gun_checkpoint" not in message:
+        if message.get("type") == "input" and "gun_checkpoint" not in message:
             return ("gun_checkpoint_missing", "gun_checkpoint"), parsed
         if "gun_checkpoint" in message:
-            if (parsed["shell_selection"] is None or
-                    HUMAN_RAM_TIMELINE_CAPABILITY not in
-                    player.capabilities):
+            if parsed["shell_selection"] is None:
                 return ("gun_checkpoint_context", "gun_checkpoint"), parsed
             try:
                 parsed["gun_checkpoint"] = _canonical_human_gun_checkpoint(
@@ -12519,66 +12227,40 @@ class BattleState:
                 return self._note_player_input_rejection(
                     player, submitted_sequence, "player_disconnected",
                     active=False)
-            ledger = bool(
-                HUMAN_RAM_TIMELINE_CAPABILITY in player.capabilities)
-            sequence = None
-            payload = ""
-            digest = ""
-            if ledger:
-                try:
-                    sequence, payload, digest = (
-                        self._player_input_identity(message))
-                except (TypeError, ValueError, OverflowError):
-                    # Without a usable exact sequence this message cannot be
-                    # allowed to consume another operation's ordered slot.
+            try:
+                sequence, payload, digest = (
+                    self._player_input_identity(message))
+            except (TypeError, ValueError, OverflowError):
+                # Without a usable exact sequence this message cannot be
+                # allowed to consume another operation's ordered slot.
+                return self._note_player_input_rejection(
+                    player, None, "sequence_identity", "input_seq")
+            decision = player.input_decisions.get(sequence)
+            if decision is not None:
+                if decision["fingerprint"] != digest:
+                    # A changed payload may never replace a decision that
+                    # already became terminal at this sequence.
                     return self._note_player_input_rejection(
-                        player, None, "sequence_identity", "input_seq")
-                decision = player.input_decisions.get(sequence)
-                if decision is not None:
-                    if decision["fingerprint"] != digest:
-                        # A changed payload may never replace a decision that
-                        # already became terminal at this sequence.
-                        return self._note_player_input_rejection(
-                            player, sequence, "identity_conflict",
-                            "input_seq")
-                    if decision["outcome"] == INPUT_OUTCOME_REJECTED:
-                        return self._note_player_input_rejection(
-                            player, sequence, decision["reason"],
-                            decision.get("field", "input_seq"),
-                            consumed=True,
-                            active=decision.get("active", True))
-                    return True
-                if sequence <= player.input_processed_seq:
-                    # Evicted from the bounded ledger: safely rejected, and it
-                    # can never resurrect state.
+                        player, sequence, "identity_conflict",
+                        "input_seq")
+                if decision["outcome"] == INPUT_OUTCOME_REJECTED:
                     return self._note_player_input_rejection(
-                        player, sequence, "sequence_retired", "input_seq")
-                if sequence != player.input_processed_seq + 1:
-                    return self._note_player_input_rejection(
-                        player, sequence, "sequence_gap", "input_seq")
-                fault_class = _player_input_fault_class()
-                if (fault_class and
-                        player.input_fault_round != self.round_id):
-                    # Deterministic acceptance hook: break exactly one frame
-                    # per round and let the production validator reject it.
-                    player.input_fault_round = int(self.round_id)
-                    _server_log(
-                        "PLAYER INPUT fault injected sender=%d round=%d "
-                        "class=%s seq=%d" % (
-                            player.player_id, self.round_id, fault_class,
-                            sequence))
-                    message = _injected_player_input_fault(
-                        message, fault_class)
+                        player, sequence, decision["reason"],
+                        decision.get("field", "input_seq"),
+                        consumed=True,
+                        active=decision.get("active", True))
+                return True
+            if sequence <= player.input_processed_seq:
+                # Evicted from the bounded ledger: safely rejected, and it
+                # can never resurrect state.
+                return self._note_player_input_rejection(
+                    player, sequence, "sequence_retired", "input_seq")
+            if sequence != player.input_processed_seq + 1:
+                return self._note_player_input_rejection(
+                    player, sequence, "sequence_gap", "input_seq")
             (reason, field), parsed = self._player_input_frame_failure(
                 player, message, inactive_modern)
             if reason:
-                if not ledger:
-                    # No ordered ledger to consume, but the socket reader
-                    # still needs the typed first cause instead of a generic
-                    # line.
-                    return self._note_player_input_rejection(
-                        player, None, reason, field,
-                        active=not inactive_modern)
                 return self._reject_player_input_frame(
                     player, sequence, digest, reason, field,
                     active=not inactive_modern)
@@ -12602,28 +12284,26 @@ class BattleState:
                 # envelope is validated above. Apart from an explicit passive
                 # wreck pose, fold it as a no-op advancing the processed frontier so
                 # the frames queued behind it never wait on a sequence gap.
-                if ledger:
-                    self._record_player_input_decision(
-                        player, sequence, digest,
-                        INPUT_OUTCOME_INACTIVE, "inactive", active=False)
+                self._record_player_input_decision(
+                    player, sequence, digest,
+                    INPUT_OUTCOME_INACTIVE, "inactive", active=False)
                 return True
-            if ledger:
-                # Every client-controlled validation path has returned above.
-                # Reserve the transport identity before projecting the
-                # prevalidated fields so an unexpected internal handler fault
-                # cannot recreate the original permanent sequence gap.  This
-                # is fault containment, not a general rollback transaction.
-                self._admit_applied_player_input(
-                    player, sequence, payload, digest)
-                if gun_checkpoint is not None:
-                    checkpoint_seq = int(player.input_seq)
-                    player.gun_checkpoint_seq = checkpoint_seq
-                    player.gun_checkpoint = dict(gun_checkpoint)
-                    player.gun_checkpoints[checkpoint_seq] = dict(
-                        gun_checkpoint)
-                    while (len(player.gun_checkpoints) >
-                           MAX_PLAYER_INPUT_FINGERPRINTS):
-                        player.gun_checkpoints.popitem(last=False)
+            # Every client-controlled validation path has returned above.
+            # Reserve the transport identity before projecting the
+            # prevalidated fields so an unexpected internal handler fault
+            # cannot recreate the original permanent sequence gap.  This
+            # is fault containment, not a general rollback transaction.
+            self._admit_applied_player_input(
+                player, sequence, payload, digest)
+            if gun_checkpoint is not None:
+                checkpoint_seq = int(player.input_seq)
+                player.gun_checkpoint_seq = checkpoint_seq
+                player.gun_checkpoint = dict(gun_checkpoint)
+                player.gun_checkpoints[checkpoint_seq] = dict(
+                    gun_checkpoint)
+                while (len(player.gun_checkpoints) >
+                       MAX_PLAYER_INPUT_FINGERPRINTS):
+                    player.gun_checkpoints.popitem(last=False)
             if not self._combat_accepting() or self.battle_result is not None:
                 player.forward = 0.0
                 player.turn = 0.0
@@ -12682,9 +12362,7 @@ class BattleState:
                     self._record_vehicle_travel(
                         "player", player.player_id, previous_position,
                         (player.x, player.y, player.z))
-                    if (HUMAN_RAM_TIMELINE_CAPABILITY in
-                            player.capabilities):
-                        self._record_player_pose_sample(player, message)
+                    self._record_player_pose_sample(player, message)
                 if "tank_pushes" in message:
                     try:
                         checkpoints = tank_contact_ledger.normalize(message["tank_pushes"])
@@ -12714,27 +12392,18 @@ class BattleState:
                         if previous is None or row[1] > previous[1]:
                             player.turret_pushes[key] = row
                 raw_contacts = None
-                if (RAM_CONTACT_LEDGER_CAPABILITY in player.capabilities and
-                        "ram_contacts" in message):
+                if "ram_contacts" in message:
                     candidate = message.get("ram_contacts")
                     if (isinstance(candidate, list) and
                             len(candidate) <= 16):
                         raw_contacts = candidate
-                elif isinstance(message.get("ram_contact"), dict):
-                    # Current senders may repeat one latest receipt when no
-                    # batched contact ledger is available.
-                    raw_contacts = [message.get("ram_contact")]
                 if raw_contacts is not None:
                     authority = (self.simulation_worker if
                                  self.bot_authority_id ==
-                                 SIMULATION_WORKER_AUTHORITY_ID else
-                                 self.players.get(self.bot_authority_id))
-                    ledger_authority = bool(
-                        authority is not None and
-                        RAM_CONTACT_LEDGER_CAPABILITY in
-                        authority.capabilities)
+                                 SIMULATION_WORKER_AUTHORITY_ID else None)
                     pending_limit = (
-                        MAX_PENDING_RAM_CONTACTS if ledger_authority else 1)
+                        MAX_PENDING_RAM_CONTACTS if authority is not None
+                        else 1)
                     by_seq = {}
                     conflicting = set()
                     for raw_ram in raw_contacts:
@@ -12754,9 +12423,7 @@ class BattleState:
                         raw_ram = by_seq[seq]
                         if seq <= player.ram_contact_seq:
                             continue
-                        if (RAM_CONTACT_LEDGER_CAPABILITY in
-                                player.capabilities and
-                                seq != player.ram_contact_seq + 1):
+                        if seq != player.ram_contact_seq + 1:
                             break
                         if len(player.ram_contacts) >= pending_limit:
                             break
@@ -12807,8 +12474,7 @@ class BattleState:
                                 int(player.ram_contact_resolved_seq),
                                 list(player.ram_contacts)))
                 raw_destructible_contacts = None
-                if (HUMAN_RAM_TIMELINE_CAPABILITY in player.capabilities and
-                        "destructible_contacts" in message):
+                if "destructible_contacts" in message:
                     candidate = message.get("destructible_contacts")
                     if (isinstance(candidate, list) and
                             len(candidate) <=
@@ -13310,8 +12976,7 @@ class BattleState:
                         json.dumps(rows[:2], separators=(",", ":")),
                         json.dumps(canonical_tracks, separators=(",", ":"))))
                 return False
-            if (self.client_build != CLIENT_BUILD_0922 or
-                    not self._message_round_matches(message) or
+            if (not self._message_round_matches(message) or
                     not self._combat_accepting() or
                     self.battle_result is not None or player is None or
                     not player.connected or not player.participating or
@@ -13432,7 +13097,6 @@ class BattleState:
         """Commit or terminally reject one identified, ordered trigger."""
         with self.lock:
             if (not isinstance(message, dict) or
-                    self.client_build != CLIENT_BUILD_0922 or
                     not self._message_round_matches(message) or
                     message.get("type") != "equipment_intent"):
                 return False
@@ -14536,15 +14200,6 @@ class BattleState:
             eligible_sources.append(reporter)
         return [] if attacker in eligible_sources else eligible_sources
 
-    def _vehicle_statistics_payload(self):
-        # Compensation eligibility is server settlement state, not a new
-        # live statistic. Keep the existing public protocol shape stable.
-        return [dict((name, value) for name, value in
-                     self.vehicle_statistics[key].items()
-                     if not name.startswith("_reward_") and
-                     name not in ("team_damage_penalized", "team_killed_durability"))
-                for key in sorted(self.vehicle_statistics)]
-
     def _is_blue_target(self, target):
         if target[0] == "player":
             player = self.players.get(int(target[1]))
@@ -15130,10 +14785,7 @@ class BattleState:
 
         result = tank_collision.resolve_tank(
             first_body, (second_body,),
-            # resolve_tank uses zero as the no-prior-contact sentinel. Keep the
-            # round-relative source timeline positive.
-            now=float(frontier_time_us) / 1000000.0 + 1.0,
-            ram_cooldowns=self.human_ram_cooldowns,
+            now=float(frontier_time_us) / 1000000.0,
             active_ram_contacts=active_contacts,
             contact_armor_probe=contact_armor_probe)
         armor_pending = bool(
@@ -15149,7 +14801,6 @@ class BattleState:
     def _apply_human_ram_substep(
             self, first, second, pair, frontier_time_us, result,
             active_contacts):
-        self.human_ram_cooldowns = result["cooldowns"]
         if pair in result["contacts"]:
             active_contacts.add(pair)
         else:
@@ -15980,7 +15631,6 @@ class BattleState:
             snapshot_round_id = self.round_id
             snapshot_tick = self.tick
             snapshot_state_revision = self.state_revision
-            snapshot_bot_authority_id = self.bot_authority_id
             snapshot_authority_epoch = self.authority_epoch
             snapshot_manifest_revision = self.bot_manifest_revision
             snapshot_order_revision = self.bot_orders["revision"]
@@ -16006,9 +15656,7 @@ class BattleState:
         for player in recipients:
             if id(player) in failed_receipt_recipient_ids:
                 continue
-            replica_limited = bool(
-                isinstance(player, Player) and
-                player.player_id != snapshot_bot_authority_id)
+            replica_limited = isinstance(player, Player)
             snapshot_lineage_changed = bool(
                 player.bot_manifest_round_id_sent != snapshot_round_id or
                 player.bot_manifest_revision_sent !=
@@ -16022,8 +15670,6 @@ class BattleState:
                 snapshot_lineage_changed or
                 snapshot_manifest_refresh_due or
                 player.snapshot_resync_requested)
-            supports_lean_manifest = bool(
-                LEAN_SNAPSHOT_MANIFEST_CAPABILITY in player.capabilities)
             snapshot_due = bool(
                 not replica_limited or
                 player.snapshot_round_id_sent != snapshot_round_id or
@@ -16038,8 +15684,6 @@ class BattleState:
                 continue
             outgoing = snapshot
             needs_manifest = snapshot_lineage_due
-            includes_manifest = bool(
-                needs_manifest or not supports_lean_manifest)
             needs_orders = bool(
                 not needs_manifest and (
                     player.bot_order_revision_sent !=
@@ -16062,16 +15706,15 @@ class BattleState:
             # snapshot against the real wire budget instead.  Destructibles
             # advance by their monotonic revision, so a large ledger naturally
             # continues over later snapshots and a periodic replay remains
-            # idempotent. Negotiated endpoints budget the bounded logical state,
+            # idempotent. Every endpoint budgets the bounded logical state,
             # not a single physical line. Otherwise a large mandatory base could
             # permanently starve orders/destruction even after loading succeeded.
             def state_fits(value):
                 if self._projectile_message_fits(value):
                     return True
-                return (state_transfer.CAPABILITY in player.capabilities and
-                        state_transfer.can_frame(value))
+                return state_transfer.can_frame(value)
             outgoing = dict(snapshot)
-            if not includes_manifest:
+            if not needs_manifest:
                 outgoing.pop("bot_manifest", None)
             included_orders = False
             if needs_orders:
@@ -16150,8 +15793,7 @@ class BattleState:
             deferred_manifest_refresh = False
             outgoing_fits = state_fits(outgoing)
             if (not outgoing_fits and
-                    needs_manifest and not snapshot_lineage_changed and
-                    supports_lean_manifest):
+                    needs_manifest and not snapshot_lineage_changed):
                 # A cadence replay is restorative, not a state transition.
                 # If the otherwise valid live state leaves no room for the
                 # static manifest, keep the replica moving and retry the
@@ -16395,21 +16037,10 @@ class BattleState:
             if not endpoint.offer_reliable(message):
                 self._remove_endpoint(endpoint)
 
-    def broadcast_reliable(self, message):
-        """Publish an ordered message without waiting on any one peer."""
-        with self.lock:
-            endpoints = list(self.players.values())
-            if self.simulation_worker is not None:
-                endpoints.append(self.simulation_worker)
-        for endpoint in endpoints:
-            if not endpoint.offer_reliable(message):
-                self._remove_endpoint(endpoint)
-
     def broadcast_bot_observation(self, message):
         """Relay one validated modern observation to active round members."""
         with self.lock:
-            if (self.client_build != CLIENT_BUILD_0922 or
-                    not self._message_round_matches(message) or
+            if (not self._message_round_matches(message) or
                     not self._combat_accepting() or
                     message.get("type") != "bot_observation"):
                 return False
@@ -16442,22 +16073,16 @@ class BattleState:
         with self.lock:
             return self._broadcast_current_roster_locked()
 
-    def _preflight_loading_transfer(self, outgoing, recipients):
+    def _preflight_loading_transfer(self, outgoing):
         """Validate the whole local publication before any endpoint sees it.
 
         Serialization/unsupported-framing failures belong to the producer,
         not the sockets. Abort this load as a room transition with no result
         receipt; never kick every peer for a server-side encoding decision.
-        Legacy launcher probes stay compatible. An old GAME client must be
-        updated before it can participate in an oversized loading state.
         """
         try:
             payload = state_transfer.json_payload(outgoing)
-            if len(payload) > MAX_LINE_BYTES and any(
-                    state_transfer.CAPABILITY not in getattr(
-                        endpoint, "capabilities", ()) for endpoint in recipients):
-                raise state_transfer.TransferError("upgrade_required")
-            state_transfer.frame_payload(outgoing, payload, supported=True)
+            state_transfer.frame_payload(outgoing, payload)
         except state_transfer.TransferError as error:
             failed_round = self.round_id
             code = "loading_" + error.code
@@ -16470,10 +16095,8 @@ class BattleState:
                 "type": "start_denied", "protocol": PROTOCOL_VERSION,
                 "round_id": self.round_id, "code": code,
                 "host_player_id": self.host_player_id,
-                "message": ("Update every game client and the host to Test8 "
-                            "or newer." if error.code == "upgrade_required"
-                            else "Loading state could not be encoded safely; "
-                                 "the room returned to waiting."),
+                "message": ("Loading state could not be encoded safely; "
+                            "the room returned to waiting."),
             }
             for endpoint in self.players.values():
                 if endpoint.connected:
@@ -16492,9 +16115,6 @@ class BattleState:
     def broadcast_loading_transition(self, message):
         """Publish one #1513 loading transition with strict membership repair."""
         with self.lock:
-            if self.client_build != CLIENT_BUILD_0922:
-                raise RuntimeError(
-                    "loading transition is only valid for the #1513 client")
             if not isinstance(message, dict):
                 raise RuntimeError("loading transition must be an object")
             kind = message.get("type")
@@ -16533,7 +16153,6 @@ class BattleState:
                     "players": [self._public_player(player)
                                 for player in connected],
                     "bots": list(self.bot_roster),
-                    "team_size": self.team_size,
                     "team_sizes": self._team_sizes_wire(),
                 "lineup_locked": self.lineup_locked,
                     "team_classes": copy.deepcopy(self.team_classes),
@@ -16546,7 +16165,6 @@ class BattleState:
                     "bot_authority_id": self.bot_authority_id,
                     "authority_epoch": self.authority_epoch,
                     "server_time_ms": self._server_time_ms(),
-                    "bot_manifest": list(self.bot_manifest),
                     "bot_order_revision": self.bot_orders["revision"],
                     "bot_orders": list(self.bot_orders["orders"]),
                     "rules": self.rules_state,
@@ -16567,7 +16185,7 @@ class BattleState:
 
             recipients = tuple(
                 self._connected_endpoints(participating_only=True))
-            if not self._preflight_loading_transfer(outgoing, recipients):
+            if not self._preflight_loading_transfer(outgoing):
                 return False
             failed = []
             # Defer removals until the transition has been queued for every
@@ -16604,7 +16222,6 @@ class ClientHandler(socketserver.BaseRequestHandler):
             "bot_authority_id": state.bot_authority_id,
             "authority_epoch": state.authority_epoch,
             "server_time_ms": state._server_time_ms(),
-            "team_size": state.team_size,
             "team_sizes": state._team_sizes_wire(),
             "lineup_locked": state.lineup_locked,
             "team_classes": copy.deepcopy(state.team_classes),
@@ -16785,14 +16402,10 @@ class ClientHandler(socketserver.BaseRequestHandler):
             if worker is None:
                 messages = {
                     "battle_in_progress": "battle already in progress",
-                    "worker_not_supported":
-                        "simulation workers require client authority mode",
                     "worker_already_connected":
                         "a simulation worker is already connected",
                     "unsupported_client_build":
                         "simulation worker requires the #1513 client",
-                    "incompatible_client_build":
-                        "this room is using a different client build",
                     "map_not_available_for_client":
                         "the fixed server map is unavailable in this client build",
                     "unsupported_capabilities":
@@ -17042,7 +16655,6 @@ class ClientHandler(socketserver.BaseRequestHandler):
                         "state_revision": server.state.state_revision,
                         "spawn": {"x": player.x, "y": player.y, "z": player.z, "yaw": player.yaw},
                         "bot_authority_id": server.state.bot_authority_id,
-                        "team_size": server.state.team_size,
                         "team_sizes": server.state._team_sizes_wire(),
                         "lineup_locked": server.state.lineup_locked,
                         "team_classes": copy.deepcopy(server.state.team_classes),
@@ -17066,7 +16678,6 @@ class ClientHandler(socketserver.BaseRequestHandler):
                     "team_full": "requested team is full",
                     "invalid_team": "team must be automatic, Team 1, or Team 2",
                     "unsupported_client_build": "unsupported or missing client build",
-                    "incompatible_client_build": "this room is using a different client build",
                     "map_not_available_for_client": "the fixed server map is unavailable in this client build",
                     "unsupported_capabilities": "required client capabilities are missing",
                     "invalid_account_key": "invalid offline account identity",
@@ -17096,14 +16707,6 @@ class ClientHandler(socketserver.BaseRequestHandler):
             if not welcomed:
                 return
             server.state.broadcast(server.state.lobby_message())
-            current_battle = server.state.current_battle_message()
-            if current_battle is not None:
-                player.send(current_battle)
-                _server_log("LATE JOIN id=%d round=%d map=%s" % (
-                    player.player_id,
-                    current_battle["round_id"],
-                    current_battle["map"],
-                ))
             conn.settimeout(0.5)
             while True:
                 try:
@@ -17572,7 +17175,7 @@ def run_server(host, port, map_name, max_players,
                team1_size=None, team2_size=None,
                bot_tier_mode="random", bot_lineup=None,
                bot_skill_mode=None,
-               vehicle_overlay_root=None, bot_excluded_vehicles=None, bot_tactics_path=None):
+               *, vehicle_overlay_root, bot_excluded_vehicles, bot_tactics_path):
     if receipt_state_path is None:
         receipt_state_path = _default_result_receipt_state_path(port)
     state = BattleState(map_name=map_name, max_players=max_players,
@@ -17584,20 +17187,17 @@ def run_server(host, port, map_name, max_players,
                         bot_skill_mode=bot_skill_mode,
                         bot_excluded_vehicles=bot_excluded_vehicles,
                         bot_tactics_path=bot_tactics_path)
-    if vehicle_overlay_root:
-        try:
-            overlay = VehicleOverlayStore(vehicle_overlay_root)
-        except VehicleOverlayStoreError as error:
-            _server_log("VEHICLE OVERLAY refused: %s" % error)
-            raise
-        if overlay.present:
-            _server_log(
-                "VEHICLE OVERLAY pinned profile=%s digest=%s members=%d" % (
-                    overlay.profile, overlay.digest, overlay.member_count))
-        else:
-            _server_log("VEHICLE OVERLAY none; the room runs stock data")
+    try:
+        overlay = VehicleOverlayStore(vehicle_overlay_root)
+    except VehicleOverlayStoreError as error:
+        _server_log("VEHICLE OVERLAY refused: %s" % error)
+        raise
+    if overlay.present:
+        _server_log(
+            "VEHICLE OVERLAY pinned profile=%s digest=%s members=%d" % (
+                overlay.profile, overlay.digest, overlay.member_count))
     else:
-        overlay = VehicleOverlayStore()
+        _server_log("VEHICLE OVERLAY none; the room runs stock data")
     tcp_server = ThreadedTCPServer((host, port), ClientHandler)
     tcp_server.game_server = type("GameServer", (), {
         "state": state,
@@ -17629,32 +17229,3 @@ def run_server(host, port, map_name, max_players,
         tcp_server.server_close()
         thread.join(2.0)
         shutdown_controller.wait(2.0)
-
-
-def main():
-    parser = argparse.ArgumentParser(description="LAN server for the offhangar network MVP")
-    parser.add_argument("--host", default="0.0.0.0", help="bind address (default: all interfaces)")
-    parser.add_argument("--port", type=int, default=28782, help="TCP port (default: 28782)")
-    parser.add_argument(
-        "--map", dest="map_name", default=DEFAULT_MAP,
-        choices=(DEFAULT_MAP,) + ALL_MAP_POOL,
-        help="standard map name, or server_random")
-    parser.add_argument("--max-players", type=int, default=30, help="maximum connected clients")
-    parser.add_argument(
-        "--team-size", type=int, choices=range(1, 16), default=15,
-        help="legacy default for both team capacities (default: 15)")
-    parser.add_argument(
-        "--team-1-size", type=int, choices=range(1, 16), default=None,
-        help="total Team 1 tanks, including players")
-    parser.add_argument(
-        "--team-2-size", type=int, choices=range(1, 16), default=None,
-        help="total Team 2 tanks, including players")
-    args = parser.parse_args()
-    run_server(
-        args.host, args.port, args.map_name, args.max_players,
-        team_size=args.team_size,
-        team1_size=args.team_1_size, team2_size=args.team_2_size)
-
-
-if __name__ == "__main__":
-    main()

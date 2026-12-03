@@ -151,7 +151,8 @@ for config, arguments, speed in cases:
         trace = {}
         if batch:
             arguments = dict(arguments, query_owner=object_for(
-                _avatar=object_for(spaceID=1), _runtime=object_for(bigworld=scene, math=math_module)))
+                _avatar=object_for(spaceID=1), _runtime=object_for(bigworld=scene, math=math_module),
+                _generation=0, _bots=None, _native_world_query=None))
         status = world.check_horizontal_collision(scene, math_module, 1, Vector(),
                     probe_yaw, speed, descriptor, return_status=True, trace=trace, **arguments)
         arms.append((status, queries, trace))
@@ -210,7 +211,8 @@ previous_modules = dict((name, sys.modules.get(name, missing)) for name in ('Big
 try:
     sys.modules['BigWorld'], sys.modules['Math'] = scene, math_module
     query_owner = object_for(_avatar=object_for(spaceID=1),
-                             _runtime=object_for(bigworld=scene, math=math_module))
+                             _runtime=object_for(bigworld=scene, math=math_module),
+                             _generation=0, _bots=None, _native_world_query=None)
     try:
         native_world.run(world, 1, Vector(), 0., 5., None, False, .08,
                          query_owner=query_owner)
@@ -399,7 +401,8 @@ try:
                 native_math._backend=selected
                 scene=object_for(wg_collideSegment=collide,wg_getMatInfoNearPoint=miss_material)
                 query_owner=(object_for(_avatar=object_for(spaceID=1),
-                    _runtime=object_for(bigworld=scene,math=math_module)) if batch else None)
+                    _runtime=object_for(bigworld=scene,math=math_module),
+                    _generation=0,_bots=None,_native_world_query=None) if batch else None)
                 trace={}
                 status=world.check_horizontal_collision(scene,math_module,1,position,yaw,-5.,td,False,.1,
                     return_status=True,motion_yaw=yaw+math.pi if passive else None,

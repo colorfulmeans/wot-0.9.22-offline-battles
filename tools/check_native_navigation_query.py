@@ -31,7 +31,8 @@ for name in ('gui', 'gui.mods'):
     package.__path__ = [os.path.join(client, *name.split('.'))]
     sys.modules[name] = package
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
-from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, NAVIGABLE_WATER_DEPTH
+from gui.mods.offline_lan_0922.ai.navigation import (
+    BAKED_FORMAT_NAME, BAKED_FORMAT_VERSION, NAVIGABLE_WATER_DEPTH, TerrainGrid)
 from gui.mods.offline_lan_0922 import native_navigation_query as query, worker_diagnostics as diagnostic
 backend = imp.load_dynamic('offline_math_batch_native', options.extension)
 
@@ -120,6 +121,8 @@ def fixture(scenario, native, record=True, cell=18.):
     engine = Engine(scenario, record)
     owner = BattleRuntime.__new__(BattleRuntime)
     owner._avatar = obj(spaceID=7)
+    owner._config = None
+    owner._bots = None
     def construct(x, y, z):
         if scenario.get('water_vector_failure') and y > 15.:
             raise RuntimeError('fixture water vector failed')
@@ -127,7 +130,12 @@ def fixture(scenario, native, record=True, cell=18.):
     owner._runtime = obj(bigworld=engine, math=obj(Vector3=construct if scenario.get('water_vector_failure') else Vector))
     from gui.mods.offline_lan_0922 import destructibles_sensor
     owner._destructibles = destructibles_sensor
-    grid = TerrainGrid(owner._navigation_ground, owner._navigation_obstacle, cell_size=cell)
+    # The segment proof reads only the cell size from the baked graph.
+    graph = dict(format=BAKED_FORMAT_NAME, version=BAKED_FORMAT_VERSION,
+                 origin=(0., 0.), cell_size=cell, width=1, height=1,
+                 heights_mm=(0,), links=(0,))
+    grid = TerrainGrid(owner._navigation_ground, owner._navigation_obstacle,
+                       baked_graph=graph)
     if native:
         grid.native_query_oracle = query.Oracle(owner, backend)
     return owner, grid, engine

@@ -6,8 +6,8 @@ import test_port_0922_wait_parking as waits
 import test_port_0922_spg_initial_positions as spgs
 import test_port_0922_withdrawal_runtime as withdrawal
 import test_port_0922_bot_runtime as harness
-from test_port_0922_server_bot_ai import _state, _bot, _route, _contact
-from server_bot_ai import BotPlanner
+from test_port_0922_server_bot_ai import _state, _contact
+import bot_descriptor_resolvers
 
 
 class WaitDisplacementTests(unittest.TestCase):
@@ -175,7 +175,7 @@ class OccupiedTravelPointTests(unittest.TestCase):
     def setUp(self):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
-        self.runtime = self.fixture.module.BotRuntime(1, baked_graph=harness._flat_open_graph())
+        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), baked_graph=harness._flat_open_graph())
         from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
         self.runtime.navigator = TerrainNavigator(lambda *args: 0., baked_graph=harness._flat_open_graph())
         self.runtime.states = {11: dict(id=11, team=1, x=0, y=0, z=0,

@@ -328,18 +328,11 @@ def main():
             arguments = (1, 27, index + 1, yaw, -0.15, 0.038, index % 3, index // 3 + 1, base)
             equal(source._dispersed_barrel_angles(*arguments), owner.scattered_angles(*arguments), 'frozen entropy scatter')
         checks[0] += 4
-    # Exact restore pairs, strict-ready boundary and mode descriptor adoption.
+    # Strict-ready boundary and mode descriptor adoption.
     gun, ammo, burst = reference[3]
     native_gun = runtime._gun_states[3]
     burst.cancel(0)
     runtime._burst_states[3].cancel(0)
-    restored_duration = gun.reload_full * 0.8
-    args = (7, 1.2, restored_duration * 0.4, restored_duration,
-            0.8, 0, gun.clip_size)
-    gun.restore_fire_seq(*args)
-    native_gun.restore_fire_seq(*args)
-    runtime.states[3]['fire_seq'] = 7
-    compare(3, 'restored full reload clock')
     changed = descriptor(gun.clip_size, (4, 0.12))
     changed['gun'].update(reloadTime=1.7, aimingTime=3.4, shotDispersionAngle=0.041)
     previous_duration = gun.reload_duration

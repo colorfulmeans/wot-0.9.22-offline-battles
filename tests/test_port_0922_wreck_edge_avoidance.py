@@ -6,13 +6,16 @@ import unittest
 from gui.mods.offline_lan_0922.ai.navigation import (
     TerrainGrid, STATIC_HULL_PLANNING_INSET)
 from gui.mods.offline_lan_0922 import tank_collision as collision
+from test_port_0922_navigation import baked_flat_graph
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class WreckEdgeAvoidanceTests(unittest.TestCase):
     def grid(self, hulls, clearance=0.):
-        grid = TerrainGrid(lambda *a: 0., obstacle_probe=lambda *a: False)
+        grid = TerrainGrid(lambda *a: 0., obstacle_probe=lambda *a: False,
+                           baked_graph=baked_flat_graph(
+                               [(0., 0., 0.)] + [(hull[1], 0., hull[2]) for hull in hulls]))
         grid.set_static_hulls(hulls,clearance=clearance)
         return grid
 

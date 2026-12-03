@@ -77,17 +77,6 @@ class ShellRandomizationTests(unittest.TestCase):
             self.assertEqual(333.7, device_damage.module_damage_roll(shell, 0))
         draw.assert_called_once_with(400.0, 400.0 / 12.0)
 
-    def test_he_direct_and_splash_damage_draw_from_the_same_distribution(self):
-        shot = {'shell': {'damage': (400.0, 165.0),
-                          'kind': 'HIGH_EXPLOSIVE'}}
-        for direct in (True, False):
-            with self.subTest(direct=direct), mock.patch.object(
-                    combat_rules.random, 'gauss', return_value=400.0) as draw:
-                damage = (combat_rules.damage(shot, 1, 100.0) if direct else
-                          combat_rules.he_splash_damage(shot, 100.0, 0.0))
-                self.assertEqual(70, damage)
-                draw.assert_called_once_with(400.0, 400.0 / 12.0)
-
     def test_type59_track_and_sloped_hull_show_both_probability_errors(self):
         # Descriptor-derived Type 59 values: 20 mm track ignores hit angle,
         # followed by a 100 mm hull at 60 degrees. Both verdicts go through

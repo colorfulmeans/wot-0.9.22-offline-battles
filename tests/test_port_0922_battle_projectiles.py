@@ -18,12 +18,13 @@ sys.path.insert(0, str(CLIENT_SCRIPTS))
 
 from gui.mods.offline_lan_0922.battle_runtime import (
     BattleRuntime, PROJECTILE_PROGRESS_SECONDS)
-from gui.mods.offline_lan_0922.entities.native_remote_vehicle import \
-    NativeRemoteVehicleFactory
 from gui.mods.offline_lan_0922.projectile_manager import InFlightProjectiles
 from gui.mods.offline_lan_0922 import battle_runtime, combat_rules, critical_damage
 from gui.mods.offline_lan_0922 import lan_client
 import lan_battle_server as server_runtime
+import bot_descriptor_resolvers
+import bot_tactics_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class _Vector(object):
@@ -198,9 +199,12 @@ def _battle(now=0.0):
     runtime = types.SimpleNamespace(
         bigworld=bigworld,
         math=types.SimpleNamespace(Vector3=_Vector),
+        constants=types.SimpleNamespace(
+            VEHICLE_SIEGE_STATE=types.SimpleNamespace(
+                DISABLED=0, SWITCHING_ON=1, ENABLED=2, SWITCHING_OFF=3)),
         cameras=types.SimpleNamespace(
             isPointOnScreen=lambda unused_point: False))
-    battle = BattleRuntime(runtime)
+    battle = with_runtime(BattleRuntime(), runtime)
     battle.client = _Client()
     battle._avatar = types.SimpleNamespace(spaceID=1)
     battle._projectiles = InFlightProjectiles(initial_time=now)
@@ -690,13 +694,21 @@ class BattleProjectileTests(unittest.TestCase):
         target_key = '%s:8' % target_kind
         battle._records[source_key] = battle._records.pop('player:7')
         battle._records[source_key]['kind'] = shooter_kind
+        # A player shoots on the visible client, whose remote targets are
+        # native Vehicles carrying their copied pose matrix.
+        battle._runtime.math.Matrix = lambda value: value
         target = types.SimpleNamespace(
             id=42, isStarted=True, typeDescriptor=types.SimpleNamespace(),
-            position=_Vector((10.0, 1.0, 0.0)), isAlive=lambda: True)
+            position=_Vector((10.0, 1.0, 0.0)), isAlive=lambda: True,
+            matrix=object())
         battle._records[target_key] = {
             'engine_id': 42, 'network_id': 8, 'kind': target_kind,
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        if target_kind == 'bot':
+            bot_descriptor_resolvers.present(
+                battle, battle._records[target_key]['state'],
+                _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 42 else None)
         event = _event()
@@ -831,7 +843,7 @@ class BattleProjectileTests(unittest.TestCase):
             False, 0.0, 1.0, source_shot, 10.0)
         self.assertEqual('9:p:7:3', projectile_id)
 
-        server = server_runtime.BattleState(map_name='04_himmelsdorf')
+        server = server_runtime.BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = server_runtime.CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = prebattle_ticks
@@ -1310,6 +1322,9 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_bot_launch_waits_for_canonical_echo_before_manager_install(self):
         battle, unused_bigworld = _battle(now=0.0)
+        battle._bots = types.SimpleNamespace(
+            _sample_time_us=0, is_authority=lambda: True,
+            ack_projectile_launch=lambda unused_bot_id, unused_shot_seq: True)
         battle._worker_mode = True
         battle._start_message = {'round_id': 9}
         shell = types.SimpleNamespace(
@@ -1662,7 +1677,9 @@ class BattleProjectileTests(unittest.TestCase):
                         self._vehicle_chord_battle(shooter_kind=shooter))
                     target = battle._server_entity(42)
                     target.typeDescriptor = _track_target_descriptor()
-                    target.matrix = object()
+                    # No live body frame: neither role adds interior module
+                    # geometry to this hull/track law.
+                    target.matrix = None
                     target.health = 1000
                     target.devices_hp = {}
                     target._destroyed_devices = set()
@@ -1738,21 +1755,6 @@ class BattleProjectileTests(unittest.TestCase):
             BattleRuntime._report_projectile_track_outcome(
                 meta, target, (track, hull), (track,), None, effect)
         self.assertEqual(before, effect)
-
-    def test_native_factory_exposes_unblended_projectile_matrix(self):
-        canonical_matrix = object()
-        rendered_provider = object()
-        factory = object.__new__(NativeRemoteVehicleFactory)
-        factory._states = {
-            42: types.SimpleNamespace(
-                entity=object(), matrix=canonical_matrix,
-                provider=rendered_provider),
-        }
-
-        result = factory.projectile_collision_matrix(42)
-
-        self.assertIs(canonical_matrix, result)
-        self.assertIsNot(rendered_provider, result)
 
     def test_vehicle_trace_counts_spaced_layer_against_ten_calibre_budget(self):
         collisions = [
@@ -1902,6 +1904,7 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_direct_launch_reuses_pivot_frozen_before_pose_update(self):
         battle, unused_bigworld = _battle()
+        battle._bots = types.SimpleNamespace(_sample_time_us=1000000)
         battle._bot_barrel_point = mock.Mock(
             return_value=(4.0, 5.0, 6.0))
         battle._barrel_under_water = mock.Mock(return_value=False)
@@ -1964,6 +1967,7 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_spg_launch_reuses_the_proved_origin_and_velocity(self):
         battle, unused_bigworld = _battle()
+        battle._bots = types.SimpleNamespace(_sample_time_us=1000000)
         speed = 10.0
         yaw = 0.25
         pitch = 0.15
@@ -2712,7 +2716,8 @@ class BattleProjectileTests(unittest.TestCase):
         battle._resolve_descriptor = lambda unused_name: (
             battle._server_entity(41).typeDescriptor)
         battle._remote_factory = types.SimpleNamespace(
-            play_projectile_tracer=mock.Mock(return_value=1000000))
+            play_projectile_tracer=mock.Mock(return_value=1000000),
+            admit_projectile_visual=lambda attacker_id, projectile_id, now=None: True)
         row = dict(_event(), max_distance=100.0)
         row.pop('maxDistance')
         row.pop('kind')
@@ -3325,64 +3330,6 @@ class BattleProjectileTests(unittest.TestCase):
                 (1000.0, 0.0, 1000.0),
                 (1200.0, 0.0, 1000.0), 0.0, 0.05))
         self.assertEqual(set(battle._records), set(candidates))
-
-    def test_worker_bot_projectile_uses_hydraulic_body_and_chassis(self):
-        battle, unused_bigworld = _worker_battle()
-        self.assertTrue(battle._accept_projectile_event(_bot_event()))
-        source = battle._server_entity(41)
-        rendered_matrix = object()
-        canonical_matrix = object()
-        chassis_matrix = object()
-        target = types.SimpleNamespace(
-            id=42, isStarted=True, matrix=rendered_matrix,
-            position=_Vector((5.0, 1.0, 0.0)), isAlive=lambda: True)
-        target.typeDescriptor = types.SimpleNamespace(
-            isPitchHullAimingAvailable=True)
-        battle._records['player:8'] = {
-            'engine_id': 42, 'network_id': 8, 'kind': 'player',
-            'native_remote': True, 'local': False, 'ready': True,
-            'state': {'health': 100, 'alive': True}}
-        battle._server_entity = lambda entity_id: (
-            source if entity_id == 41 else target if entity_id == 42 else None)
-        battle._remote_factory = types.SimpleNamespace(
-            projectile_collision_matrices=mock.Mock(
-                return_value=(canonical_matrix, chassis_matrix)))
-        battle._projectile_current_positions = {
-            'bot:7': (0.0, 0.0, 0.0),
-            'player:8': (5.0, 1.0, 0.0),
-        }
-        battle._projectile_position_history = []
-        source_pose = battle._projectile_plain_pose((0.0, 0.0, 0.0))
-        target_pose = battle._projectile_plain_pose((5.0, 1.0, 0.0))
-        for sample_time in (0.0, 0.1):
-            battle._sample_projectile_positions(sample_time, {
-                'bot:7': source_pose, 'player:8': target_pose})
-        battle._resolve_shot_scene = mock.Mock(return_value={
-            'piercing_loss': 0.0, 'penetration_factor': 1.0,
-            'world_distance': 99999.0,
-            'stopped_by_destructible': False,
-        })
-        collision = types.SimpleNamespace(dist=5.0)
-        evidence = types.SimpleNamespace(
-            collision=collision, worldNormal=None)
-        module = sys.modules[BattleRuntime.__module__]
-        state = battle._projectiles.get('bot:7:1')
-
-        with mock.patch.object(
-                module, '_collide_vehicle_evidence_at_matrix',
-                return_value=(evidence,)) as collide:
-            terminal = battle._projectile_chord(
-                state, (0.0, 1.0, 0.0), (10.0, 1.0, 0.0),
-                0.0, 0.1)
-
-        self.assertEqual({'reason': 'impact', 'fraction': 0.5}, terminal)
-        battle._remote_factory.projectile_collision_matrices.\
-            assert_called_once_with(42, None)
-        self.assertIs(canonical_matrix, collide.call_args.args[1])
-        self.assertIs(
-            chassis_matrix,
-            collide.call_args.kwargs['chassis_matrix'])
-        self.assertIsNot(rendered_matrix, collide.call_args.args[1])
 
     def _moving_target_battle(self, presentation_delay=0.0,
                              target_speed=10.0, stall=False):
@@ -4605,7 +4552,7 @@ class BattleProjectileTests(unittest.TestCase):
         self.assertEqual(3.0, battle._projectile_meta[
             'bot:7:1']['piercing_loss'])
 
-    def test_takeover_keeps_pose_history_for_restored_old_vehicle_cursor(self):
+    def test_snapshot_restore_keeps_pose_history_for_old_vehicle_cursor(self):
         battle, unused_bigworld = _worker_battle(now=10.0)
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
@@ -5538,23 +5485,27 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_human_105mm_damage_overrides_remote_stock_75mm_descriptor(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         self.assertEqual(
             (135.0, 100.0), source.typeDescriptor.gun.shots[0].shell.damage)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
             position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True,
-            collideSegmentExt=mock.Mock())
+            matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
         collision = types.SimpleNamespace(
             dist=10.0, hitAngleCos=1.0, matInfo=object(), compName='hull')
-        target.collideSegmentExt.return_value = (collision,)
+        native_trace = (types.SimpleNamespace(
+            collision=collision, worldNormal=None, localPoint=None),)
         terminal = {
             'target_key': 'bot:17',
             'collisions': [collision],
@@ -5566,8 +5517,11 @@ class BattleProjectileTests(unittest.TestCase):
         }
 
         with mock.patch.object(
-                combat_rules, 'resolve_armor_contact',
-                return_value={'result': 2, 'layer': 'external'}), \
+                battle_runtime, '_collide_vehicle_evidence_at_matrix',
+                return_value=native_trace), \
+                mock.patch.object(
+                    combat_rules, 'resolve_armor_contact',
+                    return_value={'result': 2, 'layer': 'external'}), \
                 mock.patch.object(
                     combat_rules, 'he_nominal_armor', return_value=100.0), \
                 mock.patch.object(
@@ -5592,14 +5546,17 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_ricochet_contact_keeps_world_normal_and_has_no_critical(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
-            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True)
+            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True, matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
@@ -5651,16 +5608,19 @@ class BattleProjectileTests(unittest.TestCase):
         for shell_kind in ('ARMOR_PIERCING', 'ARMOR_PIERCING_CR'):
             with self.subTest(shell_kind=shell_kind):
                 battle, unused_bigworld = _battle()
+                battle._runtime.math.Matrix = lambda value: value
                 source = battle._server_entity(41)
                 target = types.SimpleNamespace(
                     id=55, isStarted=True,
                     typeDescriptor=types.SimpleNamespace(),
                     position=_Vector((6.0, 1.0, 0.0)),
-                    isAlive=lambda: True)
+                    isAlive=lambda: True, matrix=object())
                 battle._records['bot:17'] = {
                     'engine_id': 55, 'network_id': 17, 'kind': 'bot',
                     'local': False, 'ready': True,
                     'state': {'health': 1000, 'alive': True}}
+                bot_descriptor_resolvers.present(
+                    battle, battle._records['bot:17']['state'], _track_target_descriptor())
                 battle._server_entity = lambda entity_id: (
                     source if entity_id == 41 else
                     target if entity_id == 55 else None)
@@ -5737,14 +5697,17 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_ricochet_without_a_screen_keeps_the_existing_frontier(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
-            position=_Vector((6.0, 1.0, 0.0)), isAlive=lambda: True)
+            position=_Vector((6.0, 1.0, 0.0)), isAlive=lambda: True, matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else
             target if entity_id == 55 else None)
@@ -5800,16 +5763,19 @@ class BattleProjectileTests(unittest.TestCase):
                                  ('time', False)):
             with self.subTest(limit=limit):
                 battle, unused_bigworld = _battle()
+                battle._runtime.math.Matrix = lambda value: value
                 source = battle._server_entity(41)
                 target = types.SimpleNamespace(
                     id=55, isStarted=True,
                     typeDescriptor=types.SimpleNamespace(),
                     position=_Vector((9.0, 0.0, 0.0)),
-                    isAlive=lambda: True)
+                    isAlive=lambda: True, matrix=object())
                 battle._records['bot:17'] = {
                     'engine_id': 55, 'network_id': 17, 'kind': 'bot',
                     'local': False, 'ready': True,
                     'state': {'health': 1000, 'alive': True}}
+                bot_descriptor_resolvers.present(
+                    battle, battle._records['bot:17']['state'], _track_target_descriptor())
                 battle._server_entity = lambda entity_id: (
                     source if entity_id == 41 else
                     target if entity_id == 55 else None)
@@ -5887,6 +5853,7 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_ap_direct_hit_requeries_the_full_late_hit_trace_budget(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         first = types.SimpleNamespace(
             dist=9.80, hitAngleCos=1.0, matInfo=object(), compName='hull')
@@ -5897,12 +5864,13 @@ class BattleProjectileTests(unittest.TestCase):
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
             position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True,
-            collideSegmentExt=mock.Mock(
-                return_value=(first, inside, outside)))
+            matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()
@@ -5914,10 +5882,17 @@ class BattleProjectileTests(unittest.TestCase):
             'impact': (9.8, 0.0, 0.0),
             'piercing_loss': 0.0, 'penetration_factor': 1.0,
         }
+        native_trace = tuple(
+            types.SimpleNamespace(
+                collision=collision, worldNormal=None, localPoint=None)
+            for collision in (first, inside, outside))
 
         with mock.patch.object(
-                combat_rules, 'resolve_armor_contact',
-                return_value={'result': 2}), \
+                battle_runtime, '_collide_vehicle_evidence_at_matrix',
+                return_value=native_trace) as trace, \
+                mock.patch.object(
+                    combat_rules, 'resolve_armor_contact',
+                    return_value={'result': 2}), \
                 mock.patch.object(
                     combat_rules, 'he_nominal_armor', return_value=100.0), \
                 mock.patch.object(
@@ -5930,8 +5905,8 @@ class BattleProjectileTests(unittest.TestCase):
                 terminal)
 
         self.assertEqual(390, effect['damage'])
-        self.assertAlmostEqual(
-            10.8, target.collideSegmentExt.call_args.args[1].x)
+        # The native Vehicle's exact ray is requeried to the trace budget.
+        self.assertAlmostEqual(10.8, trace.call_args.args[3].x)
         self.assertEqual(2, len(critical.call_args.args[1]))
         self.assertAlmostEqual(10.8, critical.call_args.args[3].x)
 
@@ -5940,14 +5915,17 @@ class BattleProjectileTests(unittest.TestCase):
         # The track zone law needs the chassis-local contact of the exact
         # collision this strike resolved against, never a later live pose.
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
-            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True)
+            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True, matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
@@ -5992,6 +5970,7 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_extended_trace_replaces_the_local_contacts_it_supersedes(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         first = types.SimpleNamespace(
             dist=9.80, hitAngleCos=1.0, matInfo=object(),
@@ -6002,11 +5981,13 @@ class BattleProjectileTests(unittest.TestCase):
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
             position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True,
-            collideSegmentExt=mock.Mock())
+            matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         stale = types.SimpleNamespace(
@@ -6058,11 +6039,14 @@ class BattleProjectileTests(unittest.TestCase):
                 ('player', 7, 41), ('bot', 9, 41)):
             battle, unused_bigworld = _battle()
             battle._worker_mode = shooter_kind == 'bot'
+            battle._runtime.math.Matrix = lambda value: value
             source = battle._server_entity(41)
+            # No live body frame: neither role adds interior module geometry
+            # to this track law.
             target = types.SimpleNamespace(
                 id=55, isStarted=True,
                 typeDescriptor=_track_target_descriptor(),
-                position=_Vector((10.0, 0.0, 0.0)), matrix=object(),
+                position=_Vector((10.0, 0.0, 0.0)), matrix=None,
                 isAlive=lambda: True, health=1000,
                 devices_hp={}, _destroyed_devices=set(), _crew_ko=set(),
                 is_on_fire=False, getComponents=lambda: ())
@@ -6071,6 +6055,8 @@ class BattleProjectileTests(unittest.TestCase):
                 'local': False, 'ready': True,
                 'state': {'health': 1000, 'alive': True,
                           'combat_base_revision': 0, 'combat_ack_seq': 0}}
+            bot_descriptor_resolvers.present(
+                battle, battle._records['bot:17']['state'], _track_target_descriptor())
             battle._records['%s:%s' % (shooter_kind, shooter_id)] = {
                 'engine_id': 41, 'network_id': shooter_id,
                 'kind': shooter_kind, 'local': shooter_kind == 'player', 'ready': True,
@@ -6152,6 +6138,8 @@ class BattleProjectileTests(unittest.TestCase):
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         battle._projectile_frozen_target = mock.Mock(
@@ -6191,14 +6179,17 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_he_direct_hit_uses_the_finite_explosion_cone(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
-            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True)
+            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True, matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()
@@ -6256,14 +6247,17 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_direct_effect_publishes_the_armour_ledger_potential(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
-            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True)
+            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True, matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
@@ -6319,14 +6313,17 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_overlay_edited_shell_saturates_instead_of_losing_the_shot(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
-            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True)
+            position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True, matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()
@@ -6362,15 +6359,18 @@ class BattleProjectileTests(unittest.TestCase):
 
     def test_splash_effect_carries_no_potential_damage(self):
         battle, unused_bigworld = _battle()
+        battle._runtime.math.Matrix = lambda value: value
         source = battle._server_entity(41)
         target = types.SimpleNamespace(
             id=55, isStarted=True, typeDescriptor=types.SimpleNamespace(),
             position=_Vector((10.0, 0.0, 0.0)), isAlive=lambda: True,
-            collideSegmentExt=mock.Mock(return_value=()))
+            matrix=object())
         battle._records['bot:17'] = {
             'engine_id': 55, 'network_id': 17, 'kind': 'bot',
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
+        bot_descriptor_resolvers.present(
+            battle, battle._records['bot:17']['state'], _track_target_descriptor())
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()

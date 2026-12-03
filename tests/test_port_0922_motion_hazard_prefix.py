@@ -10,6 +10,7 @@ from unittest import mock
 import test_port_0922_bot_runtime as harness
 import test_port_0922_navigation_wait_lifecycle as waits
 import test_port_0922_battle_runtime as battle_fixtures
+import bot_descriptor_resolvers
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -115,7 +116,7 @@ class HandoffEvidenceTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             nav,current,goal,target,request=self.fixture.issued_exit()
             nav._retained_local_fallback(11,target,goal,1.,nav.bot_states[11])
-            runtime=self.fixture.module.BotRuntime(1)
+            runtime=self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
             state=dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=0.,roll=0.,profile={})
             runtime._local_ballistic_solution(state,None,None,0)
         parsed=reader(output.getvalue().splitlines())
@@ -153,7 +154,7 @@ class HandoffEvidenceTests(unittest.TestCase):
         self.assertEqual(count,len(state['local_target_events']))
 
     def test_unavailable_invalid_unsolved_and_range_results_have_distinct_terminal_evidence(self):
-        runtime=self.fixture.module.BotRuntime(1)
+        runtime=self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         state=dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=0.,roll=0.,profile={})
         target=dict(id=28,kind='bot',alive=True,position=(0.,0.,150.))
         descriptor=harness._combat_descriptor()
@@ -186,12 +187,12 @@ class HandoffEvidenceTests(unittest.TestCase):
             self.assertEqual(cause,point['reason'] if cause in ('selection_missing','selected') else point['context']['reason'])
             if cause=='selected':self.assertIsNotNone(result)
             else:self.assertIsNone(result)
-            runtime=self.fixture.module.BotRuntime(1,direct_aim_point_probe=battle._bot_aim_point)
+            runtime=self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),direct_aim_point_probe=battle._bot_aim_point)
             runtime._local_ballistic_solution(source,target,harness._combat_descriptor(),0)
             self.assertEqual(source['_aim_point_receipt'],source['_gun_solution_receipt']['aim_point'])
 
     def test_every_solver_early_return_explains_refusal_clearing_and_preserves_behavior(self):
-        module=self.fixture.module;runtime=module.BotRuntime(1)
+        module=self.fixture.module;runtime=module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         target=dict(id=28,kind='bot',alive=True,position=(0.,0.,150.))
         state=dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=.45,roll=0.,profile={})
         descriptor=harness._combat_descriptor()

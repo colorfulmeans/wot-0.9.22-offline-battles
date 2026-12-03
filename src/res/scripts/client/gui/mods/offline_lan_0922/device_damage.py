@@ -25,9 +25,9 @@ Almost every constant here is EXACT, read from the running client's own data:
     fuelTankHealthFactor, chassisHealthFactor)
 
 The ONLY reconstructed (server-only in 2012, never shipped in the client)
-numbers are the ones flagged RECONSTRUCTED below: the base auto-repair rate,
-the critical/orange threshold, and the fire tick. Keep them here, documented,
-so they are the single place to tune against era footage.
+numbers are the ones flagged RECONSTRUCTED below: the base auto-repair rate
+and the critical/orange threshold. Keep them here, documented, so they are the
+single place to tune against era footage.
 """
 
 import random
@@ -35,7 +35,6 @@ import random
 # --- EXACT (from res/scripts/item_defs/vehicles/common/vehicle.xml) ---------
 DAMAGE_RANDOMIZATION = 0.25          # shell devices-damage +/-25% (shell descr)
 MIN_FIRE_STARTING_DAMAGE = 21        # miscParams/minFireStartingDamage
-DEFAULT_FIRE_BURN_FRACTION = 0.0875  # engine default healthBurnPerSec fraction
 
 # --- RECONSTRUCTED (server-only in 2012; tune against era gameplay) ----------
 # Fraction of max HP at or below which a functional module shows as
@@ -65,14 +64,6 @@ CRITICAL_HP_FRACTION = 0.5
 # normalized to the untrained crew these constants describe.
 BASE_TRACK_REPAIR_SECONDS = 12.0
 BASE_MODULE_REPAIR_SECONDS = 21.6
-# Fraction of max HP lost per second while on fire (bots + player DoT).
-FIRE_DAMAGE_FRACTION_PER_SEC = 0.05
-# How long a fire burns before the crew smothers it, when no extinguisher is
-# used. Nothing in the client can supply this: shared_readers.py reads
-# healthBurnPerSec, healthRegenPerSec and hysteresisHealth only under
-# `not IS_CLIENT and not IS_BOT`, so the shipped descriptors carry no burn
-# parameters at all.
-FIRE_DURATION_SECONDS = 10.0
 # The fuel tank is the one device with no repair bar: it is not patched up over
 # time, it simply stops being the thing that is burning. When the fire ends it
 # comes back at its regen cap, i.e. red -> orange in one step.
@@ -247,126 +238,6 @@ def crew_stat_factor(ko_names, stat):
     return f
 
 
-# --- Interior devices: no collision geometry exists ---------------------------
-# Verified against the shipped client (2026-07-28): all 1975 collision .visual
-# files across 252 vehicles carry only armor_N, gun (252), leftTrack/rightTrack
-# (252), surveyingDevice (218) and gunBreech (37). The interior material kinds
-# appear on exactly two leftover models (german/G49_G_Panther has the full set,
-# american/A38_T92 has ammoBay), and no crewman kind exists anywhere. WG resolved
-# engine / ammo bay / fuel tank / radio / turret ring / crew hits server-side,
-# against a collision model that was never shipped.
-#
-# So a penetrating hit gets ONE reconstructed interior roll: pick a candidate
-# weighted by (era saving throw x layout weight), then run its own saving throw.
-# That lands the per-penetration crit rate around 35-45%, which is the era feel.
-# RECONSTRUCTED: the layout weights below - a shell entering the rear deck is far
-# more likely to find the engine than the driver, and vice versa.
-INTERIOR_LAYOUT = {
-    # Calibrated against the only shipped model that still carries WG's own
-    # interior boxes: german/G49_G_Panther/collision/Hull. NOTE what that vehicle
-    # is - germany/list.xml gives G_Panther `level 6`, tags `SPG mediumSPG`, i.e.
-    # the G.W. Panther, an SPG on a Panther chassis with the engine amidships and
-    # an open fighting compartment at the rear. It is one sample and not even a
-    # turreted tank, so it fixes the ORDER of the compartments, not the weights.
-    # Measured in hull coordinates (ring z -1.41, hull z -3.65..+3.13, half width 1.82):
-    #   driver        z +1.66..+2.47  x -0.64..-0.18   ahead of the ring, left
-    #   fuel tank     z +0.39..+2.45  x +0.50..+0.84   ahead of the ring, right
-    #   radio         z -0.28..+0.29  x +0.50..+0.84   ahead of the ring, right
-    #   engine/trans  z -0.28..+1.22  centre           ahead of the ring
-    #   turret ring   z -1.85..-0.88  x +-0.61
-    #   ammo racks    z -2.97..-0.47  |x| 0.89..1.29   behind the ring, BOTH sponsons
-    # So: driver's compartment ahead of the gun mount, engine and racks behind or
-    # beside it - which is what interior_zone() splits on. On this vehicle the
-    # engine sits amidships, ahead of the rear fighting compartment; on a normal
-    # turreted tank the same rule puts it behind the ring. The engine entry in
-    # the front list covers the mid/front-engine and front-transmission layouts,
-    # which WG also tags with the engine material.
-    'hullFront': (('driver', 1.4), ('fuelTankHealth', 0.7), ('ammoBayHealth', 0.6),
-                  ('radioHealth', 0.6), ('radioman', 0.5), ('engineHealth', 0.35)),
-    'hullRear': (('engineHealth', 1.4), ('fuelTankHealth', 1.0), ('ammoBayHealth', 0.5),
-                 ('radioHealth', 0.3), ('loader', 0.3), ('radioman', 0.3)),
-    # A side shot crosses the sponsons, where the racks live.
-    'hullSide': (('ammoBayHealth', 1.2), ('fuelTankHealth', 0.8), ('engineHealth', 0.7),
-                 ('driver', 0.5), ('loader', 0.5), ('radioman', 0.4),
-                 ('radioHealth', 0.3), ('gunner', 0.3)),
-    'turret': (('commander', 1.0), ('gunner', 1.0), ('loader', 1.0),
-               ('turretRotatorHealth', 0.8), ('ammoBayHealth', 0.7), ('radioHealth', 0.2)),
-}
-
-
-# Outer band of the hull, as a fraction of its half width, that counts as
-# sponson rather than centre. MEASURED off the one model in the game that still
-# carries WG's own interior boxes (german/G49_G_Panther/collision/Hull): its two
-# ammo-bay boxes sit at |x| 0.89..1.29 m on a hull 1.82 m half-width, i.e. from
-# 0.49 to 0.71 of the way out. Anything past half way is sponson.
-SPONSON_FRACTION = 0.5
-
-
-def interior_zone(local_x, local_z, ring_z, half_width):
-    """Compartment a hit lands in, from the entry point in HULL-LOCAL metres
-    (+z forward, +x right) plus the tank's own turret-ring z and half width.
-
-    The split is the tank's real geometry, not a guess: everything ahead of the
-    ring is the driver's compartment, everything behind it is the engine bay,
-    and the outer band on either side is the sponson. That is exactly how the
-    Panther's own boxes are laid out - driver, fuel tank and radio ahead of the
-    ring, ammo racks in both sponsons behind it.
-    """
-    # Explicit None checks, not a try/except: under Python 2 a comparison against
-    # None silently succeeds (None sorts below every number), so a missing ring
-    # position would quietly read as 'hullFront' on every single hit.
-    if local_x is None or local_z is None or ring_z is None:
-        return 'hullSide'
-    try:
-        if half_width and abs(local_x) >= SPONSON_FRACTION * abs(half_width):
-            return 'hullSide'
-        return 'hullFront' if local_z >= ring_z else 'hullRear'
-    except (TypeError, ValueError):
-        return 'hullSide'
-
-
-def interior_candidates(zone, roster, td):
-    """[(extraName, weight)] a shell entering `zone` could plausibly reach.
-
-    zone: 'hullFront' | 'hullRear' | 'turret'. Devices are dropped when this tank
-    has no HP pool for them; crew roles expand to the roster's actual instance
-    names ('gunner' -> gunner1, gunner2), splitting the role weight between them.
-    Weight = layout weight x the device's EXACT era saving throw, so the ammo bay
-    (0.27) is picked less often than the engine (0.45) even at equal layout weight.
-    """
-    out = []
-    for name, w in INTERIOR_LAYOUT.get(zone, ()):
-        if name.endswith('Health'):
-            if has_hp_pool(td, name):
-                out.append((name, w * _FALLBACK_CHANCE.get(name, 0.33)))
-            continue
-        insts = [r for r in (roster or ()) if crew_role_base(str(r)) == name]
-        if not insts:
-            continue
-        share = w / float(len(insts))
-        for r in insts:
-            key = str(r) + 'Health'
-            out.append((key, share * _FALLBACK_CHANCE.get(key, 0.33)))
-    return out
-
-
-def pick_interior(candidates, roll=None):
-    """Weighted pick from interior_candidates(); None when nothing is eligible.
-    roll is a 0..1 float for the self-test; production passes None (random)."""
-    total = 0.0
-    for _n, w in candidates:
-        total += w
-    if total <= 0.0:
-        return None
-    r = (random.random() if roll is None else roll) * total
-    acc = 0.0
-    for n, w in candidates:
-        acc += w
-        if r < acc:
-            return n
-    return candidates[-1][0]
-
-
 # --- Damaged-module penalties -------------------------------------------------
 # RECONSTRUCTED. The client never computed these: avatar.py only gates input on
 # __cantMoveCriticals (engine/leftTrack/rightTrack/vehicle/crew destroyed) and
@@ -515,10 +386,6 @@ def device_regen_hp(td, name):
     if not mrh:
         mrh = int(mh * CRITICAL_HP_FRACTION)
     return int(round(mrh * _misc_factor(td, fk)))
-
-
-def has_hp_pool(td, name):
-    return _raw_hp(td, name)[0] is not None
 
 
 def shell_damage_base(shell, index=1):
@@ -831,48 +698,6 @@ if __name__ == '__main__':
     check('commander KO cuts vision', crew_stat_factor(['commander'], 'vision') <= 0.75 + 1e-9)
     check('healthy crew = no penalty', crew_stat_factor([], 'reload') == 1.0)
     check('crew health names', 'gunner1Health' in CREW_HEALTH_NAMES and 'engineHealth' not in CREW_HEALTH_NAMES)
-
-    # Interior candidates (no collision geometry exists for these)
-    roster = ['commander', 'driver', 'gunner1', 'loader1', 'radioman1']
-    rear_list = interior_candidates('hullRear', roster, td)
-    rear = dict(rear_list)
-    front = dict(interior_candidates('hullFront', roster, td))
-    turret = dict(interior_candidates('turret', roster, td))
-    check('rear reaches the engine', 'engineHealth' in rear)
-    check('rear does not reach the driver', 'driverHealth' not in rear)
-    check('front reaches the driver', 'driverHealth' in front)
-    check('turret reaches the ring and the gunner',
-          'turretRotatorHealth' in turret and 'gunner1Health' in turret)
-    check('engine outweighs the ammo bay at the rear', rear['engineHealth'] > rear['ammoBayHealth'])
-    check('crew roles expand to roster instances', 'radioman1Health' in rear)
-    side = dict(interior_candidates('hullSide', roster, td))
-    check('a side shot exposes the ammo rack more than a rear shot does',
-          side['ammoBayHealth'] > rear['ammoBayHealth'])
-    check('every zone is populated',
-          all(len(interior_candidates(z, roster, td)) > 0
-              for z in ('hullFront', 'hullRear', 'hullSide', 'turret')))
-    check('an unknown zone yields nothing', interior_candidates('nope', roster, td) == [])
-
-    # Zone split against the Panther's own measured geometry: hull half width
-    # 1.82 m, turret ring at z -1.41, driver at z +1.66..+2.47 / x -0.64..-0.18,
-    # ammo racks at |x| 0.89..1.29 behind the ring.
-    check('driver seat is ahead of the ring', interior_zone(-0.4, 2.0, -1.41, 1.82) == 'hullFront')
-    check('engine deck is behind the ring', interior_zone(0.0, -3.0, -1.41, 1.82) == 'hullRear')
-    check('sponson rack counts as a side hit', interior_zone(1.1, -1.7, -1.41, 1.82) == 'hullSide')
-    check('sponson wins on either side', interior_zone(-1.1, -1.7, -1.41, 1.82) == 'hullSide')
-    check('centre line just behind the ring is rear', interior_zone(0.1, -1.5, -1.41, 1.82) == 'hullRear')
-    check('missing geometry falls back to side', interior_zone(0.0, 0.0, None, 1.82) == 'hullSide')
-    check('a role missing from the roster is dropped',
-          'gunner1Health' not in dict(interior_candidates('turret', ['commander', 'driver'], td)))
-    check('picks something', pick_interior(rear_list, roll=0.5) in rear)
-    check('picker is deterministic for a given roll',
-          pick_interior(rear_list, roll=0.0) == rear_list[0][0])
-    check('empty candidates -> None', pick_interior([]) is None)
-    # A tank with no turret rotator pool must not have it offered
-    class _NoRing(_Td):
-        turret = {'surveyingDeviceHealth': {'maxHealth': 90, 'maxRegenHealth': 45}}
-    check('missing HP pool is dropped',
-          'turretRotatorHealth' not in dict(interior_candidates('turret', roster, _NoRing())))
 
     # Damaged-module penalties
     dh = {'engineHealth': 105, 'gunHealth': 54, 'leftTrackHealth': 170,

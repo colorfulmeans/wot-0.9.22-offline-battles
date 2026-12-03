@@ -8,13 +8,15 @@ import argparse
 import copy
 import imp
 import json
-import math
 import os
 import random
 import sys
 import types
 import timeit
 sys.dont_write_bytecode = True
+RESOLVERS = imp.load_source('bot_descriptor_resolvers', os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'tests', 'bot_descriptor_resolvers.py'))
 
 
 def load_sources(path):
@@ -24,8 +26,7 @@ def load_sources(path):
         package.__path__ = [module_dir] if name.endswith('0922') else []
         sys.modules[name] = package
     from gui.mods.offline_lan_0922 import native_control_core
-    from gui.mods.offline_lan_0922.ai import driver, traffic
-    return native_control_core, driver, traffic
+    return native_control_core
 
 
 def _effective_params_snapshot(mass=25000.0, base_moving=0.171,
@@ -143,17 +144,14 @@ class Object(object):
 
 
 class Checker(object):
-    def __init__(self, backend, facade, driver, traffic):
+    def __init__(self, backend, facade):
         self.backend, self.facade = backend, facade
-        self.driver, self.traffic = driver, traffic
-        self.comparisons = self.driver_ticks = self.traffic_ticks = 0
+        self.comparisons = 0
         self.contacts = self.visibility_queries = self.lifecycle_checks = 0
         self.contact_bridge_cost = [[], []]
         self.maximum_difference = 0.0
         self.human_frames = 0
-        self.arrival_runs = self.arrival_ticks = self.arrival_handoffs = 0
         self.radio_summaries = 0
-        self.stopping_distance_ticks = self.driver_input_rejections = 0
 
     def equal(self, actual, expected, path):
         if isinstance(expected, dict):
@@ -174,371 +172,18 @@ class Checker(object):
 
     def owner(self):
         runtime = Object()
-        runtime.adapter = Object()
-        runtime.adapter.driver = self.driver.LocalDriver()
-        runtime._traffic_coordinator = self.traffic.TrafficCoordinator()
         from gui.mods.offline_lan_0922.radio import RadioNetwork
         runtime._radio_network = RadioNetwork()
         handle = self.backend.sim_open(13, 17)
         owner = self.facade.NativeControl(runtime, self.backend, handle)
         return owner, runtime
 
-    def driver_cases(self):
-        owner, runtime = self.owner()
-        original = self.driver.LocalDriver()
-        rng = random.Random(1729)
-        for actor in range(1, 16):
-            position = [0.0, 0.0, 0.0]
-            for step in range(140):
-                mode = (step // 20) % 7
-                yaw = (rng.uniform(-math.pi, math.pi) if mode == 6 else
-                       0.12 * math.sin(step * 0.2))
-                if mode in (0, 5):
-                    position[2] += 0.12
-                target = (0.3 * math.sin(step * 0.03),
-                          10.0 if mode == 5 else 0.0, 30.0)
-                if mode == 1:
-                    target = (position[0], position[1], position[2])
-                peers = []
-                if mode in (3, 4):
-                    peers.append(dict(id=100, position=(0.0, 0.0, position[2]-4.0),
-                        yaw=0.1, alive=mode == 3, half_length=3.5, half_width=1.7))
-                    peers.append(dict(id=101, position=(0.0, 0.0, position[2]+4.0),
-                        yaw=-0.2, alive=False, half_length=3.5, half_width=1.7))
-                traces = [[], []]
-                def probes(index):
-                    def clear(yaw, distance=None):
-                        traces[index].append(('direction', yaw, distance))
-                        if mode == 2:
-                            return abs(self.driver._angle_delta(yaw, 0.0)) > 0.5
-                        if mode in (3, 4):
-                            return distance is not None and mode == 3
-                        return True
-                    def pose(yaw):
-                        traces[index].append(('pose', yaw))
-                        return mode != 4 and math.sin(yaw) >= -0.8
-                    return clear, pose
-                a_clear, a_pose = probes(0)
-                b_clear, b_pose = probes(1)
-                dt = 0.63 if step % 19 == 0 else 0.1
-                speed = rng.uniform(-2.0, 9.0)
-                args = (actor, actor-1, tuple(position), yaw, speed, dt,
-                        target, peers)
-                kwargs = dict(half_length=3.5, half_width=1.7,
-                    movement_intent=step % 31 != 0, stopping_distance=3.5,
-                    stop_at_target=step % 17 != 0, decision_horizon=0.2)
-                expected = original.drive(*(args + (a_clear,)), pose_clear=a_pose, **kwargs)
-                actual = owner.driver.drive(*(args + (b_clear,)), pose_clear=b_pose, **kwargs)
-                path = 'driver.%d.%d' % (actor, step)
-                self.equal(actual, expected, path)
-                self.equal(traces[1], traces[0], path + '.queries')
-                self.equal(owner.driver.states[actor], original.states[actor], path + '.state')
-                if step % 13 == 0:
-                    failed_yaw = yaw + (math.pi if step % 2 else -math.pi)
-                    original.remember_failure(actor, failed_yaw, 1.7)
-                    owner.driver.remember_failure(actor, failed_yaw, 1.7)
-                    self.equal(owner.driver.states[actor], original.states[actor], path + '.failure')
-                if step % 17 == 0:
-                    elapsed = None if step % 2 else 1.6
-                    self.equal(owner.driver.wait_for_traffic(actor, elapsed),
-                               original.wait_for_traffic(actor, elapsed), path + '.wait')
-                    self.equal(owner.driver.states[actor], original.states[actor], path + '.wait_state')
-                self.driver_ticks += 1
-        owner.traffic.forget(1)
-        self.equal(owner.driver.states, original.states, 'descriptor.traffic_forget_preserves_driver')
-        owner.driver.forget(1)
-        original.forget(1)
-        owner.detach()
-        self.equal(runtime.adapter.driver.states, original.states, 'driver.detach')
-        self.backend.sim_close(owner.handle)
-
-    def arrival_cases(self):
-        from gui.mods.offline_lan_0922 import vehicle_physics
-        from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
-        scenarios = []
-        for rate in (20.,26.,38.,60.):
-            for distance in (2.,3.,5.,15.):
-                for side in (-1.,1.):
-                    scenarios.append(((side*distance,0.,0.),(0.,0.,0.),
-                                      0.,0.,rate,True,.2))
-        scenarios.extend([
-            ((-318.,-.18,-162.),(-315.9337480894199,-.18,-164.84366244795356),
-             .9814697507451752,1.7495827038679135,26.,True,.1),
-            ((-318.,-.18,-162.),(-315.42137096440297,-.1800001859664917,-162.87952283341613),
-             .4442300992425158,2.900211921504135,26.,True,.1),
-            ((-3.,0.,0.),(0.,0.,0.),0.,0.,26.,False,.1),
-            ((3.,0.,0.),(0.,0.,0.),0.,0.,26.,False,.1),
-            ((0.,0.,40.),(0.,0.,0.),0.,0.,26.,True,.1),
-        ])
-        for scene, data in enumerate(scenarios):
-            target,position,yaw,speed,rate,center,control_step = data
-            params = dict(vehicle_physics._DEFAULTS,mass=49045.,powerW=514850.,
-                terrainResist=(1.3422818563357068,1.4381591562799616,2.2051773272447597),
-                rotSpd=math.radians(rate),rotationIsAroundCenter=center)
-            owner,runtime = self.owner()
-            expected_adapter = BotAdapter('airfield',11,
-                navigation_target=lambda *unused: target)
-            actual_adapter = BotAdapter('airfield',11,
-                navigation_target=lambda *unused: target)
-            actual_adapter.driver = owner.driver
-            omega,elapsed,tick = 0.,0.,0
-            transferred = False
-            order = dict(combat_mode='route',move_position=(0.,0.,200.))
-            while elapsed < 12.:
-                distance = math.hypot(target[0]-position[0],target[2]-position[2])
-                if distance <= self.driver.WAYPOINT_ARRIVAL_RADIUS:
-                    break
-                sample = dict(id=17,team=2,slot=1,position=position,yaw=yaw,
-                    speed=speed,dt=control_step,half_length=3.409619092941284,
-                    half_width=1.6861989498138428,turn_speed_limit=params['rotSpd'])
-                traces = [[],[]]
-                def probe(index):
-                    def clear(*args):
-                        traces[index].append(args)
-                        return True
-                    return clear
-                expected = expected_adapter.decide_with_order(dict(sample),order,probe(0))
-                actual = actual_adapter.decide_with_order(dict(sample),order,probe(1))
-                path = 'arrival.%d.%d' % (scene,tick)
-                self.equal(actual,expected,path+'.command')
-                self.equal(traces[1],traces[0],path+'.queries')
-                self.equal(owner.driver.states,expected_adapter.driver.states,path+'.state')
-                if scene == len(scenarios)-1:
-                    assert actual['throttle'] == 1., (path,actual)
-                if not transferred and owner.driver.states[17]['coast_target'] is not None:
-                    owner.detach()
-                    self.equal(runtime.adapter.driver.states,expected_adapter.driver.states,
-                               path+'.detached')
-                    self.backend.sim_close(owner.handle)
-                    handle = self.backend.sim_open(13,17)
-                    owner = self.facade.NativeControl(runtime,self.backend,handle)
-                    actual_adapter.driver = owner.driver
-                    self.equal(owner.driver.states,expected_adapter.driver.states,
-                               path+'.restored')
-                    transferred = True
-                    self.arrival_handoffs += 1
-                remaining = control_step
-                while remaining > .000001:
-                    step = min(remaining,.032)
-                    omega = vehicle_physics.traverse_step(params,omega,actual['turn'],
-                        speed,step,drive_intent=actual['throttle'])
-                    old_yaw = yaw
-                    offset = vehicle_physics.track_pivot_offset(params,speed,omega,
-                        drive_intent=actual['throttle'])
-                    yaw = (yaw+omega*step+math.pi) % (2.*math.pi)-math.pi
-                    position = vehicle_physics.track_pivot_position(position,old_yaw,yaw,offset)
-                    speed = vehicle_physics.longitudinal_step(params,speed,actual['throttle'],
-                        actual['turn'],0.,step)
-                    position = (position[0]+math.sin(yaw)*speed*step,position[1],
-                                position[2]+math.cos(yaw)*speed*step)
-                    remaining -= step
-                    elapsed += step
-                tick += 1
-                self.arrival_ticks += 1
-            assert distance <= self.driver.WAYPOINT_ARRIVAL_RADIUS, (scene,elapsed,distance)
-            assert expected_adapter.driver.states[17]['recovery_count'] == 0, scene
-            owner.detach()
-            self.backend.sim_close(owner.handle)
-            self.arrival_runs += 1
-        assert self.arrival_handoffs > 0
-
-    def driver_failure_cases(self):
-        owner, unused_runtime = self.owner()
-        original = self.driver.LocalDriver()
-        original._state(1, 0, (0.,0.,0.))['stuck_time'] = 10.
-        owner._call('sim_control_driver_restore', 1,
-                    self.facade._state_row(original.states[1]))
-        traces = [[], []]
-        def probe(index):
-            def failed(yaw, distance=None):
-                traces[index].append((yaw, distance))
-                raise TypeError('native query failed after observable work')
-            return failed
-        args = (1,0,(0.,0.,0.),0.,0.,.1,(0.,0.,20.),[])
-        expected = original.drive(*(args + (probe(0),)))
-        actual = owner.driver.drive(*(args + (probe(1),)))
-        self.equal(actual,expected,'native_driver.failed_probe.command')
-        self.equal(owner.driver.states,original.states,'native_driver.failed_probe.state')
-        self.equal(traces[1],traces[0],'native_driver.failed_probe.calls')
-        assert traces[1] == [(math.pi,3.5*1.6)], traces
-        assert actual['throttle'] == 0. and actual['recovery_mode'] == 'pivot_recovery'
-        owner.detach()
-        self.backend.sim_close(owner.handle)
-        self.lifecycle_checks += 1
-
-    def stopping_distance_cases(self):
-        from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
-        params = _effective_params_snapshot()['physics']
-        finite = BotRuntime._traffic_stopping_distance(8., params, 0.)
-        unbounded = BotRuntime._traffic_stopping_distance(8., params, .2)
-        assert 0. < finite < 100.
-        assert math.isinf(unbounded) and unbounded > 0.
-        owner, unused_runtime = self.owner()
-        original = self.driver.LocalDriver()
-        # An unbounded coast distance is a legal producer result on a slope.
-        # The latch persists when the grade clears, until the hull slows down.
-        scenes = (
-            (finite, 8., 100., True, True, False, 1., 'drive', None),
-            (unbounded, 8., 100., True, True, False, 0., 'drive', (0., 100.)),
-            (finite, 8., 100., True, True, False, 0., 'drive', (0., 100.)),
-            (finite, .2, 100., True, True, False, 1., 'drive', None),
-            (unbounded, 8., 120., True, True, False, 0., 'drive', (0., 120.)),
-            (unbounded, 8., 120., False, True, False, 1., 'drive', None),
-            (unbounded, 8., 120., True, False, False, 0., 'arrived', None),
-            (unbounded, 8., 0., True, True, False, 0., 'arrived', None),
-            (unbounded, 8., 120., True, True, True, 1., 'avoid', None),
-        )
-        for index, scene in enumerate(scenes):
-            distance, speed, target_z, stop, moving, avoid, throttle, mode, brake = scene
-            traces = [[], []]
-            def probe(side):
-                def clear(yaw, maximum_distance=None):
-                    traces[side].append((yaw, maximum_distance))
-                    return not avoid or abs(yaw) > .2
-                return clear
-            args = (1, 0, (0., 0., 0.), 0., speed, .1,
-                    (0., 0., target_z), [])
-            kwargs = dict(stopping_distance=distance, stop_at_target=stop,
-                          movement_intent=moving, decision_horizon=.2)
-            expected = original.drive(*(args + (probe(0),)), **kwargs)
-            actual = owner.driver.drive(*(args + (probe(1),)), **kwargs)
-            path = 'driver.stopping_distance.%d' % index
-            self.equal(actual, expected, path + '.command')
-            self.equal(owner.driver.states, original.states, path + '.state')
-            self.equal(traces[1], traces[0], path + '.queries')
-            assert actual['throttle'] == throttle, (path, actual)
-            assert actual['recovery_mode'] == mode, (path, actual)
-            assert owner.driver.states[1]['braking_target'] == brake, path
-            self.stopping_distance_ticks += 1
-        owner.detach()
-        self.backend.sim_close(owner.handle)
-
-    def driver_input_rejection_cases(self):
-        # Only the stopping-distance slot admits positive infinity. Exercise
-        # every other numeric ingress slot, including unused flags and peers.
-        base = [1, [0., 0., 0.], [0., 0., 100.],
-                [0, 0., 8., .1, 3.5, 1.7, 1, 1, 1, 15., .2, 0., 100., 0.]]
-        peer = [2, [30., 0., 30.], [0., 0., 0.],
-                [1, 1, 0., 3.5, 1.7, 1, -.8, 2.]]
-        malformed = []
-        nonfinite = (('nan', float('nan')), ('positive_inf', float('inf')),
-                     ('negative_inf', -float('inf')))
-        for label, value in nonfinite:
-            for field in range(14):
-                if field == 9 and value > 0.:
-                    continue
-                row = copy.deepcopy(base)
-                row[3][field] = value
-                malformed.append(('value.%d.%s' % (field, label), row, []))
-            for vector in (1, 2):
-                for axis in range(3):
-                    row = copy.deepcopy(base)
-                    row[vector][axis] = value
-                    malformed.append(('point.%d.%d.%s' % (vector, axis, label), row, []))
-            for field, width in ((1, 3), (2, 3), (3, 8)):
-                for index in range(width):
-                    body = copy.deepcopy(peer)
-                    body[field][index] = value
-                    malformed.append(('peer.%d.%d.%s' % (field, index, label),
-                                      copy.deepcopy(base), [body]))
-        for label, row, peers in malformed:
-            owner, unused_runtime = self.owner()
-            original = self.driver.LocalDriver()
-            traces = [[], []]
-            def probe(side):
-                def clear(yaw, maximum_distance=None):
-                    traces[side].append((yaw, maximum_distance))
-                    return True
-                return clear
-            args = (1, 0, (0., 0., 0.), 0., 8., .1, (0., 0., 100.), [])
-            kwargs = dict(stopping_distance=15., decision_horizon=.2)
-            original.drive(*(args + (probe(0),)), **kwargs)
-            owner.driver.drive(*(args + (probe(1),)), **kwargs)
-            before = copy.deepcopy(owner.driver.states)
-            callbacks = []
-            def dispatch(*values):
-                callbacks.append(values)
-                return 1
-            assert self.backend.sim_control_drive(
-                owner.handle, row, peers, dispatch) is None, label
-            assert callbacks == [], label
-            if label == 'value.9.negative_inf':
-                rejected = dict(kwargs, stopping_distance=-float('inf'))
-                try:
-                    owner.driver.drive(*(args + (dispatch,)), **rejected)
-                except RuntimeError as error:
-                    message = str(error)
-                    values = list(row[3])
-                    for flag in (6, 7, 8):
-                        values[flag] = bool(values[flag])
-                    inputs = (1, tuple(row[1]), tuple(row[2]), tuple(values))
-                    assert 'Native control operation failed: sim_control_drive' in message
-                    assert 'inputs=%r' % (inputs,) in message, message
-                    assert 'neighbours=0' in message, message
-                else:
-                    raise AssertionError('invalid facade input was accepted')
-                assert callbacks == [], label
-                self.lifecycle_checks += 1
-            self.equal(owner.driver.states, before, label + '.mirror_unchanged')
-            # The next accepted command exposes the native state as well as
-            # the Python mirror, so a rejected parse cannot advance its clock.
-            traces[0][:] = []
-            traces[1][:] = []
-            expected = original.drive(*(args + (probe(0),)), **kwargs)
-            actual = owner.driver.drive(*(args + (probe(1),)), **kwargs)
-            self.equal(actual, expected, label + '.continued_command')
-            self.equal(owner.driver.states, original.states, label + '.continued_state')
-            self.equal(traces[1], traces[0], label + '.continued_queries')
-            owner.detach()
-            self.backend.sim_close(owner.handle)
-            self.driver_input_rejections += 1
-
-    def traffic_cases(self):
-        owner, runtime = self.owner()
-        original = self.traffic.TrafficCoordinator()
-        rng = random.Random(9447)
-        for scene in range(8):
-            for step in range(65):
-                now = (scene * 65 + step) * 0.1
-                bodies = []
-                for actor in range(1, 7):
-                    yaw = (math.pi if actor % 2 else 0.0) if scene < 4 else actor * math.pi / 2.0
-                    x = ((actor-1)//2)*3.0 if scene < 4 else -8.0 + actor*2.0
-                    z = (5.0 if actor % 2 else -5.0) - math.cos(yaw)*step*.08
-                    speed = 0.0 if step > 35 else (2.0 if scene != 7 else -2.0)
-                    bodies.append(dict(id=actor, team=1 if scene != 6 else actor % 2,
-                        alive=not (scene == 5 and actor == 3), position=(x,0.0,z),
-                        velocity=(math.sin(yaw)*speed,0.0,math.cos(yaw)*speed),
-                        yaw=yaw, half_width=1.7, half_length=3.5,
-                        shape=(1.7,3.5,-0.8,2.0)))
-                for body in bodies:
-                    command = dict(throttle=1.0, turn=.15, target_yaw=body['yaw'],
-                                   recovery_mode='drive', combat_mode='route', opaque='kept')
-                    traces = [[], []]
-                    def probe(index):
-                        def clear(yaw):
-                            traces[index].append(yaw)
-                            return scene % 2 == 0 or step >= 40
-                        return clear
-                    expected = original.adjust(body['id'], body, command, bodies, now, probe(0))
-                    actual = owner.traffic.adjust(body['id'], body, command, bodies, now, probe(1))
-                    self.equal(actual, expected, 'traffic.command')
-                    self.equal(traces[1], traces[0], 'traffic.query')
-                    self.traffic_ticks += 1
-                owner.traffic.detach()
-                self.equal(runtime._traffic_coordinator.original._pairs,
-                           original._pairs, 'traffic.pairs')
-                self.equal(runtime._traffic_coordinator.original._held,
-                           original._held, 'traffic.held')
-        owner.detach()
-        self.backend.sim_close(owner.handle)
-
     def perception_cases(self, materialized=False):
         from gui.mods.offline_lan_0922 import bot_runtime as laws
         from gui.mods.offline_lan_0922 import spotting
         for asynchronous in (False, True):
             owner, unused_runtime = self.owner()
-            reference = laws.BotRuntime(1)
+            reference = laws.BotRuntime(1, **RESOLVERS.resolvers())
             config, profiles = {}, {}
             rng = random.Random(8531)
             for actor in range(1, 31):
@@ -710,14 +355,12 @@ class Checker(object):
 
     def projection_cache_cases(self):
         from gui.mods.offline_lan_0922 import bot_runtime as laws
-        runtime = laws.BotRuntime(1)
-        runtime.adapter = Object()
-        runtime.adapter.driver = self.driver.LocalDriver()
+        runtime = laws.BotRuntime(1, **RESOLVERS.resolvers())
         state = dict(id=1, kind='bot', team=1, slot=0, alive=True,
                      x=0., y=0., z=0., yaw=0., speed=0., fire_seq=0,
                      health=600, max_health=600, view_range=350.)
         runtime.states = {1: state}
-        runtime._descriptors[1] = dict(radio=dict(distance=180.))
+        runtime._descriptors[1] = RESOLVERS.fitted(dict(radio=dict(distance=180.)))
         runtime._vision_ranges[1] = (350., 450., .5)
         # The tier defaults may already resolve to 75. Pin the initial crew
         # so the later 100 -> 75 invalidation is a real input change.
@@ -765,7 +408,7 @@ class Checker(object):
         check(5)
         runtime._vision_ranges[1] = (370., 470., .7)
         check(6)
-        runtime._descriptors[1] = dict(radio=dict(distance=240.))
+        runtime._descriptors[1] = RESOLVERS.fitted(dict(radio=dict(distance=240.)))
         check(7)
         runtime._spotting_profiles[('bot', 1)] = (
             (.2, .3), .5, dict(profile[2]))
@@ -784,13 +427,11 @@ class Checker(object):
 
     def projection_cases(self):
         from gui.mods.offline_lan_0922 import bot_runtime as laws
-        runtime = laws.BotRuntime(1)
-        runtime.adapter = Object()
-        runtime.adapter.driver = self.driver.LocalDriver()
+        runtime = laws.BotRuntime(1, **RESOLVERS.resolvers())
         runtime.states = dict((actor,dict(id=actor,team=actor,slot=actor-1,
             alive=True,x=0.,y=0.,z=actor*60.,yaw=0.,speed=0.,fire_seq=0,
             health=600,max_health=600,view_range=350.)) for actor in (1,2))
-        runtime._descriptors = dict((actor,dict(radio=dict(distance=180.)))
+        runtime._descriptors = dict((actor,RESOLVERS.fitted(dict(radio=dict(distance=180.))))
                                     for actor in (1,2))
         runtime._vision_ranges = {1:(350.,450.,.5),2:(350.,450.,.5)}
         runtime._spotting_profile = lambda source,tick=None: (
@@ -815,8 +456,11 @@ class Checker(object):
         first_template = owner._templates[(1,1)]
         first_projection = owner._pose_free[(1,1)]
         before_config = owner._config[(1,1)]
+        # The fixture fitting has no native crew roster, so destroyed optics
+        # carry the critical change into the projected view range.
         source.update(x=7.,health=550,fire_seq=1,test_due=False,
-                      test_selected=('bot',2),critical={'crew_ko':['commander','radioman']})
+                      test_selected=('bot',2),critical={'crew_ko':['commander','radioman'],
+                                                        'destroyed':['surveyingDeviceHealth']})
         owner.update_actor(source,processed=False)
         assert schedule_calls == selected_calls == [1,2]
         assert owner._templates[(1,1)] is first_template
@@ -826,7 +470,7 @@ class Checker(object):
             laws._critical_factor(source,runtime._descriptors[1],'vision'))
         self.equal(owner._config[(1,1)][4],350.*factor,'projection.critical_view')
         # A descriptor/siege change remains visible within this same slice.
-        runtime._descriptors[1] = dict(radio=dict(distance=240.))
+        runtime._descriptors[1] = RESOLVERS.fitted(dict(radio=dict(distance=240.)))
         runtime._vision_ranges[1] = (370.,470.,.7)
         owner.update_actor(source,processed=True)
         assert owner._templates[(1,1)] is not first_template
@@ -878,9 +522,7 @@ class Checker(object):
                           radio=dict(distance=180.), miscAttrs={})
         scenes, traces = [], [[], []]
         for side in (0, 1):
-            runtime = laws.BotRuntime(1)
-            runtime.adapter = Object()
-            runtime.adapter.driver = self.driver.LocalDriver()
+            runtime = laws.BotRuntime(1, **RESOLVERS.resolvers())
             runtime._player_vehicle_profile = lambda raw, tick=None: dict(
                 descriptor=descriptor, class_tag='mediumTank', armor=80.)
             original_profile = runtime._spotting_profile
@@ -1003,84 +645,6 @@ class Checker(object):
         owner.detach()
         self.backend.sim_close(owner.handle)
 
-    def lifecycle(self):
-        owner, runtime = self.owner()
-        original_driver, original_traffic = owner._old_driver, owner._old_traffic
-        calls = []
-        def close_during_query(unused_yaw, unused_distance=None):
-            calls.append(1)
-            self.backend.sim_close(owner.handle)
-            return True
-        try:
-            owner.driver.drive(1, 0, (0.,0.,0.), 0., 0., .1,
-                               (0.,0.,20.), [], close_during_query)
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError('closed callback committed a command')
-        assert calls == [1]
-        assert owner.driver.states == {}
-        assert self.backend.sim_control_finish(owner.handle) is None
-        # A closed context cannot be read by a newly opened lifetime.
-        second = self.backend.sim_open(13, 18)
-        assert second != owner.handle
-        assert self.backend.sim_control_driver_event(second, 1, 1, .1, 0.) is None
-        self.backend.sim_close(second)
-        self.lifecycle_checks += 4
-        class FailingBackend(object):
-            def __getattr__(self, name):
-                if name == 'sim_control_traffic_state':
-                    return lambda *unused: None
-                return getattr(self_backend, name)
-        self_backend = self.backend
-        runtime.adapter.driver = original_driver
-        runtime._traffic_coordinator = original_traffic
-        handle = self.backend.sim_open(13, 19)
-        try:
-            self.facade.NativeControl(runtime, FailingBackend(), handle)
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError('partial construction unexpectedly succeeded')
-        assert runtime.adapter.driver is original_driver
-        assert runtime._traffic_coordinator is original_traffic
-        self.backend.sim_close(handle)
-        self.lifecycle_checks += 1
-        owner, runtime = self.owner()
-        owner.driver.drive(1, 0, (0.,0.,0.), 0., 0., .1, (0.,0.,20.), [],
-                           lambda *unused: True)
-        committed = copy.deepcopy(owner.driver.states)
-        for actor in (1,2):
-            owner.configure((1,actor), (actor,0,3.5,1.7,400.,400.,-1.,
-                0.,0.,0.,0.,1.,1.,1.,-1.,300.,0.,0.))
-        owner.update_samples(tuple(((1,actor), self.facade._pose(dict(
-            x=0.,y=0.,z=100.*(actor-1),yaw=0.,speed=0.)),0,9,None)
-            for actor in (1,2)))
-        owner.begin_samples(((1,1),(1,2)),0.,48)
-        sight_calls = []
-        def close_during_sight(*unused):
-            sight_calls.append(1)
-            self.backend.sim_close(owner.handle)
-            return 0,0,0,0.,0.
-        try:
-            owner.contacts((1,1),close_during_sight)
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError('closed sight callback published contacts')
-        assert sight_calls == [1]
-        try:
-            owner.detach()
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError('closed context unexpectedly exported native state')
-        assert runtime.adapter.driver is owner._old_driver
-        assert runtime._traffic_coordinator is owner._old_traffic
-        self.equal(runtime.adapter.driver.states, committed, 'closed.detach.driver')
-        owner.detach()
-        self.lifecycle_checks += 3
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1090,15 +654,9 @@ def main():
         'src', 'res', 'scripts', 'client'))
     args = parser.parse_args()
     assert sys.version_info[:2] == (2, 7), 'Run with the pinned CPython 2.7 interpreter'
-    facade, driver, traffic = load_sources(args.client_scripts)
+    facade = load_sources(args.client_scripts)
     backend = imp.load_dynamic('offline_math_batch_native', args.extension)
-    checker = Checker(backend, facade, driver, traffic)
-    owner, runtime = checker.owner()
-    assert runtime.adapter.driver is owner._old_driver
-    assert runtime._traffic_coordinator is owner._old_traffic
-    assert owner.driver is runtime.adapter.driver
-    owner.detach()
-    backend.sim_close(owner.handle)
+    checker = Checker(backend, facade)
     checker.perception_cases()
     checker.perception_cases(materialized=True)
     print('Contact query/projection mean ms old/fused:',*(sum(v)*1000./len(v) for v in checker.contact_bridge_cost))
@@ -1108,14 +666,9 @@ def main():
     checker.human_cases(5.0)
     checker.human_cases(0.0)
     print(json.dumps(dict(ok=True, comparisons=checker.comparisons,
-        driver_ticks=checker.driver_ticks, traffic_ticks=checker.traffic_ticks,
         contacts=checker.contacts, visibility_queries=checker.visibility_queries,
         human_frames=checker.human_frames,
-        arrival_runs=checker.arrival_runs, arrival_ticks=checker.arrival_ticks,
-        arrival_handoffs=checker.arrival_handoffs,
         radio_summaries=checker.radio_summaries,
-        stopping_distance_ticks=checker.stopping_distance_ticks,
-        driver_input_rejections=checker.driver_input_rejections,
         lifecycle_checks=checker.lifecycle_checks,
         maximum_difference=checker.maximum_difference), sort_keys=True))
 

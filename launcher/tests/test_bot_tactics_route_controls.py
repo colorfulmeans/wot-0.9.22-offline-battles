@@ -1,6 +1,5 @@
 """Actual Tk gestures and storage fences for the fixed-endpoint editor."""
 import copy
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +9,7 @@ import unittest
 from unittest import mock
 
 import bot_tactics_store as storage
+import bot_tactics_labels as labels
 import bot_tactics_ui as ui
 
 
@@ -24,7 +24,7 @@ class RouteControlsTests(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
         self.editor = ui.BotTacticsEditor(self.root, store=self.store)
         e = self.editor
-        e.map_var.set(storage.MAP_LABELS['08_ruinberg']); e.change_map()
+        e.map_var.set(labels.map_label('08_ruinberg', 'zh')); e.change_map()
         e.route_class_var.set('heavyTank'); e.change_route_class()
         e.symmetry_var.set(False); e.book.select(1); self.root.update()
 
@@ -67,7 +67,7 @@ class RouteControlsTests(unittest.TestCase):
     def test_asymmetric_maps_cannot_enable_symmetry_or_change_terminal_on_save(self):
         e = self.editor
         for name in ('100_thepit','63_tundra','95_lost_city'):
-            e.map_var.set(storage.MAP_LABELS[name]); e.change_map(); e.new_route()
+            e.map_var.set(labels.map_label(name, 'zh')); e.change_map(); e.new_route()
             self.assertTrue(e.symmetry_check.instate(['disabled']))
             points=copy.deepcopy(e._selected()['points'])
             e.symmetry_var.set(True); e.change_symmetry()
@@ -86,7 +86,7 @@ class RouteControlsTests(unittest.TestCase):
 
     def test_shared_geometry_resets_enabled_variants_and_preserves_disabled_status(self):
         e=self.editor;e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['11_murovanka']);e.change_map()
+        e.map_var.set(labels.map_label('11_murovanka', 'zh'));e.change_map()
         e.route_class_var.set('all');e.change_route_class();e.selection=('builtin','central_field')
         e.selected_point=1;e._refresh_items()
         rows=e.entry()['default_routes'];enabled=next(r for r in rows if r['team']==1 and r['id']=='central_field' and r.get('class_tag')=='lightTank')
@@ -112,7 +112,7 @@ class RouteControlsTests(unittest.TestCase):
 
     def test_copy_asymmetric_approach_keeps_old_terminal_as_intermediate(self):
         e=self.editor; e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['95_lost_city']); e.change_map()
+        e.map_var.set(labels.map_label('95_lost_city', 'zh')); e.change_map()
         e.route_class_var.set('lightTank'); e.change_route_class()
         key=next(k for k in e.items.get_children() if k.startswith('builtin:'))
         e.items.selection_set(key); e.select_item()
@@ -122,7 +122,7 @@ class RouteControlsTests(unittest.TestCase):
         e.save(False); self.errors.assert_not_called()
 
     def test_offset_spawn_new_route_and_copy_end_at_enemy_objective(self):
-        e=self.editor;e.map_var.set(storage.MAP_LABELS['63_tundra']);e.change_map()
+        e=self.editor;e.map_var.set(labels.map_label('63_tundra', 'zh'));e.change_map()
         e.new_route();graph=e.graph_cache[e.map_name]
         self.assertEqual(graph['spawn_anchors'][0],e._selected()['points'][0][:2])
         self.assertTrue(ui.route_geometry.same_point(graph['objective_bases'][1],e._selected()['points'][-1]))
@@ -130,7 +130,7 @@ class RouteControlsTests(unittest.TestCase):
         e.duplicate_item();e.save(False);self.errors.assert_not_called()
 
     def test_symmetric_map_keeps_both_spawn_anchors_even_with_offset_base_center(self):
-        e=self.editor;e.map_var.set(storage.MAP_LABELS['13_erlenberg']);e.change_map()
+        e=self.editor;e.map_var.set(labels.map_label('13_erlenberg', 'zh'));e.change_map()
         e.new_route();graph=e.graph_cache[e.map_name]
         self.assertTrue(ui.route_geometry.symmetry_allowed(graph))
         self.assertEqual(graph['spawn_anchors'][0],e._selected()['points'][0][:2])
@@ -140,7 +140,7 @@ class RouteControlsTests(unittest.TestCase):
 
     def test_team_switch_clears_connection_edit_state_and_drawing_is_team_scoped(self):
         e=self.editor;e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['63_tundra']);e.change_map()
+        e.map_var.set(labels.map_label('63_tundra', 'zh'));e.change_map()
         e.route_class_var.set('total');e.change_route_class()
         e.selection=('builtin','village@heavyTank');e.network_mode='defense';e.selected_point=1
         e.redraw()

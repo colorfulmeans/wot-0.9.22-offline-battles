@@ -8,6 +8,7 @@ import unittest
 
 from gui.mods.offline_lan_0922 import prebaked_navigation as pn
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
+import bot_descriptor_resolvers
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = (280.3538467765204, -14.974234580993652, 219.5717056753799)
@@ -113,7 +114,7 @@ class NorthRuntimeTests(unittest.TestCase):
             graph = module.prebaked_navigation.with_shore_hazards(json.loads(
                 (ROOT/'navgraphs/84_winter.json').read_bytes()))
             from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid as RuntimeGrid
-            runtime = module.BotRuntime(1, baked_graph=graph)
+            runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), baked_graph=graph)
             runtime.baked_graph = graph
             runtime.navigator = types.SimpleNamespace(grid=RuntimeGrid(lambda *a: None, baked_graph=graph))
             for distance in (.5, DISTANCE):

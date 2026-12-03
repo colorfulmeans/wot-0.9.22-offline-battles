@@ -512,11 +512,6 @@ def intersects_cone(mesh, apex, axis, depth, tangent, stats=None,
         mesh, apex, axis, depth, tangent, stats, apex_inside=False)
 
 
-def export_primitive(mesh):
-    """Public diagnostic geometry; acceleration nodes are an implementation detail."""
-    return dict((key, value) for key, value in mesh.items() if key != 'bvh')
-
-
 # Current laws are checked before a native walk; custom geometry functions,
 # mappings and observable counter objects keep their Python behavior.
 def _ray_laws():

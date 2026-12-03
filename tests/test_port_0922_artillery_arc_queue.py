@@ -92,7 +92,6 @@ class ArtilleryArcQueueTests(unittest.TestCase):
 
         self.assertEqual(1, queue.advance(5.0, 1, lambda _a, _b: None))
         self.assertEqual((False, None), queue.result('shot', 5.0))
-        self.assertTrue(queue.is_pending('shot', 5.0))
 
         self.assertEqual(1, queue.advance(5.1, 1, lambda _a, _b: None))
         self.assertEqual((True, candidate), queue.result('shot', 5.1))
@@ -145,7 +144,6 @@ class ArtilleryArcQueueTests(unittest.TestCase):
             (False, None),
             queue.request('deferred', (candidate,), (1, 0, 0), 7.0))
         self.assertEqual((False, None), queue.result('deferred', 7.0))
-        self.assertTrue(queue.is_pending('deferred', 7.0))
         self.assertEqual((False, None), queue.result('first', 7.0))
 
     def test_success_and_failure_ttl_and_pose_key_invalidation(self):
@@ -193,7 +191,6 @@ class ArtilleryArcQueueTests(unittest.TestCase):
 
         self.assertEqual((False, None), queue.result('pending', 13.0))
         self.assertEqual((False, None), queue.result('failure', 13.0))
-        self.assertFalse(queue.is_pending('pending', 13.0))
         self.assertEqual(
             {'pending': 0, 'waiting': 0, 'results': 0},
             queue.diagnostics())

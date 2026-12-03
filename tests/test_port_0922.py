@@ -365,12 +365,11 @@ class PortSourceTests(unittest.TestCase):
                           isinstance(target, ast.Name) and target.id == constant
                           for target in node.targets)]
             self.assertEqual([packager.MOD_VERSION], values, filename)
-        for directory in ('launcher', 'server'):
-            source = (PORT_ROOT / directory / 'version_info.txt').read_text()
-            self.assertIn("StringStruct('FileVersion', '1.1.3')", source)
-            self.assertIn("StringStruct('ProductVersion', '1.1.3')", source)
-            self.assertIn('filevers=(1, 1, 3, 0)', source)
-            self.assertIn('prodvers=(1, 1, 3, 0)', source)
+        source = (PORT_ROOT / 'launcher' / 'version_info.txt').read_text()
+        self.assertIn("StringStruct('FileVersion', '1.1.3')", source)
+        self.assertIn("StringStruct('ProductVersion', '1.1.3')", source)
+        self.assertIn('filevers=(1, 1, 3, 0)', source)
+        self.assertIn('prodvers=(1, 1, 3, 0)', source)
 
     def test_port_sources_are_python_2_compatible_syntax(self):
         source_root = PORT_ROOT / 'src'
@@ -458,31 +457,26 @@ class PortSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             package = root / 'mod.wotmod'
-            checksum = root / 'mod.wotmod.sha256'
             native_bridge = root / 'offline_instance_guard_native.pyd'
             native_math = root / 'offline_math_batch_native.pyd'
             worker_starter = root / 'offline_worker_starter.exe'
-            server_executable = root / 'WoT-0.9.22-LAN-Server.exe'
             graphs = root / 'navgraphs'
             graphs.mkdir()
             _write_navigation_batch(
                 graphs, packager._navigation_schema.SUPPORTED_MAPS,
                 _valid_navigation_graph)
             package.write_bytes(b'mod')
-            checksum.write_text('checksum\n', encoding='ascii')
             native_bridge.write_bytes(b'native bridge')
             native_math.write_bytes(b'native geometry')
             worker_starter.write_bytes(b'worker starter')
-            server_executable.write_bytes(b'LAN server')
-            overlay, archive = packager._write_client_overlay(
-                str(root), str(package), str(checksum), 'a' * 64,
+            overlay = packager._write_client_overlay(
+                str(root), str(package), 'a' * 64,
                 str(graphs),
                 str(PORT_ROOT / 'foliage'),
                 str(PORT_ROOT / 'destructibles'),
                 native_bridge_source=str(native_bridge),
                 native_math_source=str(native_math),
-                worker_starter_source=str(worker_starter),
-                server_executable_source=str(server_executable))
+                worker_starter_source=str(worker_starter))
 
             config_path = (Path(overlay) / 'mods' / 'configs' /
                            'offline_lan_0922' / 'config.json')
@@ -513,13 +507,13 @@ class PortSourceTests(unittest.TestCase):
                 Path(overlay) / 'mods' / '0.9.22.0.1' /
                 packager.NATIVE_MATH_FILENAME).read_bytes())
             # A native-only update must get a new install identity even when
-            # Python bytecode, server and all other binaries are unchanged.
+            # Python bytecode and all other binaries are unchanged.
             native_math.write_bytes(b'updated native geometry')
-            next_overlay, unused_archive = packager._write_client_overlay(
-                str(root), str(package), str(checksum), 'a' * 64,
+            next_overlay = packager._write_client_overlay(
+                str(root), str(package), 'a' * 64,
                 str(graphs), str(PORT_ROOT / 'foliage'), str(PORT_ROOT / 'destructibles'),
                 native_bridge_source=str(native_bridge), native_math_source=str(native_math),
-                worker_starter_source=str(worker_starter), server_executable_source=str(server_executable))
+                worker_starter_source=str(worker_starter))
             self.assertNotEqual(Path(overlay).name, Path(next_overlay).name)
             packed_xml = _load_tool('packed_xml')
             for filename, preferences_leaf in packager.PREFERENCES_CONFIGS:
@@ -535,59 +529,20 @@ class PortSourceTests(unittest.TestCase):
                 self.assertEqual(1, len(preferences))
                 self.assertEqual(
                     preferences_leaf.encode('ascii'), preferences[0].value)
-            player_batch = Path(overlay) / 'START_OFFLINE_0922.bat'
-            self.assertTrue(player_batch.is_file())
-            player_text = player_batch.read_text(encoding='utf-8')
-            self.assertIn('offline_worker_starter.exe', player_text)
-            self.assertEqual(
-                1, player_text.count(
-                    'start "" "%GAME_ROOT%offline_worker_starter.exe"'))
-            lan_client_batch = Path(overlay) / 'START_LAN_CLIENT_0922.bat'
-            self.assertTrue(lan_client_batch.is_file())
-            self.assertIn(
-                'offline_worker_starter.exe" --player',
-                lan_client_batch.read_text(encoding='utf-8'))
-            self.assertNotIn('powershell.exe', player_text.lower())
-            self.assertNotIn('set "APPDATA=', player_text)
-            worker_batch = (
-                Path(overlay) / 'START_SIMULATION_WORKER_0922.bat')
-            self.assertTrue(worker_batch.is_file())
             packaged_starter = (
                 Path(overlay) / packager.WORKER_STARTER_FILENAME)
             self.assertEqual(
                 b'worker starter', packaged_starter.read_bytes())
+            # The overlay holds only what launcher/stage_payload.py takes.
             self.assertEqual(
-                b'LAN server',
-                (Path(overlay) / packager.SERVER_FILENAME).read_bytes())
-            worker_text = worker_batch.read_text(encoding='utf-8')
-            self.assertIn(
-                'OFFLINE_LAN_0922_CLIENT_MODE=simulation_worker',
-                worker_text)
-            self.assertIn(
-                'OFFLINE_LAN_0922_ALLOW_MULTIPLE_CLIENTS=1',
-                worker_text)
-            self.assertNotIn('set "APPDATA=', worker_text)
-            self.assertNotIn('set "LOCALAPPDATA=', worker_text)
-            self.assertIn('offline_worker_starter.exe', worker_text)
-            self.assertIn('--worker-only', worker_text)
-            self.assertNotIn('powershell.exe', worker_text.lower())
-            self.assertNotIn('WorldOfTanks.offline-worker.exe', worker_text)
-            self.assertNotIn('prepare_worker_client.ps1', worker_text)
-            self.assertNotIn('.offline-simulation-worker-copy', worker_text)
-            self.assertNotIn('choice /C YN', worker_text)
-            self.assertFalse(
-                (Path(overlay) /
-                 'RESTORE_SIMULATION_WORKER_0922.bat').exists())
-            self.assertFalse(
-                (Path(overlay) / 'tools' /
-                 'prepare_worker_client.ps1').exists())
-            self.assertTrue(
-                (Path(overlay) / 'tools' /
-                 'AUTHORITY_WORKER_PROBE.md').is_file())
-            self.assertTrue(
-                (Path(overlay) / 'tools' /
-                 'authority_worker_probe_supervisor.py').is_file())
-            self.assertTrue(Path(archive).is_file())
+                ['mods', packager.WORKER_STARTER_FILENAME, 'res_mods'],
+                sorted(os.listdir(overlay)))
+            self.assertEqual(
+                ['mod.wotmod', packager.NATIVE_BRIDGE_FILENAME,
+                 packager.NATIVE_MATH_FILENAME],
+                sorted(os.listdir(
+                    os.path.join(overlay, 'mods', '0.9.22.0.1'))))
+            self.assertEqual([], sorted(root.glob('*.zip')))
 
     def test_build_identity_is_automatic_and_can_be_pinned_by_ci(self):
         packager_path = PORT_ROOT / 'build_wotmod.py'
@@ -932,7 +887,6 @@ class PortConfigTests(unittest.TestCase):
             config = config_module.load(path)
             self.assertTrue(config['enabled'])
             self.assertEqual('127.0.0.1', config['host'])
-            self.assertEqual({}, config['physics_tuning'])
             self.assertTrue(Path(path).is_file())
             Path(path).write_text(
                 '{"enabled": false, "host": "10.20.30.40"}',
@@ -947,43 +901,19 @@ class PortConfigTests(unittest.TestCase):
                 {'schema': 1, 'host': '10.20.30.40', 'port': 28782},
                 saved)
 
-    def test_old_config_defaults_to_auto_team_and_process_can_override_it(self):
+    def test_team_defaults_to_auto_and_process_can_override_it(self):
         config_module = _load_port_source('config')
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'config.json'
-            path.write_text('{"enabled": true}', encoding='utf-8')
 
-            config = config_module.load(str(path))
-
-            self.assertEqual(0, config['preferred_team'])
-            self.assertEqual(0, config_module.preferred_team(config, {}))
-            self.assertEqual(
-                2,
-                config_module.preferred_team(
-                    config, {config_module.PREFERRED_TEAM_ENV: '2'}))
-            with self.assertRaises(ValueError):
-                config_module.preferred_team(
-                    config, {config_module.PREFERRED_TEAM_ENV: '3'})
-
-    def test_schema_one_migrates_completed_native_remote_presentation_on(self):
-        config_module = _load_port_source('config')
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'config.json'
-            path.write_text(
-                '{"schema": 1, "native_remote_vehicles": false}',
-                encoding='utf-8')
-
-            migrated = config_module.load(str(path))
-
-            self.assertEqual(
-                config_module.DEFAULT_CONFIG['schema'], migrated['schema'])
-            self.assertTrue(migrated['native_remote_vehicles'])
-
-            path.write_text(
-                '{"schema": 2, "native_remote_vehicles": false}',
-                encoding='utf-8')
-            explicit_fallback = config_module.load(str(path))
-            self.assertFalse(explicit_fallback['native_remote_vehicles'])
+        self.assertEqual(0, config_module.preferred_team({}))
+        self.assertEqual(
+            0, config_module.preferred_team(
+                {config_module.PREFERRED_TEAM_ENV: '0'}))
+        self.assertEqual(
+            2, config_module.preferred_team(
+                {config_module.PREFERRED_TEAM_ENV: '2'}))
+        with self.assertRaises(ValueError):
+            config_module.preferred_team(
+                {config_module.PREFERRED_TEAM_ENV: '3'})
 
     def test_user_endpoint_survives_release_config_replacement(self):
         config_module = _load_port_source('config')
@@ -1084,13 +1014,12 @@ class PortConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / 'config.json'
             config_path.write_text(
-                '{"max_health": 1e999}', encoding='utf-8')
+                '{"port": 1e999}', encoding='utf-8')
 
             config = config_module.load(str(config_path))
 
             self.assertEqual(
-                config_module.DEFAULT_CONFIG['max_health'],
-                config['max_health'])
+                config_module.DEFAULT_CONFIG['port'], config['port'])
             self.assertTrue(
                 (Path(directory) / 'config.json.invalid').is_file())
 
@@ -4517,78 +4446,6 @@ class OfflineCompatibilityTests(unittest.TestCase):
             sniper._SniperCamera__calcCurOscillatorAcceleration(0.016))
         compatibility.fini()
 
-    def test_remote_autoaim_admits_exact_outline_candidate_and_switches(self):
-        compatibility_module = _load_port_source('compat')
-        runtime, operations = self._runtime()
-        original_auto_aim = \
-            runtime.avatar_module.PlayerAvatar.__dict__['autoAim']
-        compatibility = compatibility_module.OfflineCompatibility(runtime)
-        compatibility.configure_battle()
-        avatar = runtime.avatar_module.PlayerAvatar()
-        avatar.team = 1
-        avatar.cell = types.SimpleNamespace(autoAim=mock.Mock())
-        avatar.inputHandler = types.SimpleNamespace(
-            setAimingMode=mock.Mock())
-        avatar.gunRotator = types.SimpleNamespace(
-            clientMode=True, dispersionAngle=0.24)
-        avatar.vehicleTypeDescriptor = types.SimpleNamespace(
-            gun=types.SimpleNamespace(shotDispersionAngle=0.08))
-        avatar.onLockTarget = mock.Mock()
-        runtime.bigworld.entity = runtime.bigworld.entities.get
-        runtime.bigworld._player = avatar
-        arcade = runtime.control_modes.ArcadeControlMode()
-        sniper = runtime.control_modes.SniperControlMode()
-        first_visual = object()
-        second_visual = object()
-        first = types.SimpleNamespace(
-            _offlineLANPresentation=True, bw_entity=first_visual,
-            id=1000, team=2, _spot_visible=True,
-            isAlive=lambda: True)
-        second = types.SimpleNamespace(
-            _offlineLANPresentation=True, bw_entity=second_visual,
-            id=1001, team=2, _spot_visible=True,
-            isAlive=lambda: True)
-        runtime.bigworld.entities.update({1000: first, 1001: second})
-
-        compatibility.set_target_lock_candidate(first)
-        self.assertIsNone(runtime.bigworld.target())
-        arcade.handleKeyEvent(True, 'lock-target', 0, None)
-        self.assertEqual(1000, avatar._PlayerAvatar__autoAimVehID)
-        avatar.cell.autoAim.assert_called_once_with(1000)
-        avatar.inputHandler.setAimingMode.assert_called_once_with(
-            True, 'target-lock')
-        self.assertFalse(avatar.gunRotator.clientMode)
-        avatar.onLockTarget.assert_called_once_with('target_locked', True)
-        self.assertIn(
-            ('trigger_activate', 'auto_aim_at_vehicle',
-             {'vehicleId': 1000}), operations)
-
-        compatibility.set_target_lock_candidate(second)
-        self.assertIsNone(runtime.bigworld.target())
-        sniper.handleKeyEvent(True, 'lock-target', 0, None)
-        self.assertEqual(1001, avatar._PlayerAvatar__autoAimVehID)
-        self.assertEqual(
-            [mock.call(1000), mock.call(1001)],
-            avatar.cell.autoAim.call_args_list)
-
-        # The explicit native lock-off path passes literal None and must take
-        # the complete stock unlock path, including convergence bookkeeping.
-        arcade.handleKeyEvent(True, 'lock-target-off', 0, None)
-        self.assertEqual(0, avatar._PlayerAvatar__autoAimVehID)
-        self.assertEqual(100.0, avatar._PlayerAvatar__aimingInfo[0])
-        self.assertEqual(3.0, avatar._PlayerAvatar__aimingInfo[1])
-        self.assertIn(('original_avatar_auto_aim', None), operations)
-        avatar.autoAim(None)
-        self.assertEqual(0, avatar._PlayerAvatar__autoAimVehID)
-        self.assertEqual(
-            [mock.call(1000), mock.call(1001), mock.call(0)],
-            avatar.cell.autoAim.call_args_list)
-
-        compatibility.fini()
-        self.assertIs(
-            original_auto_aim,
-            runtime.avatar_module.PlayerAvatar.__dict__['autoAim'])
-
     def test_target_focus_clear_runs_stock_blur_while_triggers_are_live(self):
         compatibility_module = _load_port_source('compat')
         runtime, operations = self._runtime()
@@ -4662,10 +4519,12 @@ class OfflineCompatibilityTests(unittest.TestCase):
             gun=types.SimpleNamespace(shotDispersionAngle=0.08))
         avatar.onLockTarget = mock.Mock()
         runtime.bigworld._player = avatar
-        target = types.SimpleNamespace(
-            _offlineLANPresentation=True, bw_entity=object(),
-            id=1000, team=2, _spot_visible=True,
-            isAlive=lambda: True)
+        target = runtime.vehicle_module.Vehicle()
+        target._offlineNativeRemote = True
+        target.id = 1000
+        target.publicInfo = {'team': 2}
+        target.isAlive = lambda: True
+        target._spot_visible = True
         compatibility.set_target_lock_candidate(target)
 
         consumed = runtime.control_modes.ArcadeControlMode()
@@ -4748,9 +4607,11 @@ class OfflineCompatibilityTests(unittest.TestCase):
         avatar.vehicleTypeDescriptor = types.SimpleNamespace(
             gun=types.SimpleNamespace(shotDispersionAngle=0.08))
         avatar.onLockTarget = mock.Mock()
-        outlined = types.SimpleNamespace(
-            _offlineLANPresentation=True, bw_entity=object(),
-            id=1000, team=2, isAlive=lambda: True)
+        outlined = runtime.vehicle_module.Vehicle()
+        outlined._offlineNativeRemote = True
+        outlined.id = 1000
+        outlined.publicInfo = {'team': 2}
+        outlined.isAlive = lambda: True
         native = runtime.vehicle_module.Vehicle()
         native.id = 77
         native.publicInfo = {'team': 2}
@@ -4768,10 +4629,9 @@ class OfflineCompatibilityTests(unittest.TestCase):
     def test_native_remote_outline_never_locks_on_a_stock_unlock(self):
         """Only an explicit lock input may promote the outline candidate.
 
-        A native remote Vehicle owns its own visual, so it has no
-        ``bw_entity``.  Stock #1513 calls ``autoAim(None)`` on several unlock
-        paths, including control-mode transitions; that call must never be
-        coerced into a lock on whatever the crosshair currently outlines.
+        Stock #1513 calls ``autoAim(None)`` on several unlock paths,
+        including control-mode transitions; that call must never be coerced
+        into a lock on whatever the crosshair currently outlines.
         """
         compatibility_module = _load_port_source('compat')
         runtime, operations = self._runtime()
@@ -4794,7 +4654,6 @@ class OfflineCompatibilityTests(unittest.TestCase):
         outlined.publicInfo = {'team': 2}
         outlined.isAlive = lambda: True
         outlined._spot_visible = True
-        self.assertFalse(hasattr(outlined, 'bw_entity'))
         runtime.bigworld.entities[1000] = outlined
         runtime.bigworld.entity = runtime.bigworld.entities.get
         compatibility.set_target_lock_candidate(outlined)
@@ -4850,10 +4709,12 @@ class OfflineCompatibilityTests(unittest.TestCase):
         runtime.bigworld.entity = runtime.bigworld.entities.get
         runtime.bigworld._player = avatar
         arcade = runtime.control_modes.ArcadeControlMode()
-        target = types.SimpleNamespace(
-            _offlineLANPresentation=True, bw_entity=object(),
-            id=1000, team=2, _spot_visible=True, model=object(),
-            inWorld=True, isAlive=lambda: True)
+        target = runtime.vehicle_module.Vehicle()
+        target._offlineNativeRemote = True
+        target.id = 1000
+        target.publicInfo = {'team': 2}
+        target.isAlive = lambda: True
+        target._spot_visible = True
         runtime.bigworld.entities[1000] = target
         compatibility.set_target_lock_candidate(target)
         arcade.handleKeyEvent(True, 'lock-target', 0, None)
@@ -4869,40 +4730,6 @@ class OfflineCompatibilityTests(unittest.TestCase):
             ('original_avatar_auto_aim', None),
             [item for item in operations
              if item[0] == 'original_avatar_auto_aim'][-1])
-        compatibility.fini()
-
-    def test_a_locked_target_that_loses_its_visual_drops_the_lock(self):
-        """A wreck keeps rendering after death, so presence is not enough:
-        native aiming must never be handed a target mid-teardown."""
-        compatibility_module = _load_port_source('compat')
-        runtime, operations = self._runtime()
-        compatibility = compatibility_module.OfflineCompatibility(runtime)
-        compatibility.configure_battle()
-        avatar = runtime.avatar_module.PlayerAvatar()
-        avatar.team = 1
-        avatar.cell = types.SimpleNamespace(autoAim=mock.Mock())
-        avatar.inputHandler = types.SimpleNamespace(setAimingMode=mock.Mock())
-        avatar.gunRotator = types.SimpleNamespace(
-            clientMode=True, dispersionAngle=0.24)
-        avatar.vehicleTypeDescriptor = types.SimpleNamespace(
-            gun=types.SimpleNamespace(shotDispersionAngle=0.08))
-        avatar.onLockTarget = mock.Mock()
-        runtime.bigworld.entity = runtime.bigworld.entities.get
-        runtime.bigworld._player = avatar
-        arcade = runtime.control_modes.ArcadeControlMode()
-        target = types.SimpleNamespace(
-            _offlineLANPresentation=True, bw_entity=object(),
-            id=1000, team=2, _spot_visible=True, model=object(),
-            inWorld=True, isAlive=lambda: True)
-        runtime.bigworld.entities[1000] = target
-        compatibility.set_target_lock_candidate(target)
-        arcade.handleKeyEvent(True, 'lock-target', 0, None)
-        self.assertFalse(compatibility.validate_target_lock(avatar))
-
-        target.bw_entity = None
-
-        self.assertTrue(compatibility.validate_target_lock(avatar))
-        self.assertEqual(0, avatar._PlayerAvatar__autoAimVehID)
         compatibility.fini()
 
     def test_an_unreadable_locked_target_drops_the_lock(self):
@@ -6538,7 +6365,6 @@ class LANClientTests(unittest.TestCase):
 
         self.assertTrue(client.ready)
         self.assertEqual(7, client.player_id)
-        self.assertTrue(client.is_room_host())
         self.assertEqual(2, len(client.roster))
         self.assertEqual({1: 2, 2: 5}, client.team_sizes)
         self.assertFalse(client.request_start('99_missing'))
@@ -6641,7 +6467,6 @@ class LANClientTests(unittest.TestCase):
         client.map_pool = ['01_karelia', '04_himmelsdorf']
         client.sock = _LANSocket()
 
-        self.assertFalse(client.is_room_host())
         self.assertFalse(client.request_start('04_himmelsdorf'))
         self.assertEqual([], client.sock.payloads)
 

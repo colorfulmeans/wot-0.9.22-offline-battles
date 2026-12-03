@@ -1,8 +1,6 @@
 """Regressions from the 1.0.0 spotting, wreck and career audit."""
-import copy
 import io
 import json
-import math
 import sys
 import types
 import unittest

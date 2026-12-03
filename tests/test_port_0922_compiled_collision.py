@@ -8,6 +8,7 @@ from unittest import mock
 from test_port_0922_destructibles import (
     ROOT, _Vector as V, _ItemMatrix, destructibles_sensor as sensor)
 from gui.mods.offline_lan_0922 import vehicle_physics
+from runtime_bundle_fixture import with_runtime
 
 
 class CompiledCollisionTests(unittest.TestCase):
@@ -155,7 +156,7 @@ class CompiledCollisionTests(unittest.TestCase):
         from test_port_0922_battle_runtime import BattleRuntime, _runtime
 
         runtime = _runtime()
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._destructibles = types.SimpleNamespace(
             collide_motion_segment=sensor.collide_motion_segment,
@@ -468,9 +469,9 @@ class NativeFenceFollowupTests(unittest.TestCase):
         messages = []
         broken_before = set(self.broken)
         with mock.patch.dict(sensor.__dict__, {
-                '_DIAGNOSTICS_ENABLED': False,
-                '_diagnostic_writer': messages.append,
                 'g_offh_destr_contact_diagnostic_times': {}}), \
+                mock.patch('sys.stdout', types.SimpleNamespace(
+                    write=messages.append)), \
                 mock.patch.object(sensor, 'static_contact_evidence', return_value=[]), \
                 mock.patch.dict('sys.modules', {
                     'BigWorld': types.SimpleNamespace(wg_collideSegment=query,

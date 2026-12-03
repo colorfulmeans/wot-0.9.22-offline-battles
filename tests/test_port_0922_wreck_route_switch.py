@@ -277,8 +277,10 @@ class WreckRouteEvidenceTests(unittest.TestCase):
         self.runtime.battle_start(fixture.start)
         self.runtime.states[11].update(x=0, y=0, z=0)
         from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
-        self.runtime.navigator = TerrainNavigator(lambda *unused: 0.0,
-                                                  cell_size=2.0)
+        from test_port_0922_navigation import baked_flat_graph
+        self.runtime.navigator = TerrainNavigator(
+            lambda *unused: 0.0, baked_graph=baked_flat_graph(
+                ((0, 0, 0), (0, 0, 100), (60, 0, 40)), cell_size=2.0))
         self.grid = self.runtime.navigator.grid
         self.grid.set_static_hulls([(2, 0, 40, 0, 5, 2)])
 

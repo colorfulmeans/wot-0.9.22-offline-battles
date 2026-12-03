@@ -10,6 +10,7 @@ import test_port_0922_battle_runtime as runtime_fixture
 from test_port_0922_siege_braking import local_battle
 from test_port_0922_turret_hydraulics import RigidMatrix
 from gui.mods.offline_lan_0922 import vehicle_physics
+from runtime_bundle_fixture import with_runtime
 
 
 class EvaluatedMatrix(RigidMatrix):
@@ -92,7 +93,7 @@ class AirborneSteeringTests(unittest.TestCase):
 
     def test_lateral_airborne_wall_impact_discards_only_closing_velocity(self):
         for method in ('_apply_slope_slide', '_apply_suspension_slope_slide'):
-            battle = runtime_fixture.BattleRuntime(runtime_fixture._runtime())
+            battle = with_runtime(runtime_fixture.BattleRuntime(), runtime_fixture._runtime())
             battle._local_airborne = True
             battle._local_air_lateral = (3.0, 4.0)
             battle._local_vertical_speed = -1.0
@@ -109,7 +110,7 @@ class HydraulicPoseAuthorityTests(unittest.TestCase):
     def test_unsynchronised_native_providers_cannot_become_orbit_offsets(self):
         runtime = runtime_fixture._runtime()
         runtime.math.Matrix = EvaluatedMatrix
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._local_matrix = EvaluatedMatrix()
         battle._local_matrix.setRotateYPR((0.7, -0.1, 0.2))
         battle._local_matrix.translation = runtime_fixture._Vector(230, 17, -190)
@@ -143,7 +144,7 @@ class HydraulicPoseAuthorityTests(unittest.TestCase):
 class LocalGunFrameAutorotationTests(unittest.TestCase):
     def test_rolled_hull_turns_for_actual_gun_limit_not_world_azimuth(self):
         runtime = runtime_fixture._runtime()
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._avatar.inputHandler.getAutorotation = lambda: True
         descriptor = runtime_fixture._Descriptor('sweden:S22_Strv_S1')
@@ -172,7 +173,7 @@ class HydraulicPivotTests(unittest.TestCase):
     def test_rendered_body_and_turret_obstacle_preview_share_fixed_pivot(self):
         runtime = runtime_fixture._runtime()
         runtime.math.Matrix = EvaluatedMatrix
-        battle = runtime_fixture.BattleRuntime(runtime)
+        battle = with_runtime(runtime_fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._local_position = (20.0, 3.0, -15.0)
         battle._local_yaw = 0.5
@@ -190,7 +191,7 @@ class HydraulicPivotTests(unittest.TestCase):
             'wheelsCorrectionSpeed': 0.3,
             'wheelsCorrectionAngles': {'pitchMin': -0.2, 'pitchMax': 0.2}}}
         entity = types.SimpleNamespace(typeDescriptor=td, siegeState=2)
-        battle._sender = types.SimpleNamespace(aim_pitch=0.1, gun_pitch=0.0)
+        battle._sender = types.SimpleNamespace(aim_pitch=0.1, gun_pitch=0.0, aim_point=None)
         battle._prepare_local_siege_pose(entity, None, None)
         battle._select_local_siege_pose(entity, True)
         battle._detached_turret_obstacles = types.SimpleNamespace(

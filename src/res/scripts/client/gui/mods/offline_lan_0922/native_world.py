@@ -38,7 +38,7 @@ def run(module, spaceID, pos, yaw, vel, td=None, airborne=False, dt=0.04,
     backend = native_math._load()
     if query_owner is not None and hasattr(backend, 'world_run_native'):
         from .native_engine_query import EngineQuery
-        query = getattr(query_owner, '_native_world_query', None)
+        query = query_owner._native_world_query
         if query is not None:
             try:
                 query._live()

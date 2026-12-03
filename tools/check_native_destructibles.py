@@ -92,7 +92,7 @@ def box(x, y, z, hx=1., hy=1., hz=1., material=None):
 
 def index_registry(items):
     result = dict(bins={}, extended_bins={}, count=len(items), native_count=len(items),
-                  max_radius=0., tree_health={}, slot_diagnostics={})
+                  max_radius=0., tree_health={})
     for item in items:
         if item[8]:
             for world_box in item[8]:
@@ -119,7 +119,6 @@ def base_environment():
     sys.modules['DestructiblesCache'] = Object(
         scaledDestructibleHealth=lambda scale, health: scale * health)
     sensor.LOG_DEBUG = lambda *args: None
-    sensor._diagnostic_contact_1513 = lambda *args, **kwargs: None
     sensor._destructible_catalog = None
     sensor._clear_runtime_registry()
     return area
@@ -303,7 +302,7 @@ def catalog_owner_run(area, enabled):
     output=[]
     for time,speed in ((10.,.5),(11.,20.),(12.,1.),(13.,20.)):
         output.append(sensor._catalog_motion_blocked(1,Vector(),0.,speed,descriptor,time,
-            return_detail=True,kinetic_speed=speed,kinetic_commit=True))
+            kinetic_speed=speed,kinetic_commit=True))
     assert ('fragile',(22,37),None) in calls and ('module',(22,38),73) in calls, calls
     assert not any(value[2] == 74 for value in calls), calls
     assert len(events) == len(calls), (events,calls)

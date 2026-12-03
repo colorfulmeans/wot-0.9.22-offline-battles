@@ -4,6 +4,7 @@ import struct
 import unittest
 
 import test_port_0922_bot_runtime as fixture
+import bot_descriptor_resolvers
 
 
 def freeze(value):
@@ -28,7 +29,7 @@ def powered_runtime(case, baseline=False):
                    move_position=(0.0, 0.0, 45.0), movement_intent=True,
                    recovery_mode='drive', combat_mode='route')
     runtime = case.module.BotRuntime(
-        1, descriptor_resolver=lambda unused: fixture._combat_descriptor(),
+        1, **bot_descriptor_resolvers.resolvers(lambda unused: fixture._combat_descriptor()),
         adapter_factory=lambda *unused: fixture._FixedAdapter(command),
         direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
         ground_probe=lambda *unused: 0.0,
@@ -40,7 +41,6 @@ def powered_runtime(case, baseline=False):
         {'id': 11 + index, 'team': 1 if index < 15 else 2,
          'slot': index if index < 15 else index - 15, 'name': 'Bot'}
         for index in range(29)]))
-    runtime.debug_logging = False
     for index, state in enumerate(runtime.states.values()):
         state.update(x=-25.0 + (index % 6) * 7.5,
                      y=0.0, z=-20.0 + (index // 6) * 7.5,
@@ -56,7 +56,7 @@ class RotationNeighboursTests(unittest.TestCase):
     tearDown = fixture.BotRuntimeTests.tearDown
 
     def test_projection_preserves_supplied_order_dead_geometry_and_defaults(self):
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.states = {
             11: dict(id=11, x=0.0),
             12: dict(id=12, x=4.0, y=2.0, z=3.0, yaw=.4,
@@ -64,7 +64,8 @@ class RotationNeighboursTests(unittest.TestCase):
                      collision_shape=(1.0, 2.0, -.5, 1.5)),
             13: dict(id=13),
         }
-        supplied = [dict(id=11, position=(7.0, 0.0, 8.0), dims=(1, 2, 3))]
+        supplied = [dict(id=11, position=(7.0, 0.0, 8.0),
+                         shape=(1.0, 3.0, -0.8, 2.0))]
         before = copy.deepcopy((runtime.states, supplied))
         actual = runtime._rotation_neighbours_for(runtime.states[11], supplied)
         original = runtime._neighbours_for(runtime.states[11], supplied)
@@ -79,7 +80,7 @@ class RotationNeighboursTests(unittest.TestCase):
         self.assertEqual(before, (runtime.states, supplied))
 
     def test_rotation_results_match_for_contacts_vertical_levels_and_wrecks(self):
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         kernel = self.module.tank_collision
         source = dict(id=11, x=0.0, y=0.0, z=0.0)
         runtime.states = {11: source, 12: dict(
@@ -99,7 +100,7 @@ class RotationNeighboursTests(unittest.TestCase):
                     self.assertEqual(old, new)
 
     def test_each_projection_reads_prior_actor_mutations(self):
-        runtime = self.module.BotRuntime(1)
+        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.states = dict((index, dict(id=index, x=float(index), y=0.0,
                                          z=0.0, yaw=0.0))
                               for index in range(29))

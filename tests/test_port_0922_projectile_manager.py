@@ -687,7 +687,7 @@ class ProjectileManagerTests(unittest.TestCase):
         manager = self.module.InFlightProjectiles(initial_time=0.25)
         start = [3.0, 4.0, 5.0]
         payload = {'effects': ['damage'], 'nested': {'value': 2}}
-        takeover = {
+        restored = {
             'key': ['player', 7, 11],
             'start': start,
             'velocity': (20.0, 8.0, -4.0),
@@ -700,7 +700,7 @@ class ProjectileManagerTests(unittest.TestCase):
             'position': (-1.0, -1.0, -1.0),
             'payload': payload,
         }
-        self.assertTrue(manager.restore(takeover))
+        self.assertTrue(manager.restore(restored))
         start[0] = 100.0
         payload['effects'].append('stun')
         payload['nested']['value'] = 99
@@ -718,7 +718,7 @@ class ProjectileManagerTests(unittest.TestCase):
         self.assertEqual((8.0, 5.6875, 4.0), fresh['position'])
 
     def test_restore_honours_unique_keys_capacity_retirement_and_future(self):
-        def takeover(key, cursor_time=0.5):
+        def restored(key, cursor_time=0.5):
             return {
                 'key': key,
                 'start': (0.0, 0.0, 0.0),
@@ -734,17 +734,17 @@ class ProjectileManagerTests(unittest.TestCase):
 
         manager = self.module.InFlightProjectiles(
             maximum_active=1, initial_time=1.0)
-        self.assertTrue(manager.restore(takeover('a')))
-        self.assertFalse(manager.restore(takeover('a')))
-        self.assertFalse(manager.restore(takeover('b')))
+        self.assertTrue(manager.restore(restored('a')))
+        self.assertFalse(manager.restore(restored('a')))
+        self.assertFalse(manager.restore(restored('b')))
         self.assertTrue(manager.remove('a'))
-        self.assertFalse(manager.restore(takeover('a')))
-        self.assertTrue(manager.restore(takeover('b')))
+        self.assertFalse(manager.restore(restored('a')))
+        self.assertTrue(manager.restore(restored('b')))
         self.assertTrue(manager.reset())
-        self.assertTrue(manager.restore(takeover('a')))
+        self.assertTrue(manager.restore(restored('a')))
 
         future_manager = self.module.InFlightProjectiles(initial_time=1.0)
-        self.assertFalse(future_manager.restore(takeover(
+        self.assertFalse(future_manager.restore(restored(
             'future', cursor_time=1.01)))
         self.assertEqual([], future_manager.snapshot())
 

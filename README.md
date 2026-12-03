@@ -175,15 +175,16 @@ Automatic restart. Export the diagnostic report to check the generated slot map.
    unpack it, and start `wot-0.9.22-offline-battles.exe`.
 2. Select your World of Tanks folder. The launcher recognizes the client,
    removes any older mod files and installs the matching mod.
-3. Select a mode:
-   - **Single player**: you play alone against bots. The launcher runs the
-     server for you; every battle uses the same LAN authority path.
-   - **Host a LAN battle**: other players join this PC. The launcher starts the
-     server and prints the address to give them.
-   - **Join a LAN battle**: type the host's address, for example
-     `192.168.1.20`.
-4. Click **Start game**. In the garage, fit a tank and click **Battle!** or
-   **Create Platoon**.
+3. Choose a tab:
+   - **Single player**: you play alone against bots. Click
+     **Start single-player battle**. The launcher runs the server for you;
+     every battle uses the same LAN authority path.
+   - **Online**: to host, click **Start LAN room**. The launcher starts the
+     server and its hidden simulation worker, and its log shows the LAN
+     address to give the other players. Then click **Join network battle**
+     with the default address. To join another host, type its address, for
+     example `192.168.1.20`, and click **Join network battle**.
+4. In the garage, fit a tank and click **Battle!** or **Create Platoon**.
    Everyone lands in the LAN waiting room over the stock queue screen. The
    host picks the map - **RANDOM MAP**, or **MAP** to browse the client's own
    map window and choose a battle time - and clicks **START BATTLE**.
@@ -203,6 +204,17 @@ launches retain English unless `WOT_OFFLINE_UI_LANGUAGE=zh` is set.
 
 When you host, approve the UAC prompt that opens TCP 28782 for the launcher.
 Run the server only on a network you trust.
+
+Known limits:
+
+- Bot tracks and road wheels do not turn, so a broken enemy track has no
+  visual cue; read the damage panel instead.
+- The client is 32-bit, but its executable is large-address-aware: on 64-bit
+  Windows it can use about 4 GB instead of the usual 2 GB. A very long session
+  can still run out of memory and exit, so restart the client between long
+  sessions.
+- One of the client's 680 vehicles, germany:G138_VK168_02_Mauerbrecher, ships
+  no models. The garage and the Bot lineups skip it.
 
 Bot error reports automatically include bounded motion and navigation receipts:
 stationary hulls at most once per three seconds, and hulls circling inside an
@@ -749,18 +761,18 @@ physics and frame pacing can only be judged in the Windows client.
 
 ## Build it yourself
 
-The `Build Windows launcher` GitHub Actions workflow builds the server, client
-package and x64 launcher together and publishes the complete ZIP as one
-artifact. For a local build, use this order from the repository root:
+The `Build Windows launcher` GitHub Actions workflow builds the client package
+and the x64 launcher, which carries the LAN server, and publishes the complete
+ZIP as one artifact. For a local build, use this order from the repository
+root:
 
 ```bash
-# Windows server, with x64 Python 3.11 and the pinned packager
-python -m pip install -r server/requirements-windows-build.txt
-pwsh -NoProfile -File server/build_windows_server.ps1
 # Reproduce the verified recorder resource, then build with CPython 2.7
 python tools/build_replay_runtime.py
 python2.7 build_wotmod.py
-# Windows launcher, after the client package exists
+# Windows launcher, with x64 Python 3.11 and the pinned packager, after the
+# client package exists
+python -m pip install -r launcher/requirements-build.txt
 pwsh -NoProfile -File launcher/build_launcher.ps1
 ```
 

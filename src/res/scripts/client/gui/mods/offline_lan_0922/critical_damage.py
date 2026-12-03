@@ -1,15 +1,9 @@
-from __future__ import print_function
-
 """#1513 critical-damage law derived from the 0.8.2 reconstruction.
 
-The active module now intentionally diverges from the legacy extractor for
-#1513 penetration, internal geometry, HE and persistent device states.
-``generate_critical_damage.py`` remains an audit-only baseline extractor and
-must not overwrite this file.
+It intentionally diverges from that reconstruction for #1513 penetration,
+internal geometry, HE and persistent device states.
 """
-
-import math
-import random
+from __future__ import print_function
 
 from gui.mods.offline_lan_0922 import device_damage as _device_damage
 from gui.mods.offline_lan_0922 import track_damage as _track_damage
@@ -141,88 +135,6 @@ class _SynthMaterial(object):
 		self.chanceToHitByProjectile = _dd.fallback_chance(name, False)
 		# Crew is the one group where the two differ: 0.33 by shell, 0.15 by blast.
 		self.chanceToHitByExplosion = _dd.fallback_chance(name, True)
-
-
-def _offh_interior_zone(target_mock, all_hits, start_pos, end_pos=None, td=None):
-	'''Which interior compartment the shell entered: 'turret', 'hullFront',
-	'hullRear' or 'hullSide'.
-
-	The turret case is read straight off the component the shell crossed - that
-	geometry IS in the collision model. The hull case is placed from the real
-	entry point: the distance of the first structural plate along the shot
-	segment gives a world point, the tank's inverse matrix turns it into hull
-	coordinates, and device_damage.interior_zone splits it against THIS tank's
-	own turret-ring position and half width (both on the descriptor). So "behind
-	the ring" means behind that tank's actual ring, not a fixed fraction.
-
-	If any of that is unavailable the bearing to the shooter decides, which is
-	coarse but never wrong about a shot coming from directly astern.'''
-	import Math
-	_comp = None
-	_dist = None
-	try:
-		for _h in sorted(all_hits, key=lambda _x: _x[0]):
-			_m = _h[2]
-			if _m is None:
-				continue
-			# The plate that stopped or admitted the round: structural, with thickness.
-			if getattr(_m, 'vehicleDamageFactor', 1.0) != 0.0 and float(getattr(_m, 'armor', 0.0) or 0.0) > 0.0:
-				_comp = _h[3]
-				_dist = _h[0]
-				break
-	except Exception:
-		_comp = None
-	try:
-		if _comp is not None:
-			if str(_descriptor_value(_comp, 'itemTypeName', '')) in ('vehicleTurret', 'vehicleGun'):
-				return 'turret'
-	except Exception:
-		pass
-	# Entry point in the tank's own frame, compared against its own geometry.
-	try:
-		if td is None:
-			td = getattr(target_mock, 'typeDescriptor', None)
-		if td is not None and _dist is not None and end_pos is not None:
-			_dx = float(end_pos.x) - float(start_pos.x)
-			_dy = float(end_pos.y) - float(start_pos.y)
-			_dz = float(end_pos.z) - float(start_pos.z)
-			_dl = (_dx * _dx + _dy * _dy + _dz * _dz) ** 0.5
-			if _dl > 0.001:
-				_s = float(_dist) / _dl
-				_wp = Math.Vector3(float(start_pos.x) + _dx * _s,
-				                   float(start_pos.y) + _dy * _s,
-				                   float(start_pos.z) + _dz * _s)
-				_inv = Math.Matrix(target_mock.matrix)
-				_inv.invert()
-				_lp = _inv.applyPoint(_wp)
-				# Vehicle origin sits on the chassis; the hull model is offset from it.
-				_hp = _descriptor_value(td.chassis, 'hullPosition')
-				_ring = _descriptor_value(td.hull, 'turretPositions')[0]
-				_bb = _descriptor_value(td.hull, 'hitTester').bbox
-				_hw = max(abs(float(_bb[0].x)), abs(float(_bb[1].x)))
-				from gui.mods.offline_lan_0922 import device_damage as _DDz
-				return _DDz.interior_zone(float(_lp.x) - float(_hp.x),
-				                          float(_lp.z) - float(_hp.z),
-				                          float(_ring.z), _hw)
-	except Exception as _ze:
-		LOG_DEBUG('interior zone from geometry failed, using bearing:', str(_ze))
-	try:
-		_pos = target_mock.position
-		_fwd = Math.Matrix(target_mock.matrix).applyVector(Math.Vector3(0.0, 0.0, 1.0))
-		_fx, _fz = float(_fwd.x), float(_fwd.z)
-		_fl = (_fx * _fx + _fz * _fz) ** 0.5
-		_tx = float(start_pos.x) - float(_pos.x)
-		_tz = float(start_pos.z) - float(_pos.z)
-		_tl = (_tx * _tx + _tz * _tz) ** 0.5
-		if _fl > 0.001 and _tl > 0.001:
-			_cos = (_fx * _tx + _fz * _tz) / (_fl * _tl)
-			if _cos >= 0.5:
-				return 'hullFront'      # within 60 deg of the nose
-			if _cos <= -0.5:
-				return 'hullRear'
-	except Exception:
-		pass
-	return 'hullSide'
 
 
 def _offh_voice_burst_pick(pending):
@@ -957,7 +869,7 @@ def _apply_module_damage(target_mock, all_hits, start_pos, end_pos, dmg, _shell,
 	this exact strike, produced beside the native collisions themselves. Only
 	the track zone law reads it; without it a track hit keeps the previous
 	device-damage behaviour.'''
-	import BigWorld, Math, random
+	import BigWorld, random
 	from gui.mods.offline_lan_0922 import device_damage as _device_damage
 	try:
 		from _constants import CONFIG_OPTIONS as _MDCFG
@@ -1813,9 +1725,7 @@ def report_fire_model(vehicle, native_decay_factor):
         missing_contract='per_vehicle_initial_burn_and_base_decay',
         module_hp_loss_per_second=10.0,
         initial_hp_fraction_per_second=0.05, untrained_seconds=10.0,
-        initial_rng_range=(0.8, 1.2), initial_rng_scope='one_draw_per_ignition',
-        legacy_tick_seconds=1.0, legacy_duration=_device_damage.FIRE_DURATION_SECONDS,
-        legacy_damage_fraction=_device_damage.FIRE_DAMAGE_FRACTION_PER_SEC)
+        initial_rng_range=(0.8, 1.2), initial_rng_scope='one_draw_per_ignition')
 
 
 def tick_fire(vehicle, dt, now=None, module_test_mode=False, native_decay_factor=0.57,

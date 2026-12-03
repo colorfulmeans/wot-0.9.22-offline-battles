@@ -10,9 +10,10 @@ from unittest import mock
 import test_port_0922_server_projectiles as projectile
 from test_port_0922_personal_campaign_battle import node, definition
 from test_port_0922_postbattle import (
-    _receipt, _latest_receipt, postbattle_store,
+    _wire_receipt, _latest_receipt, postbattle_store,
     lan_server_module as server, lan_client_module as client)
 from gui.mods.offline_lan_0922 import personal_campaign_battle as policy
+import bot_tactics_fixture
 
 
 DEFINITIONS = [quest for quest in json.loads((Path(__file__).parent /
@@ -186,8 +187,7 @@ class TD9ReceiptTests(unittest.TestCase):
                                   policy._Facts(receipt, None))
 
     def wire(self, maximum=3):
-        receipt = _receipt()
-        receipt.update(type='battle_receipt', protocol=5)
+        receipt = _wire_receipt()
         receipt['stats']['max_piercing_series'] = maximum
         receipt['public_results'][0]['stats']['max_piercing_series'] = maximum
         return receipt
@@ -267,7 +267,7 @@ class TD9ReceiptTests(unittest.TestCase):
             receipt = _latest_receipt(state, state.players[1].account_key)
             self.assertEqual(3, receipt['stats']['max_piercing_series'])
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='04_himmelsdorf', receipt_state_path=path)
+            restarted = server.BattleState(map_name='04_himmelsdorf', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, state.players[1].account_key)
             self.assertEqual(receipt, replay)
             quest = definition('<results><key>inBattleMaxPiercingSeries</key>'

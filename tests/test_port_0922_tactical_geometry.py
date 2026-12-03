@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.ai import tactical_geometry as geometry
 from gui.mods.offline_lan_0922 import bot_runtime
 import test_port_0922_battle_runtime as fixtures
+import bot_descriptor_resolvers
 
 
 class TacticalGeometryTests(unittest.TestCase):
@@ -109,7 +110,7 @@ class TacticalGeometryTests(unittest.TestCase):
         self.assertLessEqual(len(calls), 40)
 
     def test_cover_identity_survives_server_order_admission(self):
-        bots = bot_runtime.BotRuntime(1)
+        bots = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         order = {'id': 11, 'team': 1, 'cover_id': '11:-2:7:-1',
                  'move_position': {'x': 0, 'y': 0, 'z': 12}}
         self.assertTrue(bots._apply_orders({'bot_order_revision': 1, 'bot_orders': [order]}))
@@ -120,7 +121,7 @@ class TacticalGeometryTests(unittest.TestCase):
         from test_port_0922_ai import BotAiPortTests
         graph = BotAiPortTests._baked_graph(9, 9, blocked=((4, 4),))
         grid = TerrainGrid(None, baked_graph=graph)
-        bots = bot_runtime.BotRuntime(1)
+        bots = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         bots.states[11] = {'id': 11}
         goal = grid.point_for((4, 4), 900.0)
         first, last = grid.point_for((2, 2), 0), grid.point_for((6, 6), 0)

@@ -13,6 +13,8 @@ from unittest import mock
 import test_port_0922_battle_runtime as fixtures
 from gui.mods.offline_lan_0922 import bot_runtime, vehicle_physics, world_collision
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class FlaggedBridge:
@@ -55,7 +57,7 @@ class VehicleCollisionFlagsTests(unittest.TestCase):
     def battle(self, scene):
         runtime = fixtures._runtime()
         runtime.bigworld.wg_collideSegment = scene.collide
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._local_fall_armed = True
         entity = fixtures._Vehicle(10, fixtures._suspension_descriptor(),
@@ -120,8 +122,8 @@ class VehicleCollisionFlagsTests(unittest.TestCase):
         scene = FlaggedBridge()
         battle, entity = self.battle(scene)
         params = vehicle_physics.derive_suspension_params(entity.typeDescriptor)
-        runtime = bot_runtime.BotRuntime(1,
-            suspension_ground_probe=battle._suspension_ground_y)
+        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),
+            wreck_ground_probe=battle._suspension_ground_y)
         x, y, z = scene.world(2.0, scene.deck, 20.0)
         state = dict(id=11, x=x, y=y, z=z, yaw=-1.95, speed=2.0,
                      terrain_pitch=0.0, roll=0.0, vertical_speed=0.0,

@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from test_port_0922_server_bot_ai import BotPlanner, _order_signature
+import bot_descriptor_resolvers
 
 
 class ScopedFailureTests(unittest.TestCase):
@@ -327,7 +328,7 @@ class ConnectorProgressTests(unittest.TestCase):
     def test_worker_receives_diagnostics_without_invalidating_control_cache(self):
         from test_port_0922_bot_runtime import _load
         module = _load()
-        runtime = module.BotRuntime(1)
+        runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         original = dict(id=11, route_id='east', route_index=1,
             move_position=dict(x=0., y=0., z=100.),
             route_attempt=dict(elapsed=1.), route_assignment=dict(sequence=1),

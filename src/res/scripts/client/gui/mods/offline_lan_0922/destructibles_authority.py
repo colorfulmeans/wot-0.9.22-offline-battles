@@ -14,19 +14,11 @@ which also makes cross-battle chunk-ID collisions harmless.
 """
 
 import math
-import sys
 
 import BigWorld
 import Math
 
 _state = {'spaceID': None, 'chunks': {}, 'entities': {}}
-
-_DESTRUCTIBLE_DIAGNOSTICS = False
-_APPLY_REPORT_LIMIT = 24
-_applies_reported = [0]
-
-_CHUNK_REPORT_LIMIT = 24
-_chunks_reported = [0]
 
 _PROP_BY_KIND = {
 	'tree': 'fallenTrees',
@@ -59,21 +51,6 @@ def reset(spaceID=None):
 	_state['spaceID'] = spaceID
 	_state['chunks'] = {}
 	_state['entities'] = {}
-	_applies_reported[0] = 0
-	_chunks_reported[0] = 0
-
-
-def _report_chunk(event, spaceID, chunkID, pos, extra=''):
-	"""Say what each of the first chunk-scoped orders this round asked for."""
-	if not _DESTRUCTIBLE_DIAGNOSTICS:
-		return
-	if _chunks_reported[0] >= _CHUNK_REPORT_LIMIT:
-		return
-	_chunks_reported[0] += 1
-	sys.stdout.write(
-		'[Offline LAN 0.9.22] DESTR chunk %s chunk=%s space=%s '
-		'at=(%.1f, %.1f, %.1f)%s\n' % (
-			event, chunkID, spaceID, pos[0], pos[1], pos[2], extra))
 
 
 def _ensure_shape():
@@ -133,12 +110,6 @@ def destroyed_identities():
 		for item_index, unused_mat_kind in chunk.get('keys', ()):
 			result.add((int(chunk_id), int(item_index)))
 	return result
-
-
-def contact_collision_ready(chunkID, itemIndex, matKind=None):
-	c = _state.get('chunks', {}).get(chunkID)
-	return bool(c is not None and
-		(itemIndex, matKind) in c.get('contactCollisionReady', ()))
 
 
 def _finish_contact_collision(spaceID, chunkID, itemIndex, matKind, kind):
@@ -207,7 +178,7 @@ def accept_tree_without_presentation(spaceID, chunkID, itemIndex):
 	return True
 
 
-def _ensure_chunk(spaceID, chunkID, pos):
+def _ensure_chunk(spaceID, chunkID):
 	"""Start the manager space, spawn the chunk controller entity once
 	(the real server did this) and register the chunk. Returns the
 	controller, or None while the entity is still spawning."""
@@ -225,15 +196,7 @@ def _ensure_chunk(spaceID, chunkID, pos):
 	_cur_sid = int(spaceID) if spaceID is not None else None
 	_mgr_sid = mgr.getSpaceID()
 	if _cur_sid is not None and _mgr_sid != _cur_sid:
-		# startSpace() runs clear(), which drops the manager's streamed-chunk
-		# map, its controllers and its saved destructible matrices.
-		loaded = getattr(
-			mgr, '_DestructiblesManager__loadedChunkIDs', None)
-		streamed = len(loaded) if isinstance(loaded, dict) else 'unavailable'
 		mgr.startSpace(_cur_sid)
-		_report_chunk('startSpace', spaceID, chunkID, pos,
-			' was=%s now=%s dropped_streamed_chunks=%s' % (
-				_mgr_sid, mgr.getSpaceID(), streamed))
 	entities = _state['entities']
 	controller = mgr.getController(chunkID)
 	entry = entities.get(chunkID)
@@ -263,8 +226,6 @@ def _ensure_chunk(spaceID, chunkID, pos):
 				'AreaDestructibles failed entity cannot be destroyed')
 		destroy(int(entry['entityID']))
 		entities.pop(chunkID, None)
-		_report_chunk('controller-retry', spaceID, chunkID, pos,
-			' failed_entity=%s' % entry['entityID'])
 	if chunkID not in entities:
 		c = _chunk(chunkID)
 		# A prop's bounds/impact can cross the chunk boundary. onEnterWorld
@@ -289,45 +250,15 @@ def _ensure_chunk(spaceID, chunkID, pos):
 		# itself as proof that the native object is usable.
 		entry = {'entityID': int(entityID), 'state': 'pending'}
 		entities[chunkID] = entry
-		# AreaDestructibles.onEnterWorld ignores the caller's chunk and derives
-		# its own from the entity position, so report both.
-		reader = getattr(AreaDestructibles, 'chunkIDFromPosition', None)
-		try:
-			derived = reader(controller_pos)
-		except Exception as error:
-			derived = 'unavailable:%s' % (error,)
 		controller = mgr.getController(chunkID)
 		if controller is not None:
 			entry['state'] = 'ready'
-		_report_chunk('controller', spaceID, chunkID, pos,
-			' entity=%s derived_chunk=%s' % (entityID, derived))
 	# ``game.wg_onChunkLoad`` owns the manager's exact native slot count. The
 	# filename helper may expose only the named SpeedTree prefix, so synthesising
 	# onChunkLoad from its length truncates later fragile/structure/falling slots
 	# and permanently poisons the manager for this streamed chunk.  If the native
 	# callback has not arrived, the manager safely queues direct orders itself.
 	return controller
-
-
-def _report_apply(spaceID, chunkID, pos, kind, destrData, ctrl,
-		applyShotImmediately):
-	"""Say what each of the first destructions this round asked the engine for."""
-	if not _DESTRUCTIBLE_DIAGNOSTICS:
-		return
-	if _applies_reported[0] >= _APPLY_REPORT_LIMIT:
-		return
-	_applies_reported[0] += 1
-	try:
-		import AreaDestructibles
-		manager_space = AreaDestructibles.g_destructiblesManager.getSpaceID()
-	except Exception as error:
-		manager_space = 'unavailable:%s' % (error,)
-	sys.stdout.write(
-		'[Offline LAN 0.9.22] DESTR apply kind=%s chunk=%s data=%s ctrl=%s '
-		'shot_now=%s space=%s manager_space=%s at=(%.1f, %.1f, %.1f)\n' % (
-			kind, chunkID, destrData, ctrl is not None,
-			bool(applyShotImmediately), spaceID, manager_space,
-			pos[0], pos[1], pos[2]))
 
 
 def _apply(spaceID, chunkID, pos, kind, destrData, dedupKey,
@@ -337,9 +268,7 @@ def _apply(spaceID, chunkID, pos, kind, destrData, dedupKey,
 	c = _chunk(chunkID)
 	if dedupKey in c['keys']:
 		return False
-	ctrl = _ensure_chunk(spaceID, chunkID, pos)
-	_report_apply(spaceID, chunkID, pos, kind, destrData, ctrl,
-		applyShotImmediately)
+	ctrl = _ensure_chunk(spaceID, chunkID)
 	prop = _PROP_BY_KIND[kind]
 	# Use one native delivery boundary for both ready and spawning controllers.
 	# Calling set_* materializes and diffs the complete replicated collection on
@@ -360,10 +289,9 @@ def _apply(spaceID, chunkID, pos, kind, destrData, dedupKey,
 	# raising.  Do not invent a second asynchronous receipt requirement here.
 	c[prop].append(destrData)
 	c['keys'].add(dedupKey)
-	if (kind in ('fragile', 'module') and not applyShotImmediately and
-			_finish_contact_collision(
-				spaceID, chunkID, dedupKey[0], dedupKey[1], kind)):
-		c.setdefault('contactCollisionReady', set()).add(dedupKey)
+	if kind in ('fragile', 'module') and not applyShotImmediately:
+		_finish_contact_collision(
+			spaceID, chunkID, dedupKey[0], dedupKey[1], kind)
 	if ctrl is not None:
 		try:
 			values = getattr(ctrl, prop)
@@ -468,23 +396,6 @@ def _tree_presentation_state(
 		return entry['status']
 	entry['status'] = 'pending'
 	return 'pending'
-
-
-def ensure_tree_presentation(spaceID, chunkID, itemIndex, fallYaw, speed, pos):
-	"""Return ``presented``, ``queued`` or ``pending`` for an accepted tree.
-
-	The fall arguments are retained in this public signature so callers can use
-	the same identity tuple as ``destroy_tree``.  This is observation only: a
-	canonical echo must never become a delayed local destroy-order retry.
-	"""
-	spaceID = int(spaceID); chunkID = int(chunkID); itemIndex = int(itemIndex)
-	_reset_if_new_space(spaceID)
-	c = _chunk(chunkID)
-	entry = c['treePresentations'].get(itemIndex)
-	if entry is None or (itemIndex, None) not in c['keys']:
-		return 'pending'
-	return _tree_presentation_state(
-		spaceID, chunkID, itemIndex, entry)
 
 
 def _destroy_tree(

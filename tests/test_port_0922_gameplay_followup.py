@@ -15,10 +15,12 @@ from gui.mods.offline_lan_0922.ai import driver
 from gui.mods.offline_lan_0922.artillery_controller import ArtilleryController
 from gui.mods.offline_lan_0922.authority_worker import AuthorityWorkerLANClient
 from gui.mods.offline_lan_0922.lan_client import LANClient
-from lan_battle_server import BattleState, PREBATTLE_SECONDS, TICK_HZ
+from lan_battle_server import BattleState, TICK_HZ
 import test_port_0922_bot_runtime as bot_fixture
 import test_port_0922_server_projectiles as shot_fixture
 from test_port_0922_postbattle import _receipt, _packed_vehicle
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
 
 
 class ResultAndTimingTests(unittest.TestCase):
@@ -237,7 +239,7 @@ class AimProgressTests(unittest.TestCase):
     def test_snapshot_waits_for_physical_yaw_and_pitch_slew_completion(self):
         runtime = self.fixture.runtime
         runtime.battle_start(self.fixture.start)
-        descriptor = bot_fixture._combat_descriptor(turret_speed=1.0)
+        descriptor = bot_descriptor_resolvers.fitted(bot_fixture._combat_descriptor(turret_speed=1.0))
         runtime._descriptors[11] = descriptor
         runtime._gun_yaw_limits[11] = (-math.pi, math.pi, False)
         state = runtime.states[11]
@@ -264,8 +266,8 @@ class AimProgressTests(unittest.TestCase):
         runtime = self.fixture.runtime
         runtime.battle_start(self.fixture.start)
         arc = math.radians(170)
-        descriptor = bot_fixture._combat_descriptor(
-            turret_yaw_limits=(-arc, arc), turret_speed=1.0)
+        descriptor = bot_descriptor_resolvers.fitted(bot_fixture._combat_descriptor(
+            turret_yaw_limits=(-arc, arc), turret_speed=1.0))
         runtime._descriptors[11] = descriptor
         runtime._gun_yaw_limits[11] = (-arc, arc, True)
         state = runtime.states[11]
@@ -413,7 +415,7 @@ class AimProgressTests(unittest.TestCase):
             return receipt if ready else None
 
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs:
                 bot_fixture._FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -538,7 +540,7 @@ class AimProgressTests(unittest.TestCase):
             return receipt if ready else None
 
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direct_launch_origin_probe=muzzle,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             visibility_probe=lambda *unused: True,
@@ -659,7 +661,7 @@ class AimProgressTests(unittest.TestCase):
             return receipt if ready else None
 
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direct_launch_origin_probe=muzzle,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             visibility_probe=lambda *unused: True,
@@ -796,8 +798,9 @@ class AimProgressTests(unittest.TestCase):
             return 0.4 * x
 
         runtime = self.fixture.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+            1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(lambda unused: descriptor),
             player_descriptor_resolver=lambda unused: bot_fixture._combat_descriptor(),
+            vehicle_selector=bot_descriptor_resolvers.vehicles(),
             direct_launch_origin_probe=muzzle,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             visibility_probe=lambda *unused: True,
@@ -903,7 +906,7 @@ class PresentedCollisionTests(unittest.TestCase):
         import test_port_0922_battle_runtime as fixture
         from gui.mods.offline_lan_0922 import tank_collision as collision
         runtime = fixture._runtime()
-        battle = fixture.BattleRuntime(runtime)
+        battle = with_runtime(fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         descriptor = fixture._Descriptor()
         runtime.bigworld.entities[12] = fixture._Vehicle(
@@ -928,9 +931,8 @@ class PresentedCollisionTests(unittest.TestCase):
 
     def test_local_candidate_filter_keeps_contact_on_a_pitched_nose(self):
         import test_port_0922_battle_runtime as fixture
-        from gui.mods.offline_lan_0922 import tank_collision as collision
         runtime = fixture._runtime()
-        battle = fixture.BattleRuntime(runtime)
+        battle = with_runtime(fixture.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._local_pitch = -0.6
         shape = (1.5, 3.5, -0.8, 2.0)

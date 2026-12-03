@@ -2,7 +2,6 @@ import sys
 from pathlib import Path
 import types
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'src/res/scripts/client'), str(ROOT/'server'), str(ROOT/'tests')]
@@ -32,19 +31,6 @@ class SpecialDefaultsTests(unittest.TestCase):
         return types.SimpleNamespace(type=types.SimpleNamespace(name=vehicle, tags={'lightTank'}),
                                      gun=types.SimpleNamespace(name=gun_name, shots=shots, maxAmmo=23))
 
-    def bot_ammo(self, descriptor):
-        roles = policy.descriptor_roles(descriptor)
-        if roles is None:
-            return None
-        from gui.mods.offline_lan_0922.ammo_policy import allocation
-        counts = allocation(vehicle_profile(descriptor), descriptor.gun.maxAmmo, len(descriptor.gun.shots))
-        result = []
-        for role in ('standard', 'premium', 'he'):
-            for index in sorted(roles):
-                if roles[index] == role:
-                    result.extend((descriptor.gun.shots[index].shell.compactDescr, counts[index]))
-        return result
-
     def test_centurion_vii_bot_uses_hesh_then_apcr_without_silver_he(self):
         from gui.mods.offline_lan_0922.bot_runtime import _BotAmmoState
         vehicle = 'uk:GB24_Centurion_Mk3'
@@ -67,12 +53,9 @@ class SpecialDefaultsTests(unittest.TestCase):
 
     def test_t49_keeps_native_indices_but_excludes_silver_he(self):
         descriptor = self.descriptor()
-        roles = policy.descriptor_roles(descriptor)
-        self.assertEqual({2: 'standard', 1: 'premium'}, roles)
-        self.assertEqual([102, 18, 101, 5], self.bot_ammo(descriptor))
         profile = vehicle_profile(descriptor)
         wire = BattleState._sanitize_bot_profile(profile)
-        self.assertEqual(roles, policy.profile_roles(wire))
+        self.assertEqual({2: 'standard', 1: 'premium'}, policy.profile_roles(wire))
         for plans in (False, True):
             self.assertEqual(2, BotPlanner._shell_index(wire, {'armor': 0}, {'aggression': .5},
                                                       {'ammo_remaining': [0, 9, 14]}, plans))
@@ -116,12 +99,6 @@ class SpecialDefaultsTests(unittest.TestCase):
         self.assertEqual({1: 'standard', 0: 'premium', 2: 'he'}, policy.profile_roles(profile))
         self.assertEqual(1, BotPlanner._shell_index(profile, {'armor': 0}, {'aggression': .5}, None, True))
         self.assertEqual(1, BotPlanner._shell_index(profile, {'armor': 0}, {'aggression': .5}, None, False))
-        self.assertEqual([101, 14, 100, 7, 102, 2], self.bot_ammo(descriptor))
-
-    def test_two_japanese_premium_he_only_loads_fill_capacity(self):
-        for vehicle in ('japan:J25_Type_4', 'japan:J20_Type_2605'):
-            descriptor = self.descriptor(vehicle)
-            self.assertEqual([100, 23], self.bot_ammo(descriptor))
 
     def test_all_role_counts_fill_capacity_without_excluded_rounds(self):
         for maximum in range(1, 150):
@@ -132,19 +109,6 @@ class SpecialDefaultsTests(unittest.TestCase):
                     self.assertEqual(maximum, sum(values))
                     self.assertTrue(all(values[i] == 0 for i in range(3) if i not in roles))
                     self.assertTrue(all(isinstance(v, int) for v in values))
-
-    def test_an_alternate_player_gun_and_unlisted_vehicles_are_unmodified(self):
-        descriptor = self.descriptor()
-        descriptor.gun.name = 'player_selected_alternate'
-        self.assertIsNone(policy.descriptor_roles(descriptor))
-        self.assertIsNone(self.bot_ammo(descriptor))
-        self.assertIsNone(policy.gun_override('ussr:R11_MS-1'))
-
-    def test_missing_named_shell_is_rejected_instead_of_using_wrong_round(self):
-        descriptor = self.descriptor()
-        descriptor.gun.shots = descriptor.gun.shots[:2]
-        with self.assertRaisesRegex(ValueError, 'shell missing'):
-            self.bot_ammo(descriptor)
 
     def test_server_preserves_complete_descriptor_keys(self):
         raw = dict(vehicle_name='germany:G83_Pz_IV_AusfA', gun_name='_75mm_KwK_37_L24', shells=[

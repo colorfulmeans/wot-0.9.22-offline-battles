@@ -14,7 +14,7 @@ from test_port_0922_postbattle import (
     _latest_receipt, postbattle_store, lan_server_module as server,
     lan_client_module as client)
 from gui.mods.offline_lan_0922 import personal_campaign_battle as policy
-from gui.mods.offline_lan_0922 import mission_events
+import bot_tactics_fixture
 
 
 DEFINITIONS = json.loads((Path(__file__).parent /
@@ -136,7 +136,7 @@ class TD7ReceiptTests(unittest.TestCase):
             self.assertTrue(state._finish_battle(1, 'elimination'))
             receipt = _latest_receipt(state, player.account_key)
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path)
+            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, player.account_key)
             self.assertEqual(receipt, replay)
             self.assertTrue(postbattle_store._receipt(replay)['interactions'][0]

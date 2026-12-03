@@ -37,7 +37,6 @@ BUILD_IDENTITY_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$')
 NATIVE_BRIDGE_FILENAME = 'offline_instance_guard_native.pyd'
 NATIVE_MATH_FILENAME = 'offline_math_batch_native.pyd'
 WORKER_STARTER_FILENAME = 'offline_worker_starter.exe'
-SERVER_FILENAME = 'WoT-0.9.22-LAN-Server.exe'
 PREFERENCES_CONFIGS = (
     ('engine_config.offline-player.xml', 'playerprefs.xml'),
     ('engine_config.offline-worker.xml', 'workerprefs.xml'),
@@ -127,18 +126,9 @@ def _release_config():
         'name': 'Player',
         'save_slot': 'default',
         'vehicle': 'ussr:R11_MS-1',
-        'max_health': 90,
         'startupTimeoutSeconds': 30.0,
         'prebattleCountdownSeconds': 10.0,
         'battleDurationSeconds': 900.0,
-        'physics_tuning': {},
-        'he_tuning': {},
-        'perfect_accuracy': False,
-        'native_remote_vehicles': True,
-        'authority_worker_probe': {
-            'enabled': False,
-            'stageSeconds': 15.0,
-        },
     }
 
 
@@ -192,14 +182,14 @@ def _preferences_config_payloads(source_root):
     return payloads
 
 
-def _write_client_overlay(dist_root, package_path, checksum_path, digest,
+def _write_client_overlay(dist_root, package_path, digest,
                           graph_source=None, foliage_source=None,
                           destructible_source=None,
                           native_bridge_source=None,
                           worker_starter_source=None,
-                          server_executable_source=None,
                           build_identity=None,
                           native_math_source=None):
+    """Write the launcher's client input: mods/, res_mods/ and the starter."""
     release_config = _release_config()
     build_identity = (
         _generated_build_identity() if build_identity is None
@@ -213,13 +203,10 @@ def _write_client_overlay(dist_root, package_path, checksum_path, digest,
                          native_math_source)
     worker_starter_source = worker_starter_source or os.path.join(
         os.path.dirname(__file__), 'native', WORKER_STARTER_FILENAME)
-    server_executable_source = server_executable_source or os.path.join(
-        os.path.dirname(__file__), 'dist', 'server', SERVER_FILENAME)
     native_payloads = (
         ('native instance guard bridge', native_bridge_source),
         ('native geometry module', native_math_source),
         ('simulation worker starter', worker_starter_source),
-        ('Windows LAN server', server_executable_source),
     )
     native_digests = []
     for description, source in native_payloads:
@@ -237,7 +224,6 @@ def _write_client_overlay(dist_root, package_path, checksum_path, digest,
         overlay_root, 'mods', '0.9.22.0.1')
     os.makedirs(mod_root)
     shutil.copy2(package_path, mod_root)
-    shutil.copy2(checksum_path, mod_root)
     # Windows cannot load a native extension directly from a wotmod ZIP.
     # Keep the exact-build bridge beside the package for imp.load_dynamic.
     shutil.copy2(native_bridge_source, mod_root)
@@ -278,37 +264,10 @@ def _write_client_overlay(dist_root, package_path, checksum_path, digest,
     _validate_destructibles(destructible_source)
     shutil.copytree(
         destructible_source, os.path.join(config_root, 'destructibles'))
-    shutil.copy2(os.path.join(os.path.dirname(__file__), 'INSTALL.txt'),
-                 overlay_root)
-    shutil.copy2(
-        os.path.join(os.path.dirname(__file__), 'START_OFFLINE_0922.bat'),
-        overlay_root)
-    shutil.copy2(
-        os.path.join(os.path.dirname(__file__), 'START_LAN_CLIENT_0922.bat'),
-        overlay_root)
-    shutil.copy2(
-        os.path.join(
-            os.path.dirname(__file__),
-            'START_SIMULATION_WORKER_0922.bat'),
-        overlay_root)
     shutil.copy2(worker_starter_source, overlay_root)
-    shutil.copy2(server_executable_source, overlay_root)
-    tools_root = os.path.join(overlay_root, 'tools')
-    os.makedirs(tools_root)
-    for filename in (
-            'AUTHORITY_WORKER_PROBE.md',
-            'authority_worker_probe_supervisor.py'):
-        shutil.copy2(
-            os.path.join(os.path.dirname(__file__), 'tools', filename),
-            tools_root)
-    _copy_legal_files(overlay_root)
-    zip_path = os.path.join(
-        dist_root,
-        release_name + '.zip')
-    _archive_tree(overlay_root, zip_path)
     print('client endpoint=%s:%s' % (
         release_config['host'], release_config['port']))
-    return overlay_root, zip_path
+    return overlay_root
 
 
 def _validate_navigation_graphs(graph_root):
@@ -664,16 +623,10 @@ def _validate_destructibles(destructible_root):
 def _remove_stale_outputs(dist_root):
     for filename in os.listdir(dist_root):
         is_mod = (filename.startswith(MOD_ID + '_') and
-                  (filename.endswith('.wotmod') or
-                   filename.endswith('.wotmod.sha256')))
+                  filename.endswith('.wotmod'))
         is_client_release = filename.startswith('WoT-0.9.22-LAN-Client-')
-        is_old_overlay = filename == 'client-overlay'
-        is_old_zip = filename.startswith(
-            'WoT-0.9.22.0.1-Offline-LAN-Vertical-Slice-')
-        is_native_bridge = filename == NATIVE_BRIDGE_FILENAME
         output_path = os.path.join(dist_root, filename)
-        if (is_mod or is_client_release or is_old_overlay or is_old_zip or
-                is_native_bridge):
+        if is_mod or is_client_release:
             if os.path.isdir(output_path):
                 shutil.rmtree(output_path)
             else:
@@ -812,28 +765,14 @@ def build():
         _archive_tree(staging_root, destination)
         with open(destination, 'rb') as stream:
             digest = hashlib.sha256(stream.read()).hexdigest()
-        checksum_path = destination + '.sha256'
-        with open(checksum_path, 'wb') as stream:
-            stream.write(('%s  %s\n' % (digest, filename)).encode('ascii'))
-        native_bridge_source = os.path.join(
-            repo_root, 'native', NATIVE_BRIDGE_FILENAME)
-        if not os.path.isfile(native_bridge_source):
-            raise SystemExit(
-                'native instance guard bridge is missing: %s' %
-                native_bridge_source)
-        native_bridge_path = os.path.join(
-            dist_root, NATIVE_BRIDGE_FILENAME)
-        shutil.copy2(native_bridge_source, native_bridge_path)
-        overlay_root, overlay_zip = _write_client_overlay(
-            dist_root, destination, checksum_path, digest,
-            native_bridge_source=native_bridge_path,
+        overlay_root = _write_client_overlay(
+            dist_root, destination, digest,
             build_identity=build_identity)
         print('build identity=%s version=%s' %
               (build_identity, MOD_VERSION))
         print(destination)
         print('sha256=%s' % digest)
         print(overlay_root)
-        print(overlay_zip)
     finally:
         shutil.rmtree(staging_parent)
 

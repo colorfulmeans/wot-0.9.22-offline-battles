@@ -17,6 +17,7 @@ from test_port_0922_postbattle import (
     lan_server_module as server, lan_client_module as client)
 from gui.mods.offline_lan_0922 import personal_campaign_battle as policy
 from gui.mods.offline_lan_0922 import mission_events
+import bot_tactics_fixture
 
 
 def _camouflage_modules():
@@ -190,7 +191,7 @@ class LT12HT12ReceiptTests(unittest.TestCase):
             self.assertEqual(502, policy._Facts(receipt, None).result(
                 'damageAssistedRadioWhileInvisible'))
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path)
+            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, scout.account_key)
             self.assertEqual(receipt, replay)
             stored = postbattle_store._receipt(replay)

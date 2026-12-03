@@ -9,7 +9,6 @@ from test_port_0922_lan_client_queue import QueueBigWorld
 from gui.mods.offline_lan_0922 import turret_detachment
 from gui.mods.offline_lan_0922 import turret_obstacle_schema as schema
 from gui.mods.offline_lan_0922 import lan_client as client_module
-from gui.mods.offline_lan_0922.authority_worker import AuthorityWorkerLANClient
 from lan_battle_server import SIMULATION_WORKER_AUTHORITY_ID
 
 
@@ -158,11 +157,10 @@ class TurretObstacleServerTests(unittest.TestCase):
         self.assertTrue(publish(state, [proposal()]))
         self.assertEqual(1, len(state.detached_turrets))
 
-    def test_snapshot_loading_and_late_join_replay_the_same_accepted_records(self):
+    def test_snapshot_and_loading_replay_the_same_accepted_records(self):
         state = state_with_wreck()
         self.assertTrue(publish(state, [proposal()]))
         accepted = state._detached_turret_snapshot()
-        self.assertEqual(accepted, state.current_battle_message()['detached_turrets'])
         messages = []
         state.simulation_worker.offer_reliable = lambda row: messages.append(row) or True
         state.simulation_worker.offer_snapshot = lambda row: messages.append(row) or True

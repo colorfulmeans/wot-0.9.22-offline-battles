@@ -118,12 +118,6 @@ class IndexedMeshTests(unittest.TestCase):
         self.assertEqual(1, len(hits))
         self.assertLess(count['triangles'], len(faces))
 
-    def test_export_retains_indexed_geometry_without_acceleration(self):
-        exported = mesh.export_primitive(self.pieces[0])
-        self.assertNotIn('bvh', exported)
-        self.assertEqual(self.pieces[0]['vertices'], exported['vertices'])
-        self.assertEqual(self.pieces[0]['triangles'], exported['triangles'])
-
     def test_connected_hollow_mesh_keeps_two_disjoint_ray_intervals(self):
         # A square tube built from authored surface quads, not a convex hull.
         vertices = tuple((x, y, z) for y in (0., 1.)
@@ -170,10 +164,6 @@ class IndexedMeshTests(unittest.TestCase):
             self.assertEqual((), layouts.resolve_explosion(layout,
                 {'hull': {'point': (0., .5, 0.), 'direction': (0., 0., 1.)}}, .5,
                 mode=mode, cone_cos=.99))
-        signature = layouts.geometry_signature(target, self.pieces[0]['primitive_id'])
-        self.assertEqual(self.pieces[0]['triangles'], signature['triangles'])
-        changed = dict(signature, triangles=signature['triangles'][:-1])
-        self.assertFalse(layouts.compare_geometry_signatures(signature, changed)['synchronized'])
         with self.assertRaises(ValueError):
             store.set_target_geometry(target, (0., 0., 0.), (.1, .1, .1))
         with self.assertRaises(ValueError):

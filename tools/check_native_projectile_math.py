@@ -5,7 +5,6 @@ native driver conformance entrypoint. Does not prove embedded #1513 latency.
 """
 from __future__ import print_function
 
-import math
 import os
 import random
 import struct

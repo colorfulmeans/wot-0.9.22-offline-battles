@@ -79,7 +79,7 @@ class RouteAssignmentEvidenceTests(unittest.TestCase):
         states=[dict(bot['state']) for bot in case.bots]
         states[0]['world_pose']=False
         state=types.SimpleNamespace(round_id=1,bot_planner=p,
-            bot_manifest=case.bots,bot_states={s['id']:s for s in states},
+            bot_manifest=case.manifest,bot_states={s['id']:s for s in states},
             bot_orders={'orders':[dict(id=43,combat_mode='artillery_deploy')]})
         context=dict(bases={'1':[dict(x=4,z=9,radius=50)]},
                      states={'1':dict(invaders=1)},contributors={'1':[dict(kind='bot',id=18)]})

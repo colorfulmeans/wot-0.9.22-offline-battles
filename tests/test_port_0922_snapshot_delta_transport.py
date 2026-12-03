@@ -1,6 +1,5 @@
 import copy
 import json
-import os
 import sys
 import unittest
 from pathlib import Path
@@ -49,7 +48,8 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
             self.assertEqual(1, connection.messages[1]['snapshot_base_seq'])
         finally:
             connection.release.set()
-            player.disconnect()
+            player._mark_disconnected()
+            player._shutdown_transport()
 
     def test_reliable_full_rebases_in_actual_event_and_snapshot_order(self):
         connection = _Connection()
@@ -77,7 +77,8 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
             restored, unused = snapshot_delta.decode(delta, baseline)
             self.assertEqual(snapshot(4, health=50, x=8), restored)
         finally:
-            player.disconnect()
+            player._mark_disconnected()
+            player._shutdown_transport()
 
     def test_delayed_candidate_freezes_nested_caller_state(self):
         connection = _Connection()
@@ -95,7 +96,8 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
             restored, unused = snapshot_delta.decode(connection.messages[0], None)
             self.assertEqual(expected, restored)
         finally:
-            player.disconnect()
+            player._mark_disconnected()
+            player._shutdown_transport()
 
     def test_failed_write_does_not_advance_baseline(self):
         connection = _Connection()
@@ -107,31 +109,6 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
             self.assertFalse(player.offer_snapshot(snapshot(2, health=25)))
         self.assertFalse(player.connected)
         self.assertIs(baseline, player._snapshot_baseline)
-        self.assertEqual(1, player._snapshot_sequence)
-
-    def test_opt_in_wire_profile_reports_actual_completed_payload_bytes(self):
-        connection = _Connection()
-        with mock.patch.dict(os.environ, {'WOT_OFFLINE_COMBAT_PROFILE': '1'}):
-            player = server.Player(1, connection, ('127.0.0.1', 1))
-        player._snapshot_wire_profile[0] = 0.0
-        with mock.patch.object(server.time, 'monotonic', return_value=5.0), \
-                mock.patch.object(server, '_server_log') as log:
-            self.assertTrue(player.offer_snapshot(snapshot(1)))
-        payload_bytes = len((json.dumps(
-            connection.messages[0], separators=(',', ':')) + '\n').encode())
-        self.assertIn('delta=0 full=1 bytes=%d ' % payload_bytes,
-                      log.call_args[0][0])
-        self.assertIn('SNAPSHOT_WIRE role=player endpoint=1 elapsed=5.000',
-                      log.call_args[0][0])
-
-    def test_wire_profile_io_failure_does_not_change_delivery(self):
-        with mock.patch.dict(os.environ, {'WOT_OFFLINE_COMBAT_PROFILE': '1'}):
-            player = server.Player(1, _Connection(), ('127.0.0.1', 1))
-        player._snapshot_wire_profile[0] = 0.0
-        with mock.patch.object(server.time, 'monotonic', return_value=5.0), \
-                mock.patch.object(server, '_server_log', side_effect=OSError('log')):
-            self.assertTrue(player.offer_snapshot(snapshot(1)))
-        self.assertTrue(player.connected)
         self.assertEqual(1, player._snapshot_sequence)
 
     def test_lifecycle_barrier_forces_next_snapshot_full(self):
@@ -213,7 +190,8 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
             self.assertFalse(connection.messages[-1]['snapshot_delta'])
         finally:
             connection.release.set()
-            player.disconnect()
+            player._mark_disconnected()
+            player._shutdown_transport()
 
     def test_page_prepared_before_repair_cannot_hide_missing_prefix(self):
         connection = _Connection()

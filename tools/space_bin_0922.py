@@ -14,10 +14,9 @@ selection covers the 0.9.22 generation.
 
 from __future__ import annotations
 
-import io
 import struct
 from dataclasses import dataclass
-from typing import Dict, Iterable, Tuple
+from typing import Tuple
 
 
 class CompiledSpaceError(ValueError):

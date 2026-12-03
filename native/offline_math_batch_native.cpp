@@ -89,14 +89,14 @@ PyObject *profiled_object_call(NativeCallback family, const char *name,
     return result;
 }
 
-enum Field { ID, X, Y, Z, YAW, PITCH, ROLL, SHAPE, DESCRIPTOR, DIMS, POSITION,
+enum Field { ID, X, Y, Z, YAW, PITCH, ROLL, SHAPE, DESCRIPTOR, POSITION,
     MASS, VX, VY, VZ, PUSH_YAW, GRIP, TRAVERSE_SPEED, TRAVERSE_TORQUE, TEAM,
     ALIVE, IMMOVABLE, IMPULSE, POSITION_FIXED, PH_POWER, PH_POWER_RATIO,
     PH_FORWARD, PH_REVERSE, PH_FRICTION, PH_BRAKE, PH_ROTATION, PH_TERRAIN,
     AIM_YAW, TURRET_YAW, GUN_PITCH, SPEED, VELOCITY, COLLISION_SHAPE,
     DRIVER_POS, DRIVER_HALF_LENGTH, DRIVER_HALF_WIDTH, FIELD_COUNT };
 const char *const field_names[] = {
-    "id", "x", "y", "z", "yaw", "pitch", "roll", "shape", "descriptor", "dims", "position",
+    "id", "x", "y", "z", "yaw", "pitch", "roll", "shape", "descriptor", "position",
     "mass", "vx", "vy", "vz", "push_yaw", "contact_decel", "traverse_speed",
     "traverse_torque", "team", "alive", "immovable", "impulse", "position_fixed",
     "powerW", "nativePowerRatio", "speedFwd", "speedBwd", "specificFriction",
@@ -211,13 +211,6 @@ std::array<double, 4> shape(PyObject *object) {
     PyObject *value = field(object, SHAPE);
     if (!absent(value)) return shape_values(value);
     if (!absent(field(object, DESCRIPTOR))) throw Unsupported();
-    value = field(object, DIMS);
-    if (!absent(value)) {
-        require_sequence(value, 3);
-        PyObject **values = items(value);
-        const double front = number(values[1]), back = number(values[2]);
-        return {{number(values[0]), front < back ? back : front, -.8, 2.}};
-    }
     return {{1.5, 3.5, -.8, 2.}};
 }
 
@@ -366,9 +359,7 @@ PyObject *WOT_CDECL rotation_current(PyObject *,PyObject *args) {
 #include "offline_navigation_query_python.inc"
 #include "offline_simulation_python.inc"
 #include "offline_simulation_control_python.inc"
-#include "offline_simulation_motion_python.inc"
 #include "offline_simulation_weapons_python.inc"
-#include "offline_simulation_navigation_python.inc"
 #include "offline_contact_projection_python.inc"
 #include "offline_world_query_python.inc"
 #include "offline_release_ground_python.inc"
@@ -411,9 +402,7 @@ PyMethodDef methods[] = {
     {"parking_distances", parking_distances, 0x0001, "Exact directed parking-grid shortest distances."},
     WOT_SIMULATION_METHODS
     WOT_SIM_CONTROL_METHODS
-    WOT_SIM_MOTION_METHODS
     WOT_SIM_WEAPON_METHODS
-    WOT_SIM_NAVIGATION_METHODS
     WOT_DESTRUCTIBLE_METHODS
     {"engine_query_filter", engine_query_filter, 0x0001, "Filter current engine contacts within a synchronous native query."},
     {"vis_frontier_frame", vis_frontier_frame, 0x0001, "Publish the complete current sight actor frame."},

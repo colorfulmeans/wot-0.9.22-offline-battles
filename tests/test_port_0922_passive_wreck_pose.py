@@ -21,6 +21,7 @@ class PassiveWreckPoseTests(unittest.TestCase):
         worker._descriptors = {}
         worker._combat_diagnostics = None
         worker._contact_now = 1.0
+        worker._contact_players = ()
         worker._physics_ground_probe = lambda *args: 0.
         worker._contact_motion_bodies = lambda unused: []
         worker._contact_motion_body = lambda state: dict(

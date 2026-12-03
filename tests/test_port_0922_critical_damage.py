@@ -1,4 +1,5 @@
 from pathlib import Path
+import random
 import sys
 import types
 import unittest
@@ -187,8 +188,8 @@ class CriticalDamageTests(unittest.TestCase):
         shell = types.SimpleNamespace(
             kind='ARMOR_PIERCING', damage=(100.0, 120.0), caliber=100.0)
         with mock.patch.dict(sys.modules, {'BigWorld': self.bigworld, 'Math': self.math}), \
-                mock.patch.object(critical_damage.random, 'random', return_value=0.0), \
-                mock.patch.object(critical_damage.random, 'uniform', return_value=120.0):
+                mock.patch.object(random, 'random', return_value=0.0), \
+                mock.patch.object(random, 'uniform', return_value=120.0):
             damage, payload, delta = critical_damage.propose_direct(
                 vehicle, (collision,), object(), object(), 100, shell,
                 attacker_id=2, penetrated=False, with_delta=True)
@@ -331,32 +332,6 @@ class CriticalDamageTests(unittest.TestCase):
             0.12,
             critical_damage._descriptor_value(
                 component, 'fireStartingChance'))
-
-    def test_interior_zone_reads_native_1513_geometry_attributes(self):
-        descriptor = _Strict1513Component(
-            chassis=_Strict1513Component(
-                hullPosition=_Point(0.0, 0.0, 0.0)),
-            hull=_Strict1513Component(
-                turretPositions=(_Point(0.0, 0.0, 2.0),),
-                hitTester=types.SimpleNamespace(bbox=(
-                    _Point(-2.0, -1.0, -3.0),
-                    _Point(2.0, 1.0, 3.0), None))))
-        material = types.SimpleNamespace(
-            vehicleDamageFactor=1.0, armor=20.0)
-        component = _Strict1513Component(itemTypeName='vehicleHull')
-        target = types.SimpleNamespace(
-            typeDescriptor=descriptor, matrix=object())
-        math_module = types.ModuleType('Math')
-        math_module.Vector3 = _Point
-        math_module.Matrix = _IdentityMatrix
-
-        with mock.patch.dict(sys.modules, {'Math': math_module}):
-            zone = critical_damage._offh_interior_zone(
-                target, ((4.0, 1.0, material, component),),
-                _Point(0.0, 0.0, 0.0), _Point(0.0, 0.0, 10.0),
-                descriptor)
-
-        self.assertEqual('hullFront', zone)
 
     def test_internal_layout_build_never_probes_native_mapping_api(self):
         from gui.mods.offline_lan_0922 import internal_geometry
@@ -1807,11 +1782,11 @@ class TrackWheelDamageTests(unittest.TestCase):
         self.bigworld.player = lambda: self.player
         self.bigworld.time = lambda: 12.0
         self.math = types.ModuleType('Math')
-        track_damage.reset_caches()
+        track_damage._bulk_health_cache.clear()
         track_damage.reset_diagnostics()
 
     def tearDown(self):
-        track_damage.reset_caches()
+        track_damage._bulk_health_cache.clear()
         track_damage.reset_diagnostics()
 
     def _apply(self, vehicle, hits, shell=None, uniform=_low_bound,

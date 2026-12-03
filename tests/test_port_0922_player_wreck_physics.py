@@ -4,12 +4,13 @@ import unittest
 from unittest import mock
 import test_port_0922_battle_runtime as f
 from gui.mods.offline_lan_0922 import vehicle_physics, vehicle_stack
+from runtime_bundle_fixture import with_runtime
 
 
 class PlayerWreckPhysicsTests(unittest.TestCase):
     def test_dead_113_continues_falling_after_the_fatal_contact(self):
         runtime=f._runtime()
-        battle=f.BattleRuntime(runtime)
+        battle=with_runtime(f.BattleRuntime(), runtime)
         battle.client=f._Client()
         battle._avatar=runtime.bigworld.avatar
         entity=f._Vehicle(10,f._suspension_descriptor(),f._Vector(),(0,0,0),{'health':0})

@@ -12,8 +12,9 @@ from test_port_0922_mission_events import MissionEventReceiptTests
 from test_port_0922_postbattle import _latest_receipt, postbattle_store
 from test_port_0922_bot_runtime import ServerBotObservationRelayTests
 from gui.mods.offline_lan_0922 import personal_campaign_battle as policy
-from gui.mods.offline_lan_0922 import mission_events
 from test_port_0922_postbattle import lan_server_module as server, lan_client_module as client
+import bot_descriptor_resolvers
+import bot_tactics_fixture
 
 
 class MissionVisibilityPolicyTests(unittest.TestCase):
@@ -155,7 +156,7 @@ class MissionVisibilityReceiptTests(unittest.TestCase):
             self.assertEqual(frozen, receipt['vehicle_compact_descr'])
             self.assertEqual([100., True, 425.], receipt['interactions'][0]['mission_events'][0][4:])
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path)
+            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, player.account_key)
             self.assertEqual(receipt, replay)
             self.assertEqual(frozen, postbattle_store._receipt(replay)['vehicle_compact_descr'])
@@ -224,7 +225,7 @@ class MissionVisibilityReceiptTests(unittest.TestCase):
     def test_worker_observation_uses_the_same_dynamic_radius_as_spotting(self):
         import test_port_0922_bot_runtime as fixture
         runtime = fixture._load().BotRuntime(
-            1, descriptor_resolver=lambda unused: fixture._combat_descriptor())
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: fixture._combat_descriptor()))
         player = fixture._admit_player({
             'id': 2, 'team': 1, 'alive': True, 'x': 0., 'y': 0., 'z': 0.})
         player['effective_params']['spotting']['has_binoculars'] = True

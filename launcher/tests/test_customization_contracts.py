@@ -20,9 +20,7 @@ class ProfileProtectionTests(unittest.TestCase):
             storage._atomic(store.active_path,debug)
             self.assertEqual(storage.contract.default_profile(),store.active())
             with self.assertRaises(storage.contract.TacticsError):store.save(debug)
-            self.assertEqual('Default1',store.unique_name('Default'))
             custom=storage.contract.default_profile('Default1');store.save(custom)
-            self.assertEqual('Default2',store.unique_name('Default'))
             store.save(custom);self.assertEqual(['Default','Default1'],store.names())
     def test_preview_ignores_binary_geometry_and_uses_the_selected_ratio(self):
         from gui.mods.offline_lan_0922 import bot_fittings

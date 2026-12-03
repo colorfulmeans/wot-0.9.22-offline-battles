@@ -8,10 +8,11 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 from gui.mods.offline_lan_0922 import bot_runtime, tank_collision
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
+import bot_descriptor_resolvers
 
 DATA = json.loads((Path(__file__).parent/'fixtures'/'motion_052854.json').read_text())
 
@@ -49,9 +50,10 @@ class MotionReportTests(unittest.TestCase):
         self.assertFalse(tank_collision.swept_body_separated(a,dict(b,shape=None),(0.,0.,-10.)))
 
     def test_amx_consumes_near_point_and_proves_next_fixed_leg_from_actual_hull(self):
-        nav = TerrainNavigator(lambda *args: -6., lambda *args: False)
         d = DATA['amx']; sel=d['selection']; state={}
         current=tuple(d['final']); goal=tuple(sel['goal']); next_point=(current[0],-6.,current[2]-3.)
+        nav = TerrainNavigator(lambda *args: -6., lambda *args: False, baked_graph=baked_flat_graph(
+            (current, goal, next_point, tuple(sel['candidate']), tuple(sel['origin'])), height=-6.))
         with mock.patch.object(nav.grid,'safe_local_target',side_effect=[tuple(sel['candidate']),next_point]) as choose, \
              mock.patch.object(nav.grid,'dry_segment_clear',return_value=True) as proof:
             result=nav._new_local_fallback(12,current,tuple(sel['origin']),goal,10.,(),state)
@@ -62,8 +64,9 @@ class MotionReportTests(unittest.TestCase):
         self.assertLess(state['local_selection']['consumed_anchor']['actual_distance'],1.5)
 
     def test_already_arrived_candidate_feeds_existing_finite_retry(self):
-        nav=TerrainNavigator(lambda *args: 0.,lambda *args:False)
         current=(0.,0.,0.);goal=(30.,0.,0.);state={'request_key':('route',)}
+        nav=TerrainNavigator(lambda *args: 0.,lambda *args:False,
+                             baked_graph=baked_flat_graph((current,goal)))
         with mock.patch.object(nav.grid,'safe_local_target',return_value=(.8,0.,0.)):
             for now in (0.,13.):
                 self.assertEqual(current,nav._new_local_fallback(1,current,current,goal,now,(),state))
@@ -71,7 +74,8 @@ class MotionReportTests(unittest.TestCase):
         self.assertTrue(nav._local_retry_stalled(state,current,goal,13.,True))
 
     def test_reached_path_target_does_not_renew_macro_deadline_forever(self):
-        nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
+        nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                             baked_graph=baked_flat_graph(((0.,0.,0.),(30.,0.,0.))))
         state=dict(last_target=(.8,0.,0.), path_key=('route',), index=0)
         for now in (0.,1.,2.,3.):
             nav._observe_macro_progress(1,state,(0.,0.,0.),(30.,0.,0.),now)
@@ -79,9 +83,9 @@ class MotionReportTests(unittest.TestCase):
 
     def test_connector_refusal_and_deferred_query_keep_distinct_receipts(self):
         for reply, deferred in ((True,False),('deferred',True)):
-            nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
             state={};current=(0.,0.,0.);origin=(-1.,0.,0.);goal=(30.,0.,0.)
-            nav.grid.prebaked=True
+            nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                                 baked_graph=baked_flat_graph((current,origin,goal)))
             with mock.patch.object(nav.grid,'safe_local_target',return_value=(3.,0.,0.)), \
                  mock.patch.object(nav.grid,'_baked_cell_height',return_value=0.), \
                  mock.patch.object(nav.grid,'_baked_neighbours',return_value=[]), \
@@ -92,8 +96,9 @@ class MotionReportTests(unittest.TestCase):
             self.assertEqual(deferred,state['local_selection']['connector_deferred'])
 
     def test_foch_height_rounding_keeps_start_and_deadline_but_real_new_leg_resets(self):
-        nav=TerrainNavigator(lambda *args:0.,lambda *args:False)
         state={};goal=(360.648,0.,-154.437)
+        nav=TerrainNavigator(lambda *args:0.,lambda *args:False,
+                             baked_graph=baked_flat_graph(((56.,0.,29.),(62.,0.,30.),goal)))
         for n,y in enumerate((-.46952366828918457,-.46952342987060547,-.46952390670776367)*10):
             nav._remember_local_fallback((59.755001068115234,y,30.1200008392334),goal,state,
                 (56.+n*.001,0.,29.),100.+n)
@@ -113,7 +118,7 @@ class MotionReportTests(unittest.TestCase):
             half_length=d['shape'][1],half_width=d['shape'][0],
             pose_sample=(pos[0],pos[2],r['sample_yaw']),_basic_slope_basis_yaw=r['sample_yaw'],
             _slope_pose_target=(pitch,roll),speed=0.)
-        runtime=bot_runtime.BotRuntime(1);runtime._descriptors[12]={}
+        runtime=bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers());runtime._descriptors[12]={}
         runtime._suspension_params[12]=None
         points={p['name']:p['ground'] for p in d['support_evidence']['points']}
         runtime._ground_probe_at=mock.Mock(side_effect=[points[k] for k in ('front','rear','right','left')])

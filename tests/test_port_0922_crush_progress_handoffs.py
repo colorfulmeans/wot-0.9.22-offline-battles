@@ -1,5 +1,4 @@
 """Crush preview transactions and bounded local-action progress handoffs."""
-import copy
 import math
 import types
 import unittest
@@ -7,6 +6,7 @@ from unittest import mock
 import test_port_0922_local_action_sweep as sweep_tests
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from gui.mods.offline_lan_0922 import battle_runtime as battle_module
+import bot_descriptor_resolvers
 
 
 class CrushPreviewTests(unittest.TestCase):
@@ -74,7 +74,7 @@ class CrushPreviewTests(unittest.TestCase):
                 battle,state,td=self.setup_motion(dict(status='crushed',
                     requires_commit=True,accepted_now=False,kinds='falling',
                     token=((33405,77,None),)))
-                runtime=BotRuntime(1,motion_resolver=battle._resolve_bot_motion)
+                runtime=BotRuntime(1, **bot_descriptor_resolvers.resolvers(),motion_resolver=battle._resolve_bot_motion)
                 state['movement_dir']=int(sign)
                 with mock.patch.object(battle_module.world_collision,
                         'check_horizontal_collision',return_value='clear'):
@@ -93,7 +93,7 @@ class CrushPreviewTests(unittest.TestCase):
         for enabled in (False,True):
             for result in ('clear','crushed','soft','hard','commit_required','invalid'):
                 with self.subTest(enabled=enabled,result=result):
-                    runtime=BotRuntime(1,motion_resolver=mock.Mock(return_value=result))
+                    runtime=BotRuntime(1, **bot_descriptor_resolvers.resolvers(),motion_resolver=mock.Mock(return_value=result))
                     state=dict(id=8,yaw=.4)
                     if result=='invalid' or (enabled and result=='commit_required'):
                         with self.assertRaises(RuntimeError):

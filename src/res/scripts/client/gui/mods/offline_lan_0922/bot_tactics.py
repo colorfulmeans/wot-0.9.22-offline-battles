@@ -435,8 +435,6 @@ def digest(raw):
 
 
 def load(path):
-    if not path:
-        return empty()
     try:
         with io.open(path, 'rb') as stream:
             data = stream.read(MAX_BYTES + 1)

@@ -34,11 +34,6 @@ _CATALOG_POINT_EPSILON = 0.075
 _SHOT_RAY_EPSILON = 1.0e-4
 _SOFT_STATIC_MAX_SKIPS = 4
 _FALLING_REFRESH_SECONDS = 1.0 / 60.0
-_DIAGNOSTICS_ENABLED = False
-_DIAGNOSTIC_EMIT_SECONDS = 0.25
-_DIAGNOSTIC_CHUNK_LIMIT = 24
-_DIAGNOSTIC_PENDING_LIMIT = 4
-_DIAGNOSTIC_CONTACT_LIMIT = 32
 _ISOLATION_LOG_TYPE_LIMIT = 14
 # Bounded per-chunk cache of the exact native item-name mapping.
 _ITEM_NAME_CHUNK_CACHE_LIMIT = 64
@@ -49,7 +44,6 @@ _ITEM_NAME_QUERY_BUDGET = 16
 _EMPTY_CONTACT_RECEIPT_LIMIT = 512
 _EMPTY_PROXIMITY_RECEIPT_LIMIT = 512
 _destructible_catalog = None
-_diagnostic_writer = None
 
 # Server-side values pinned by #1513 ``scripts/destructibles.xml``.  The
 # release client does not load these fields outside development builds.  Each
@@ -1236,182 +1230,12 @@ def _live_filename_identity_1513(area_destructibles, raw_filename,
 	return 'conflict', live_kind
 
 
-def set_diagnostics(enabled, writer=None):
-	"""Enable bounded #1513 destructible diagnostics for measurement builds."""
-	global _DIAGNOSTICS_ENABLED, _diagnostic_writer
-	_DIAGNOSTICS_ENABLED = bool(enabled)
-	_diagnostic_writer = writer
-	globals().pop('g_offh_destr_diagnostics', None)
-
-
 def _diagnostic_time_1513():
 	try:
 		import BigWorld
 		return float(BigWorld.time())
 	except (AttributeError, ImportError, TypeError, ValueError):
 		return 0.0
-
-
-def _diagnostic_flush_1513(now=None):
-	if not _DIAGNOSTICS_ENABLED:
-		return
-	state = globals().get('g_offh_destr_diagnostics')
-	if not state or not state['queue']:
-		return
-	if now is None:
-		now = _diagnostic_time_1513()
-	if float(now) < state['next_emit']:
-		return
-	line = state['queue'].pop(0)
-	try:
-		writer = _diagnostic_writer
-		if writer is None:
-			import sys
-			writer = sys.stdout.write
-		writer('[Offline LAN 0.9.22] DESTR %s\n' % line)
-	except Exception:
-		# Diagnostics are observational.  A closed stdout stream must not change
-		# movement, destruction or authority state.
-		state['queue'] = []
-		state['disabled'] = True
-		return
-	state['next_emit'] = float(now) + _DIAGNOSTIC_EMIT_SECONDS
-
-
-def _diagnostic_enqueue_1513(category, key, fields, now=None):
-	"""Queue one bounded line; never query the engine or log per frame/slot."""
-	if not _DIAGNOSTICS_ENABLED:
-		return
-	state = globals().setdefault('g_offh_destr_diagnostics', {
-		'queue': [], 'seen_chunks': set(), 'seen_pending': set(),
-		'seen_contacts': set(),
-		'next_emit': 0.0, 'disabled': False,
-	})
-	if state.get('disabled'):
-		return
-	_diagnostic_flush_1513(now)
-	seen_name = (
-		'seen_chunks' if category == 'chunk' else
-		'seen_pending' if category == 'chunk_pending' else
-		'seen_contacts')
-	seen = state[seen_name]
-	if key in seen:
-		return
-	limit = (
-		_DIAGNOSTIC_CHUNK_LIMIT if category == 'chunk' else
-		_DIAGNOSTIC_PENDING_LIMIT if category == 'chunk_pending' else
-		_DIAGNOSTIC_CONTACT_LIMIT)
-	if len(seen) >= limit:
-		return
-	seen.add(key)
-	parts = ['chunk' if category == 'chunk_pending' else category]
-	for name, value in fields:
-		text = str(value).replace('\n', '?').replace('\r', '?')
-		parts.append('%s=%s' % (name, text))
-	line = ' '.join(parts)
-	if category == 'contact':
-		state['queue'].insert(0, line)
-	else:
-		state['queue'].append(line)
-	_diagnostic_flush_1513(now)
-
-
-def _diagnostic_slot_1513(chunk_id, item_index):
-	state = globals().get('g_offh_tree_state', {})
-	registry = state.get('chunks', {}).get(int(chunk_id), {})
-	return registry.get('slot_diagnostics', {}).get(int(item_index))
-
-
-def _diagnostic_counts_1513(values):
-	counts = {}
-	for value in values:
-		counts[value] = counts.get(value, 0) + 1
-	return ','.join('%s:%s' % (key, counts[key]) for key in sorted(counts)) \
-		or '-'
-
-
-def _diagnostic_chunk_1513(chunk_id, native_count, names, item_names,
-		names_status, registry):
-	"""Emit one aggregate after a complete first scan of a streamed chunk."""
-	if not _DIAGNOSTICS_ENABLED:
-		return
-	slots = registry['slot_diagnostics']
-	ordered = [slots[index] for index in sorted(slots)]
-	signatures = [slot['signature_state'] for slot in ordered]
-	results = [slot['result'] for slot in ordered]
-	effects = [slot['effect_category'] for slot in ordered
-		if slot['effect_category'] != '-']
-	registered = [result[len('registered_'):] for result in results
-		if result.startswith('registered_')]
-	_diagnostic_enqueue_1513('chunk', ('ready', int(chunk_id)), (
-		('chunk', int(chunk_id)),
-		('slots', int(native_count)),
-		('names', len(names)),
-		('named_items', -1 if item_names is None else len(item_names)),
-		('names_status', str(names_status)),
-		('named', sum(1 for slot in ordered if slot['raw'] == 'named')),
-		('blank', sum(1 for slot in ordered if slot['raw'] == 'blank')),
-		('name_mismatch', sum(
-			1 for slot in ordered if slot.get('raw_mismatch'))),
-		('name_conflict', sum(
-			1 for slot in ordered if slot.get('raw_conflict'))),
-		('v4_unique', signatures.count('unique')),
-		('v4_ambig', signatures.count('ambig')),
-		('v4_miss', signatures.count('miss')),
-		('effects', _diagnostic_counts_1513(effects)),
-		('registered', _diagnostic_counts_1513(registered)),
-		('boxes', sum(slot['boxes'] for slot in ordered)),
-		('rejects', _diagnostic_counts_1513(
-			result for result in results
-			if not result.startswith('registered_'))),
-	))
-
-
-def _diagnostic_chunk_pending_1513(stage, chunk_id, native_count=None):
-	fields = [('chunk', int(chunk_id)), ('state', stage)]
-	if native_count is not None:
-		fields.append(('slots', int(native_count)))
-	_diagnostic_enqueue_1513(
-		'chunk_pending', (stage, int(chunk_id)), fields)
-
-
-def _diagnostic_contact_1513(stage, chunk_id=None, item_index=None,
-		point=None, fields=(), now=None):
-	if not _DIAGNOSTICS_ENABLED:
-		return
-	if chunk_id is None or item_index is None:
-		if point is None:
-			cell = ('unknown',)
-		else:
-			cell = (int(float(point.x) // 2.0),
-				int(float(point.y) // 2.0), int(float(point.z) // 2.0))
-		key = (stage,) + cell
-		base = [('stage', stage), ('identity', 'none'), ('cell', cell)]
-	else:
-		chunk_id = int(chunk_id)
-		item_index = int(item_index)
-		key = (stage, chunk_id, item_index)
-		base = [('stage', stage), ('chunk', chunk_id), ('item', item_index)]
-		slot = _diagnostic_slot_1513(chunk_id, item_index)
-		if slot is not None:
-			base.extend((
-				('raw', slot.get('raw', '-')),
-				('sig', slot.get('signature_state', '-')),
-				('effect', slot.get('effect_category', '-')),
-				('registered', slot.get('result', '-')),
-				('boxes', slot.get('boxes', 0)),
-			))
-	_diagnostic_enqueue_1513('contact', key, base + list(fields), now)
-
-
-def _diagnostic_static_recast_1513(cleared, now=None):
-	last = globals().pop('g_offh_destr_diag_last_static', None)
-	if last is None:
-		return
-	chunk_id, item_index, fields = last
-	_diagnostic_contact_1513(
-		'static_recast_clear' if cleared else 'static_recast_blocked',
-		chunk_id, item_index, fields=fields, now=now)
 
 
 def _clear_runtime_registry(preserve_spatial_batch=False):
@@ -1443,7 +1267,6 @@ def _clear_runtime_registry(preserve_spatial_batch=False):
 			'g_offh_destr_name_unresolved_slots',
 			'g_offh_destr_isolation_logs',
 			'g_offh_destr_isolation_log_capped',
-			'g_offh_destr_diagnostics', 'g_offh_destr_diag_last_static',
 			'g_offh_destr_contact_diagnostic_times',
 			'g_offh_destr_crush_gate_times',
 			'g_offh_destr_spatial_revision',
@@ -2002,17 +1825,6 @@ def _spatial_chunk_signature_1513(chunk_ids):
 		'g_offh_destr_spatial_chunk_generations', {})
 	return tuple((int(chunk_id), int(chunk_generations.get(
 		int(chunk_id), 0))) for chunk_id in sorted(chunk_ids))
-
-
-def _receipt_cache_get_1513(name, key):
-	state = globals().get(name)
-	if not isinstance(state, dict):
-		_receipt_stat_1513('%s_misses' % _receipt_prefix_1513(name))
-		return None
-	value = state.get('entries', {}).get(key)
-	_receipt_stat_1513('%s_%s' % (
-		_receipt_prefix_1513(name), 'hits' if value is not None else 'misses'))
-	return value
 
 
 def _receipt_cache_put_1513(name, key, value, limit):
@@ -3477,11 +3289,6 @@ def _structure_module_may_retain_native_collision_1513(
 		for index in record.get('retained_collision_boxes') or ())
 
 
-def structure_collision_swap_required(token):
-	"""Compatibility seam: native geometry, never a timer, decides movement."""
-	return False
-
-
 def note_destroyed(kind, chunkID, itemIndex, matKind=None, now=None):
 	"""Track native replacement geometry or falling matrices after destruction."""
 	if kind == 'tree':
@@ -3829,20 +3636,6 @@ def _catalog_candidate_on_ray_1513(
 	return None
 
 
-def _catalog_retains_collision_1513(candidate):
-	"""Whether this exact module has a solid compiled destroyed replacement."""
-	record = (_destructible_catalog or {}).get('resources', {}).get(
-		_normalized_filename(candidate[3]))
-	if not record or not record.get('retained_collision_boxes'):
-		return False
-	if record['kind'] == 'structure':
-		return _structure_module_may_retain_native_collision_1513(
-			candidate[0], candidate[1], candidate[2])
-	instance = globals().get('g_offh_destr_instances', {}).get(candidate[:2], {})
-	index = instance.get('box_index', 0 if len(record['boxes']) == 1 else None)
-	return index in record['retained_collision_boxes']
-
-
 def _planning_catalog_candidate_1513(spaceID, hit_point, segment_start,
 		segment_end, recast_budget=None, prefer_destroyed=False,
 		excluded_keys=(), allow_overlaps=False):
@@ -3972,64 +3765,6 @@ def _soft_static_original_filter_1513(excluded_keys):
 		return (identity + (surface[0],) not in excluded_keys and
 			identity + (None,) not in excluded_keys)
 	return keep_original
-
-
-def planning_support_below_soft_roof(spaceID, segment_start, segment_end,
-		collision, maximum_y, vel, td, kinetic_speed=None, recast_budget=None,
-		ignore_destructibles=False):
-	"""Recheck an unreachable crushable roof without changing physical support.
-
-	Only the approach probe uses this: a roof above its existing climb envelope
-	is not the terrain the tank would climb. Keep the original column and mask,
-	filter each exact crushable original material, then test the real ground
-	below. Reachable decks, unproved roofs and non-crushable geometry retain
-	the original result; the later hull contact still owns destruction.
-	With ``ignore_destructibles`` the planner removes original destructible
-	materials, including low roofs, without requiring a catalog or identity.
-	"""
-	if ignore_destructibles:
-		return _planning_clear_destructible_surfaces_1513(
-			spaceID, segment_start, segment_end, collision, recast_budget,
-			query_name='native.destructible.planning_ground')
-	if _destructible_catalog is None or td is None:
-		return collision
-	import BigWorld
-	import Math
-	current_hit = collision
-	excluded_keys = set()
-	authority = _get_destr_authority()
-	for unused in range(_SOFT_STATIC_MAX_SKIPS):
-		if current_hit is None or float(current_hit[0].y) <= maximum_y:
-			return current_hit
-		hit_point = current_hit[0]
-		candidate = _planning_catalog_candidate_1513(
-			spaceID, hit_point, segment_start, segment_end, recast_budget,
-			excluded_keys=excluded_keys)
-		if candidate == 'deferred':
-			return 'deferred'
-		if candidate is not None and candidate != 'deferred' and railway_vehicle_resource(candidate[3]):
-			return current_hit
-		if candidate is None:
-			return current_hit
-		mat_info = _synthetic_mat_info(candidate + ((
-			float(hit_point.x), float(hit_point.y), float(hit_point.z)),), Math)
-		if not (authority.is_destroyed(*candidate[:3]) or
-				_stock_crushable_1513(mat_info, vel, td, candidate[5]) or
-				(kinetic_speed is not None and _stock_crushable_1513(
-					mat_info, kinetic_speed, td, candidate[5]))):
-			return current_hit
-		if recast_budget is not None:
-			if not recast_budget or int(recast_budget[0]) <= 0:
-				return 'deferred'
-			recast_budget[0] = int(recast_budget[0]) - 1
-		excluded_keys.add(candidate[:3])
-		current_hit = observed_ray(
-			'native.destructible.planning_ground', BigWorld.wg_collideSegment,
-			spaceID, segment_start, segment_end, VEHICLE_SKIP_FLAGS,
-			_soft_static_original_filter_1513(excluded_keys))
-	# The fixed layer bound is not a transient budget deferral. Preserve the
-	# final measured surface so the caller can reject/reroute a deep stack.
-	return current_hit
 
 
 def _catalog_soft_static_path(spaceID, segment_start, segment_end,
@@ -4344,27 +4079,6 @@ def _live_broken_collision_filter_1513(members, accepted_trees=()):
 	member_ids = frozenset((int(chunk_id), int(item_index))
 		for chunk_id, item_index in members)
 
-	def keep_native_surface(hit, identity):
-		if _DIAGNOSTICS_ENABLED and globals().get('g_offh_destr_pending'):
-			# This diagnostic is once per identity. Do not rescan the pending
-			# ledger for every native candidate after its line was admitted.
-			diagnostics = globals().get('g_offh_destr_diagnostics', {})
-			if (diagnostics.get('disabled') or
-					('native_motion_keep', identity[0], identity[1]) in
-					diagnostics.get('seen_contacts', ()) or
-					len(diagnostics.get('seen_contacts', ())) >=
-					_DIAGNOSTIC_CONTACT_LIMIT):
-				return True
-			now = _diagnostic_time_1513()
-			pending = tuple(sorted(key for key, deadline in
-				globals().get('g_offh_destr_pending', {}).items()
-				if key[:2] in member_ids and now < deadline))
-			if pending:
-				_diagnostic_contact_1513(
-					'native_motion_keep', identity[0], identity[1],
-					fields=(('hit', tuple(hit)), ('pending', pending[:8])), now=now)
-		return True
-
 	def reject_broken_skin(*hit):
 		try:
 			identity = (int(hit[3]), int(hit[2]))
@@ -4372,11 +4086,11 @@ def _live_broken_collision_filter_1513(members, accepted_trees=()):
 			return True
 		if (isinstance(hit[0], _INTEGER_TYPES) and
 				87 <= hit[0] <= 100):
-			return keep_native_surface(hit, identity)
+			return True
 		if identity in accepted_trees:
 			accepted = True
 		elif identity not in member_ids or not callable(destroyed_keys):
-			return keep_native_surface(hit, identity)
+			return True
 		else:
 			mat_kind = hit[0]
 			predicted = globals().get('g_offh_destr_speculative', set())
@@ -4385,11 +4099,11 @@ def _live_broken_collision_filter_1513(members, accepted_trees=()):
 			accepted = mat_kind in broken or None in broken
 			if (None in broken and
 					_native_fragile_replacement_surface_1513(identity, mat_kind)):
-				return keep_native_surface(hit, identity)
+				return True
 			if (not accepted and
 					identity + (mat_kind,) not in predicted and
 					identity + (None,) not in predicted):
-				return keep_native_surface(hit, identity)
+				return True
 		globals()['g_offh_destr_ground_skips'] = globals().get(
 			'g_offh_destr_ground_skips', 0) + 1
 		return False
@@ -4989,12 +4703,6 @@ def take_ground_skip_count():
 	return int(count)
 
 
-def _catalog_pending_at_hull(pos, yaw, vel, td, now, dt=0.04,
-		motion_yaw=None, pitch=0.0, roll=0.0):
-	"""Compatibility seam: a visual hiding window never holds the hull."""
-	return False
-
-
 def _unidentified_hull_contact_1513(unresolved, vehicle_box, authority):
 	"""Return whether an unidentified streamed model still fills the sweep."""
 	for identity, boxes in unresolved:
@@ -5040,53 +4748,41 @@ def _catalog_hull_contact(pos, yaw, vel, td, dt=0.04,
 
 
 def _catalog_motion_result(status, token=None, accepted_now=False,
-		used_kinetic_speed=False, return_status=False, return_detail=False,
-		kinds=None, requires_commit=None):
-	"""Keep the legacy status seam while exposing an exact commit receipt."""
-	if return_detail:
-		result = {
-			'status': status,
-			'token': tuple(sorted(token or ())) or None,
-			'accepted_now': bool(accepted_now),
-			'used_kinetic_speed': bool(used_kinetic_speed),
-			'kinds': ','.join(sorted(kinds or ())) or '-',
-		}
-		if requires_commit is not None:
-			result['requires_commit'] = bool(requires_commit)
-		return result
-	# ``approach`` is meaningful only to the combined world+catalog resolver.
-	# Older callers must continue to fail closed on a non-contact lookahead.
-	legacy_status = 'hard' if status == 'approach' else status
-	return legacy_status if return_status else legacy_status != 'clear'
+		used_kinetic_speed=False, kinds=None, requires_commit=None):
+	"""Return the exact commit receipt of one catalog motion sweep."""
+	result = {
+		'status': status,
+		'token': tuple(sorted(token or ())) or None,
+		'accepted_now': bool(accepted_now),
+		'used_kinetic_speed': bool(used_kinetic_speed),
+		'kinds': ','.join(sorted(kinds or ())) or '-',
+	}
+	if requires_commit is not None:
+		result['requires_commit'] = bool(requires_commit)
+	return result
 
 
 @observed('destructible.motion')
 def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
-		return_status=False, dt=0.04, kinetic_speed=None,
-		return_detail=False, kinetic_commit=False, commit_enabled=True,
+		dt=0.04, kinetic_speed=None, kinetic_commit=False, commit_enabled=True,
 		proposal_only=False, motion_yaw=None, pitch=0.0, roll=0.0,
 		travel_reach=None, spawn_overlap=False):
 	"""Resolve exact streamed OBB contact before committing local movement."""
 	if spawn_overlap and (float(vel) != 0.0 or proposal_only):
 		raise ValueError('spawn overlap resolution is stationary and authority-only')
-	if proposal_only and (not return_detail or not kinetic_commit):
+	if proposal_only and not kinetic_commit:
 		raise ValueError(
-			'catalog motion proposals require detail and kinetic classification')
-	_diagnostic_flush_1513(now)
+			'catalog motion proposals require kinetic classification')
 	# Native acceptance already decided collision. Keep transport retries in
 	# their frozen ledger; a delayed event must not hold this or another hull.
 	_retry_catalog_publications_1513(spaceID)
 	if _destructible_catalog is None:
 		return _catalog_motion_result(
-			'clear',
-			return_status=return_status, return_detail=return_detail,
-			requires_commit=False if proposal_only else None)
+			'clear', requires_commit=False if proposal_only else None)
 	bbox = _vehicle_body_bbox(td)
 	if bbox is None:
 		return _catalog_motion_result(
-			'clear',
-			return_status=return_status, return_detail=return_detail,
-			requires_commit=False if proposal_only else None)
+			'clear', requires_commit=False if proposal_only else None)
 	import Math
 	auth = _get_destr_authority()
 	_refresh_destroyed_falling_instances_1513(spaceID, auth, now)
@@ -5121,9 +4817,7 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 		unresolved, vehicle_box, auth)
 	if not candidates and not unidentified:
 		return _catalog_motion_result(
-			'clear',
-			return_status=return_status, return_detail=return_detail,
-			requires_commit=False if proposal_only else None)
+			'clear', requires_commit=False if proposal_only else None)
 
 	grouped = {}
 	for candidate in candidates:
@@ -5186,9 +4880,6 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 				crushed = True
 				if contact_candidate:
 					exact_token.add(key)
-				_diagnostic_contact_1513(
-					'swept_destroyed', chunk_id, item_index,
-					fields=(('kind', kind), ('mat', mat_kind)), now=now)
 				continue
 			active.append((candidate, contact_candidate))
 
@@ -5232,12 +4923,6 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 					kinetic = True
 			else:
 				blocked = True
-			_diagnostic_contact_1513(
-				('swept_kinetic_hold' if cap_crushable else
-				'swept_kinetic_reject'), chunk_id, item_index,
-				fields=(('kind', kind), ('mat', mat_kind),
-					('speed', '%.3f' % float(vel)),
-					('scale', '%.5f' % float(candidate[5]))), now=now)
 
 	accepted_now = False
 	used_kinetic_speed = False
@@ -5280,9 +4965,6 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 			blocked = True
 			continue
 		if not accepted:
-			_diagnostic_contact_1513('swept_native_reject',chunk_id,item_index,
-				fields=(('kind',kind),('mat',mat_kind),('resource',candidate[3]),
-					('speed','%.3f' % float(gate_speed))),now=now)
 			raise RuntimeError(
 				'native catalog contact destroy was not accepted: '
 				'chunk=%s item=%s' % (chunk_id, item_index))
@@ -5301,10 +4983,6 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 				point, yaw, vel, now))
 		accepted_now = True
 		used_kinetic_speed = used_kinetic_speed or used_cap
-		_diagnostic_contact_1513(
-			'swept_native_accept', chunk_id, item_index,
-			fields=(('kind', kind), ('mat', mat_kind),
-				('speed', '%.3f' % float(gate_speed))), now=now)
 		crushed = True
 
 	status = ('hard' if blocked else
@@ -5334,8 +5012,7 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 		except Exception:
 			pass
 	return _catalog_motion_result(
-		status, exact_token, accepted_now,
-		used_kinetic_speed, return_status, return_detail, contact_kinds,
+		status, exact_token, accepted_now, used_kinetic_speed, contact_kinds,
 		requires_commit if proposal_only else None)
 
 
@@ -5345,7 +5022,7 @@ def _catalog_motion_proposal(spaceID, pos, yaw, vel, td, now,
 	"""Return a mutation-free exact hull-sweep proposal for worker review."""
 	return _catalog_motion_blocked(
 		spaceID, pos, yaw, vel, td, now, dt=dt,
-		kinetic_speed=kinetic_speed, return_detail=True,
+		kinetic_speed=kinetic_speed,
 		kinetic_commit=True, commit_enabled=True, proposal_only=True,
 		motion_yaw=motion_yaw, pitch=pitch, roll=roll,
 		travel_reach=travel_reach)
@@ -6464,7 +6141,6 @@ def _tree_motion_proposal(
 		spaceID, start_pos, start_yaw, end_pos, end_yaw, speed, td, now,
 		dt=0.04, geometry_positions=None):
 	"""Return a mutation-free exact tree token for a continuous hull sweep."""
-	_diagnostic_flush_1513(now)
 	status, candidates, active, unused_chunk_status, isolated_hits = (
 		_tree_motion_resolution_1513(
 		spaceID, start_pos, start_yaw, end_pos, end_yaw, speed, td, now, dt,
@@ -6992,11 +6668,6 @@ def _fell_trees_near(
 			if registry is None:
 				combat_count('destructible_body_unregistered_chunk')
 				if _native_count is None:
-					if _destructible_isolated_1513(cid):
-						continue
-					if cid == _current_cid:
-						_diagnostic_chunk_pending_1513(
-							'count_pending', cid)
 					# ``game.wg_onChunkLoad`` has not admitted this chunk yet. Do not
 					# infer a count from the possibly compacted name list, whose length is only
 					# a lower bound; retry after the native streaming callback
@@ -7007,9 +6678,6 @@ def _fell_trees_near(
 				_names, _names_status = _chunk_native_name_list_1513(
 					BigWorld, spaceID, cid, _native_count)
 				if _names_status == 'pending':
-					if cid == _current_cid:
-						_diagnostic_chunk_pending_1513(
-							'names_pending', cid, _native_count)
 					continue # chunk not streamed in yet; retry next tick
 				if _names is None:
 					continue
@@ -7021,9 +6689,6 @@ def _fell_trees_near(
 					BigWorld, AreaDestructibles, spaceID, cid,
 					_native_count, _names)
 				if _names_status == 'pending_alignment':
-					if cid == _current_cid:
-						_diagnostic_chunk_pending_1513(
-							'name_alignment_pending', cid, _native_count)
 					continue
 				if (_item_names is None or
 						_destructible_isolated_1513(cid)):
@@ -7031,8 +6696,7 @@ def _fell_trees_near(
 				registry = {
 					'bins': {}, 'extended_bins': {}, 'count': 0,
 					'native_count': _native_count,
-					'max_radius': 0.0, 'slot_diagnostics': {},
-					'tree_health': {},
+					'max_radius': 0.0, 'tree_health': {},
 				}
 				_retry_registry = False
 				try:
@@ -7071,19 +6735,6 @@ def _fell_trees_near(
 							continue
 						_raw_filename = _item_names.get(_ti) or ''
 						_raw_normalized = _normalized_filename(_raw_filename)
-						_slot_diag = {
-							'raw': ('named' if _raw_normalized else 'blank'),
-							'signature_state': 'none',
-							'effect_category': '-',
-							'result': 'pending',
-							'boxes': 0,
-							'raw_mismatch': False,
-							'raw_conflict': False,
-						}
-						# Retained for the whole battle, one dict per native slot
-						# including every tree, so only keep it when a reader exists.
-						if _DIAGNOSTICS_ENABLED:
-							registry['slot_diagnostics'][_ti] = _slot_diag
 						if _is_active_falling:
 							# A falling item's live matrix is no longer its catalog
 							# placement and can even quantize to another valid resource.
@@ -7093,10 +6744,8 @@ def _fell_trees_near(
 								spaceID, cid, _ti, Math)
 							if _initial_matrix is None:
 								if _destructible_isolated_1513(cid, _ti):
-									_slot_diag['result'] = 'isolated'
 									continue
 								_retry_registry = True
-								_slot_diag['result'] = 'native_matrix_pending'
 								continue
 							try:
 								_signature, _located = (
@@ -7106,7 +6755,6 @@ def _fell_trees_near(
 								_isolate_destructible_1513(
 									'falling_initial_matrix', cid, _ti,
 									detail=error)
-								_slot_diag['result'] = 'isolated'
 								continue
 						else:
 							try:
@@ -7117,7 +6765,6 @@ def _fell_trees_near(
 								_isolate_destructible_1513(
 									'native_matrix_signature', cid, _ti,
 									detail=error)
-								_slot_diag['result'] = 'isolated'
 								continue
 						_tree_slot = ((_destructible_catalog or {}).get(
 							'tree_instances', {}).get((int(cid), int(_ti))))
@@ -7140,17 +6787,13 @@ def _fell_trees_near(
 								_destructible_catalog.get('has_instance_index')):
 							if _signature in _destructible_catalog[
 									'ambiguous_instances']:
-								_slot_diag['signature_state'] = 'ambig'
 								# Multiple native identities have exactly the same
 								# matrix. No native slot may select one without
 								# guessing, even when it owns a name.
 								_isolate_destructible_1513(
 									'catalog_signature_ambiguous', cid, _ti,
 									detail='signature=%r' % (_signature,))
-								_slot_diag['result'] = 'isolated'
 								continue
-							_slot_diag['signature_state'] = (
-								'unique' if _located is not None else 'miss')
 							if _located is None and not _raw_normalized:
 								# An unnamed item needs the catalog placement as its
 								# only resource identity.  Without one, canonical replay
@@ -7158,7 +6801,6 @@ def _fell_trees_near(
 								_isolate_destructible_1513(
 									'catalog_signature_miss', cid, _ti,
 									detail='unnamed signature=%r' % (_signature,))
-								_slot_diag['result'] = 'isolated'
 								continue
 						_instance_box_index = None
 						if _located is not None:
@@ -7173,7 +6815,6 @@ def _fell_trees_near(
 								_isolate_destructible_1513(
 									'wire_identity_mismatch', _baked_wire[0],
 									_baked_wire[1], detail=_wire_detail)
-								_slot_diag['result'] = 'isolated'
 								continue
 							_located_kind = _destructible_catalog['resources'][
 								_located['filename']]['kind']
@@ -7182,8 +6823,6 @@ def _fell_trees_near(
 									AreaDestructibles, _raw_filename,
 									_raw_normalized, _located['filename'],
 									_located_kind))
-							if _name_class not in ('none', 'match'):
-								_slot_diag['raw_mismatch'] = True
 							_name_detail = (
 								'native=%s catalog=%s native_kind=%s '
 								'catalog_kind=%s names=%s' % (
@@ -7200,8 +6839,6 @@ def _fell_trees_near(
 								_isolate_destructible_1513(
 									'filename_identity_conflict', cid, _ti,
 									detail=_name_detail)
-								_slot_diag['raw_conflict'] = True
-								_slot_diag['result'] = 'isolated'
 								continue
 							_catalog_record = _destructible_catalog[
 								'resources'][_located['filename']]
@@ -7223,7 +6860,6 @@ def _fell_trees_near(
 										'catalog_signature_miss', cid, _ti,
 										detail='filename=%s signature=%r' % (
 											_raw_normalized, _signature))
-									_slot_diag['result'] = 'isolated'
 									continue
 						try:
 							desc = AreaDestructibles.g_cache.getDescByFilename(
@@ -7231,7 +6867,6 @@ def _fell_trees_near(
 						except Exception as error:
 							_isolate_destructible_1513(
 								'native_descriptor', cid, _ti, detail=error)
-							_slot_diag['result'] = 'isolated'
 							continue
 						if desc is None:
 							# This item's own exact native name has no client
@@ -7244,16 +6879,12 @@ def _fell_trees_near(
 									 'catalog_descriptor'),
 									cid, _ti,
 									detail='named filename has no descriptor')
-								_slot_diag['result'] = 'isolated'
-								continue
-							_slot_diag['result'] = 'desc_missing'
 							continue
 						try:
 							typ = desc['type']
 						except Exception as error:
 							_isolate_destructible_1513(
 								'native_descriptor', cid, _ti, detail=error)
-							_slot_diag['result'] = 'isolated'
 							continue
 						_descriptor_kind = _catalog_kind_for_type_1513(
 							AreaDestructibles, typ)
@@ -7265,7 +6896,6 @@ def _fell_trees_near(
 									'catalog_kind=%s' % (
 										_raw_normalized, _descriptor_kind,
 										_catalog_record['kind']))
-							_slot_diag['result'] = 'isolated'
 							continue
 						if typ in (AreaDestructibles.DESTR_TYPE_FRAGILE,
 								structure_type,
@@ -7277,35 +6907,27 @@ def _fell_trees_near(
 										'catalog_identity_missing', cid, _ti,
 										detail='filename=%s descriptor_kind=%s' % (
 											_raw_normalized, _expected_kind))
-									_slot_diag['result'] = 'isolated'
-								else:
-									_slot_diag['result'] = 'kind_mismatch'
 								continue
 							if _located is not None:
 								if not _validate_native_effect_categories_1513(
 										BigWorld, AreaDestructibles, _catalog_record,
 										desc,
 										spaceID, cid, _ti):
-									_slot_diag['result'] = 'effect_mismatch'
 									continue
-								_slot_diag['effect_category'] = _expected_kind
 						elif typ not in (
 								AreaDestructibles.DESTR_TYPE_TREE,
 								AreaDestructibles.DESTR_TYPE_FALLING_ATOM):
-							_slot_diag['result'] = 'type_unsupported'
 							continue
 						# A safely identified native TREE may be small: Airfield's
 						# BananaTree_03 has health 3. Health is not a size/type
 						# classifier. Keep nonpositive and unrammable sentinels out.
 						if typ == AreaDestructibles.DESTR_TYPE_TREE:
 							if _skip_soft_vegetation_felling_1513(_raw_normalized, desc, typ):
-								_slot_diag['result'] = 'soft_vegetation_no_felling'
 								combat_count('soft_vegetation_felling_skips')
 								continue
 							_hp_gate = desc.get('health', 0)
 							registry['tree_health'][_ti] = _hp_gate
 							if _hp_gate <= 0 or _hp_gate > 1000:
-								_slot_diag['result'] = 'health_gate'
 								continue
 						# Destructible matrices are CHUNK-LOCAL: world pos =
 						# chunk translation + destructible translation
@@ -7333,7 +6955,6 @@ def _fell_trees_near(
 										 else 'native_collision_boxes'),
 										cid, _ti,
 										detail='collision box is unavailable')
-									_slot_diag['result'] = 'isolated'
 									continue
 								for _world_box in _world_boxes:
 									_center, _half_axes = _world_box[:2]
@@ -7353,7 +6974,6 @@ def _fell_trees_near(
 								 else 'native_matrix_transform'),
 								cid, _ti,
 								detail=error)
-							_slot_diag['result'] = 'isolated'
 							continue
 						_item = (
 							_ti, _origin[0], _origin[1], _origin[2], typ,
@@ -7387,10 +7007,6 @@ def _fell_trees_near(
 						registry['count'] += 1
 						registry['max_radius'] = max(
 							registry['max_radius'], _contact_radius)
-						_slot_diag['result'] = 'registered_%s' % (
-							_catalog_record['kind']
-							if _catalog_record is not None else 'tree')
-						_slot_diag['boxes'] = len(_world_boxes)
 					except Exception as error:
 						# Every operation in this loop belongs to one exact native
 						# slot.  Keep a malformed descriptor/transform local instead
@@ -7401,9 +7017,6 @@ def _fell_trees_near(
 				if not _retry_registry:
 					_st['chunks'][cid] = registry
 					_bump_spatial_revision_1513(chunk_ids=(cid,))
-					_diagnostic_chunk_1513(
-						cid, _native_count, _names, _item_names,
-						_names_status, registry)
 				LOG_DEBUG('DestrTree: chunk registry', cid,
 					registry['count'], 'trees/poles')
 			if registration_only:
@@ -7667,102 +7280,6 @@ def _solid_destructible_candidate_1513(mat_info, contact_pt,
 		_hit_normal.y * contact_normal.y +
 		_hit_normal.z * contact_normal.z)
 	return abs(_dot) >= _SOLID_CONTACT_NORMAL_DOT_1513
-
-
-def donation_rows_1513():
-	"""Project the baked native identities and scaled healths to JSON.
-
-	The server authority reproduces the retail crush and shot-through laws
-	only from these values, so every health is scaled here with the native
-	DestructiblesCache law rather than re-derived elsewhere.  The bundle
-	covers the complete baked catalog without waiting for streamed chunks,
-	and any inconsistent entry fails the whole donation.
-	"""
-	catalog = _destructible_catalog
-	if catalog is None or not catalog.get('has_instance_index'):
-		return None
-	if (globals().get('g_offh_destr_isolated_chunks') or
-			globals().get('g_offh_destr_isolated_slots')):
-		# One quarantined wire means this client can no longer claim that the
-		# donated native map is complete or safe for canonical replay.
-		return None
-	import AreaDestructibles
-	import DestructiblesCache
-	tree_type = getattr(AreaDestructibles, 'DESTR_TYPE_TREE', None)
-	falling_type = getattr(AreaDestructibles, 'DESTR_TYPE_FALLING_ATOM', None)
-	fragile_type = getattr(AreaDestructibles, 'DESTR_TYPE_FRAGILE', None)
-	resources = {}
-	rows = []
-	seen_wires = set()
-	for signature in sorted(catalog['instances']):
-		instance = catalog['instances'][signature]
-		wire = instance.get('wire')
-		scale = instance.get('exact_scale')
-		normalized = instance['filename']
-		record = catalog['resources'].get(normalized)
-		if wire is None or scale is None or record is None:
-			raise RuntimeError(
-				'baked destructible instance is incomplete: %r' % (signature,))
-		if wire in seen_wires:
-			raise RuntimeError(
-				'baked destructible wire is duplicated: %r' % (wire,))
-		seen_wires.add(wire)
-		fname = record['filename']
-		desc = AreaDestructibles.g_cache.getDescByFilename(fname)
-		if desc is None:
-			raise RuntimeError(
-				'baked destructible has no #1513 descriptor: %s' % fname)
-		desc_type = desc.get('type')
-		if desc_type == falling_type:
-			destr_type = 'column'
-		elif desc_type == fragile_type:
-			destr_type = 'fragile'
-		elif desc_type == tree_type:
-			destr_type = 'tree'
-		else:
-			destr_type = 'structure'
-		expected_kind = _catalog_kind_for_type_1513(
-			AreaDestructibles, desc_type)
-		if expected_kind != instance['kind']:
-			raise RuntimeError(
-				'baked destructible kind disagrees with the #1513 '
-				'descriptor: %s' % fname)
-		scaled_health = None
-		modules = None
-		if instance['kind'] == 'structure':
-			modules = {}
-			for mat_kind, module in (desc.get('modules') or {}).items():
-				try:
-					health = module['health']
-				except (KeyError, TypeError):
-					raise RuntimeError(
-						'#1513 structure module is invalid: %s' % fname)
-				modules[str(int(mat_kind))] = [
-					float(DestructiblesCache.scaledDestructibleHealth(
-						scale, health)),
-					float(module.get('armor', 0.0) or 0.0)]
-			if not modules:
-				raise RuntimeError(
-					'#1513 structure descriptor has no modules: %s' % fname)
-		else:
-			scaled_health = float(DestructiblesCache.scaledDestructibleHealth(
-				scale, desc['health']))
-		if normalized not in resources:
-			resources[normalized] = {
-				'destr_type': destr_type,
-				'kinetic_correction': float(
-					desc.get('kineticDamageCorrection', 0.0) or 0.0),
-			}
-		rows.append([list(signature), int(wire[0]), int(wire[1]),
-			scaled_health, modules])
-	if not rows:
-		return None
-	return {
-		'unit_vehicle_mass': float(
-			AreaDestructibles.g_cache.unitVehicleMass),
-		'resources': resources,
-		'instances': rows,
-	}
 
 
 def _registered_item_scale_1513(chunkID, itemIndex, filename):
@@ -8109,11 +7626,10 @@ def native_contact_evidence(spaceID, segment_start, segment_end, hit_pt,
 
 
 def _contact_diagnostic_due_1513(category, now=None):
-	"""Capture ordinary reports without enabling per-object debug logging.
+	"""Rate-limit the two ordinary contact reports.
 
-	These two contact records are needed with the default debug_logging=False.
 	One timestamp per fixed category bounds native replay work across all
-	vehicles and sight rays in this process, including when debug is enabled.
+	vehicles and sight rays in this process.
 	"""
 	if now is None:
 		now = _diagnostic_time_1513()
@@ -8130,8 +7646,7 @@ def _write_contact_diagnostic_1513(category, payload):
 	try:
 		import json
 		import sys
-		writer = _diagnostic_writer or sys.stdout.write
-		writer('[Offline LAN 0.9.22] %s %s\n' % (
+		sys.stdout.write('[Offline LAN 0.9.22] %s %s\n' % (
 			category, json.dumps(payload)))
 	except Exception:
 		pass
@@ -8189,68 +7704,26 @@ def _try_destroy_solid_hit(spaceID, segment_start, hit_pt, surf_normal,
 			_mi = observed_call(
 				'native.destructible.material', BigWorld.wg_getMatInfoNearPoint,
 				spaceID, _seg_a, _seg_b, hit_pt, lambda *a: False)
-			_decoded = _decode_mat_info_1513(_mi)
 			if not _solid_destructible_candidate_1513(
 					_mi, hit_pt, _normal):
-				if _decoded is None:
-					_diagnostic_contact_1513(
-						'static_mat_miss', point=hit_pt,
-						fields=(('speed', '%.3f' % float(vel)),))
-				else:
-					_diagnostic_contact_1513(
-						'static_descriptor_reject',
-						_decoded[2], _decoded[3],
-						fields=(('mat', _decoded[4]),
-							('name', _normalized_filename(_decoded[5]) or '-'),
-							('speed', '%.3f' % float(vel))))
 				continue
 			if not _stock_crushable_1513(_mi, vel, td):
-				_diagnostic_contact_1513(
-					'static_kinetic_reject', _decoded[2], _decoded[3],
-					fields=(('mat', _decoded[4]),
-						('speed', '%.3f' % float(vel))))
 				continue
 			if _try_destroy_destructible(spaceID, _mi, yaw, vel):
-				globals()['g_offh_destr_diag_last_static'] = (
-					_decoded[2], _decoded[3],
-					(('path', 'material'), ('mat', _decoded[4]),
-						('speed', '%.3f' % float(vel))))
-				_diagnostic_contact_1513(
-					'static_native_accept', _decoded[2], _decoded[3],
-					fields=(('path', 'material'), ('mat', _decoded[4]),
-						('speed', '%.3f' % float(vel))))
 				return True
 		# Some compiled #1513 skins participate in wg_collideSegment but do not
 		# resolve through wg_getMatInfoNearPoint.  Fall back only when the real
 		# contact point lies in exactly one registered catalog item/module.  This
 		# path uses the exact stock kinetic gate before publishing the identity.
 		_candidate = _catalog_candidate_at_contact(hit_pt)
-		if _candidate is None:
-			_diagnostic_contact_1513(
-				'static_catalog_miss', point=hit_pt,
-				fields=(('speed', '%.3f' % float(vel)),))
-		elif td is not None:
+		if _candidate is not None and td is not None:
 			_chunk, _item, _mat, _fname, _kind, _item_scale = _candidate
 			_synthetic = (True, hit_pt, _normal,
 				_mat if _mat is not None else 73, _fname,
 				_item, _chunk)
-			if not _stock_crushable_1513(
-					_synthetic, vel, td, _item_scale):
-				_diagnostic_contact_1513(
-					'static_fallback_kinetic_reject', _chunk, _item,
-					fields=(('kind', _kind), ('mat', _mat),
-						('speed', '%.3f' % float(vel)),
-						('scale', '%.5f' % float(_item_scale))))
-			elif _try_destroy_destructible(
-					spaceID, _synthetic, yaw, vel):
-				globals()['g_offh_destr_diag_last_static'] = (
-					_chunk, _item,
-					(('path', 'catalog'), ('mat', _mat),
-						('speed', '%.3f' % float(vel))))
-				_diagnostic_contact_1513(
-					'static_native_accept', _chunk, _item,
-					fields=(('path', 'catalog'), ('kind', _kind),
-						('mat', _mat), ('speed', '%.3f' % float(vel))))
+			if (_stock_crushable_1513(_synthetic, vel, td, _item_scale) and
+					_try_destroy_destructible(
+						spaceID, _synthetic, yaw, vel)):
 				return True
 	except Exception:
 		raise
@@ -8430,28 +7903,6 @@ def _broken_shot_surface_key_1513(chunk_id, item_index, mat_kind):
 			authority.is_destroyed(identity[0], identity[1], mat_kind)):
 		return identity + (mat_kind,)
 	return None
-
-
-def _native_item_scale_1513(measured, spaceID, chunk_id, item_index):
-	"""Read one native destructible item scale without quarantining the slot.
-
-	``wg_getDestructibleMatrix`` shares the exact native item index space with
-	``wg_getChunkDestrFilenames`` and ``wg_getDestructibleEffectCategory``, so a
-	SpeedTree slot already proved resolved and named by the tree identity gate
-	resolves here too.  Trees own no catalog OBB, so this is the only scale
-	source for them.  A failed query is an anomaly for the caller to classify,
-	not evidence that the slot is unsafe.
-	"""
-	import BigWorld
-	import Math
-	try:
-		matrix = Math.Matrix(measured(
-			'native.destructible.item_matrix',
-			BigWorld.wg_getDestructibleMatrix,
-			spaceID, int(chunk_id), int(item_index)))
-		return _matrix_item_scale_1513(matrix, Math)
-	except Exception:
-		return None
 
 
 # Exact #1513 resource families for thin poles and lighting. A falling atom
@@ -8685,11 +8136,6 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 		destruction_accepted = (False if tree_identity is not None else
 			measured('native.projectile.destroy', _try_destroy_destructible,
 				spaceID, mat_info, shot_yaw, 12.0, True))
-		if destruction_accepted:
-			if decoded is not None:
-				_diagnostic_contact_1513(
-					'shot_material_accept', decoded[2], decoded[3],
-					fields=(('mat', decoded[4]),))
 		broken_surface = None
 		accepted_descriptor = None
 		if tree_identity is not None:
@@ -8710,10 +8156,6 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 			# column keeps it for the whole round.  Retail removes it from
 			# collision at once, so it must not stop a later shell either.
 			broken_surface = _already_broken_shot_surface_1513(decoded)
-			if broken_surface is not None:
-				_diagnostic_contact_1513(
-					'shot_broken_skin_skip', broken_surface[0],
-					broken_surface[1], fields=(('mat', broken_surface[2]),))
 		if broken_surface is not None:
 			if broken_surface in ignored_surfaces:
 				raise RuntimeError(
@@ -8812,9 +8254,6 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 			spaceID, start_pos, end_pos,
 			world_dist if world_collision is not None else None, diagnostic=diagnostic)
 	if catalog_hit is None:
-		if world_collision is not None:
-			_diagnostic_contact_1513(
-				'shot_catalog_miss', point=world_collision[0])
 		return (_typed_shot_result_1513(
 			world_dist, stop_distance=(world_dist
 				if world_collision is not None else None),
@@ -8822,9 +8261,6 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 				if world_collision is not None else None))
 			if shot is not None else world_dist)
 	if catalog_hit['ambiguous']:
-		_diagnostic_contact_1513(
-			'shot_catalog_ambiguous', point=(
-				world_collision[0] if world_collision is not None else start_pos))
 		ambiguous_distance = float(catalog_hit['distance'])
 		return (_typed_shot_result_1513(
 			ambiguous_distance, stop_distance=ambiguous_distance,
@@ -8842,18 +8278,12 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 		candidate[3], item_index, chunk_id)
 	if not measured('native.projectile.destroy', _try_destroy_destructible,
 			spaceID, mat_info, shot_yaw, 12.0, True):
-		_diagnostic_contact_1513(
-			'shot_native_reject', chunk_id, item_index,
-			fields=(('kind', kind), ('mat', mat_kind)))
 		return (_typed_shot_result_1513(
 			world_dist, stop_distance=(world_dist
 				if world_collision is not None else None),
 			stop_reason=('native_reject'
 				if world_collision is not None else None))
 			if shot is not None else world_dist)
-	_diagnostic_contact_1513(
-		'shot_catalog_accept', chunk_id, item_index,
-		fields=(('kind', kind), ('mat', mat_kind)))
 	if shot is not None:
 		import AreaDestructibles
 		desc = _runtime_material_descriptor_1513(
@@ -8934,26 +8364,3 @@ def registry_counts():
 			if isinstance(state, dict) else 0
 	counts['spatial_revision'] = _spatial_revision_1513()
 	return counts
-
-
-def registry_sizes():
-	"""Approximate retained bytes per streamed registry, for the memory log."""
-	import sys
-	sizes = {}
-	for name in ('g_offh_destr_seen', 'g_offh_destr_instances',
-			'g_offh_destr_contact_bins', 'g_offh_destr_pending',
-			'g_offh_destr_falling_active', 'g_offh_destr_chunks',
-			'g_offh_destr_spatial_cell_generations',
-			'g_offh_destr_spatial_chunk_generations'):
-		value = globals().get(name)
-		total = sys.getsizeof(value, 64) if value is not None else 0
-		try:
-			for item in value:
-				total += sys.getsizeof(item, 64)
-				child = value[item] if isinstance(value, dict) else None
-				if child is not None:
-					total += sys.getsizeof(child, 64)
-		except TypeError:
-			pass
-		sizes[name[13:]] = total
-	return sizes

@@ -5,13 +5,13 @@ import json
 import math
 from pathlib import Path
 import sys
-import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 from gui.mods.offline_lan_0922 import prebaked_navigation as pn
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, NAVIGABLE_WATER_DEPTH
+import bot_descriptor_resolvers
 
 
 class WaterPolicyTests(unittest.TestCase):
@@ -51,7 +51,7 @@ class ArtilleryProofDiagnosticsTests(unittest.TestCase):
         import test_port_0922_bot_runtime as harness
         self.fixture=harness.BotRuntimeTests();self.fixture.setUp()
         self.module=self.fixture.module
-        self.runtime=self.module.BotRuntime(1)
+        self.runtime=self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         self.runtime.round_id=2
         self.runtime.states[29]={'id':29}
 

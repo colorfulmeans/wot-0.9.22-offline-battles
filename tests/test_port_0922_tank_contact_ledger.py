@@ -1,11 +1,11 @@
 """Physical contact survives the asynchronous human/worker boundary."""
-import math
 import unittest
 
 from test_port_0922_tank_collision import tank_collision, _tank
 from gui.mods.offline_lan_0922 import tank_contact_ledger as ledger
 from gui.mods.offline_lan_0922 import bot_state_codec
 import test_port_0922_bot_runtime as bot_tests
+from runtime_bundle_fixture import with_runtime
 
 
 class ContactLedgerTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class ContactLedgerTests(unittest.TestCase):
             for hz in (25, 60, 144):
                 with self.subTest(bot=bot_mass, hz=hz):
                     runtime = t._runtime()
-                    battle = t.BattleRuntime(runtime)
+                    battle = with_runtime(t.BattleRuntime(), runtime)
                     battle.client = t._Client()
                     battle._avatar = runtime.bigworld.avatar
                     battle._local_physics = dict(t._effective_params_snapshot()['physics'], mass=100575.)

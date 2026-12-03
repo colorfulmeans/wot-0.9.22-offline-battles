@@ -6,13 +6,14 @@ not a replay of the native BSP or a claim of in-client acceptance.
 import unittest
 from contextlib import ExitStack
 from unittest import mock
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 
 
 class ReachedCornerTests(unittest.TestCase):
     def scene(self, corner=(78., .219, -34.)):
-        nav = TerrainNavigator(lambda *args: corner[1], lambda *args: False)
         goal = (corner[0], corner[1], corner[2] + 60.)
+        nav = TerrainNavigator(lambda *args: corner[1], lambda *args: False,
+                               baked_graph=baked_flat_graph((corner, goal), height=corner[1]))
         path_key = ('route_join', 3, 'reached_corner')
         key = nav._cache_key(path_key, goal)
         path = [corner, (corner[0], corner[1], corner[2] + 10.), goal]
@@ -86,20 +87,18 @@ class ReachedCornerTests(unittest.TestCase):
         self.assertNotIn('reached_path_corner',state)
 
     def test_deferred_proof_holds_without_marking_collision_or_replanning(self):
-        for revision in (False,True):
-            nav,state,goal,path_key,key,path = self.scene()
-            self.stamp(state,key,path)
-            def deferred(*args):
-                if revision: nav.grid._native_proof_revision += 1
-                else: nav.grid._proof_deferred = True
-                return False
-            with mock.patch.object(nav,'_planned_next_segment_clear',side_effect=deferred), \
-                 mock.patch.object(nav,'request_replan') as replan:
-                self.assertIsNone(nav._resume_reached_corner(3,state,(81.,.2,-34.),path,key,0,1.))
-            replan.assert_not_called()
-            self.assertIn('reached_path_corner',state)
-            self.assertEqual('pending',state['navigation_status'])
-            self.assertEqual({},nav.grid._failed_edges)
+        nav,state,goal,path_key,key,path = self.scene()
+        self.stamp(state,key,path)
+        def deferred(*args):
+            nav.grid._proof_deferred = True
+            return False
+        with mock.patch.object(nav,'_planned_next_segment_clear',side_effect=deferred), \
+             mock.patch.object(nav,'request_replan') as replan:
+            self.assertIsNone(nav._resume_reached_corner(3,state,(81.,.2,-34.),path,key,0,1.))
+        replan.assert_not_called()
+        self.assertIn('reached_path_corner',state)
+        self.assertEqual('pending',state['navigation_status'])
+        self.assertEqual({},nav.grid._failed_edges)
 
     def test_new_path_or_request_can_legitimately_revisit_setup(self):
         for change in ('path','request','point','index'):

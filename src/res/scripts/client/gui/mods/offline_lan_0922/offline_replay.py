@@ -8,14 +8,11 @@ rewards. Native BigWorld rendering still needs Windows acceptance.
 from __future__ import print_function
 
 import copy
-import datetime
 import gzip
 import json
 import math
 import os
 import sys
-import time
-import uuid
 
 MAGIC = 'WOT_OFFLINE_REPLAY'
 SCHEMA = 1
@@ -38,9 +35,8 @@ LOCAL_SCALARS = (
     '_local_left_flying', '_local_right_flying', '_local_siege_aim_pitch',
     '_local_drive_turn', '_local_drive_throttle',
 )
-CONFIG_KEYS = ('map', 'spawn', 'vehicle', 'name', 'physics_tuning', 'he_tuning',
-               'native_remote_vehicles', 'prebattleCountdownSeconds',
-               'battleDurationSeconds')
+CONFIG_KEYS = ('map', 'spawn', 'vehicle', 'name',
+               'prebattleCountdownSeconds', 'battleDurationSeconds')
 
 
 def log(message):
@@ -69,103 +65,6 @@ def clean_message(message):
     value.pop('_client_received_time', None)
     value.pop('_client_dispatch_delay', None)
     return value
-
-
-def _json_line(value):
-    data = (json.dumps(value, ensure_ascii=True, separators=(',', ':'),
-                       allow_nan=False) + '\n').encode('utf-8')
-    if len(data) > MAX_LINE:
-        raise ValueError('replay record exceeds size bound')
-    return data
-
-
-def _publish(temp, destination):
-    # Preserve the previous last-battle recording until a complete new stream
-    # has been closed. On Windows rename cannot replace an existing file.
-    previous = destination + '.previous'
-    had_old = os.path.exists(destination)
-    if had_old:
-        if os.path.exists(previous):
-            os.remove(previous)
-        os.rename(destination, previous)
-    try:
-        os.rename(temp, destination)
-    except Exception:
-        if had_old and not os.path.exists(destination):
-            os.rename(previous, destination)
-        raise
-    if had_old and os.path.exists(previous):
-        os.remove(previous)
-
-
-class Recorder(object):
-    def __init__(self, directory, mode, header, clock=time.time):
-        if mode not in (1, 2):
-            raise ValueError('recording mode must be last or all')
-        self.clock = clock
-        self.started = float(clock())
-        self.last_time = 0.0
-        self.bytes = 0
-        self.count = 0
-        self.closed = False
-        self.last_pose_at = -1.0
-        self.failed = False
-        if not os.path.isdir(directory):
-            os.makedirs(directory)
-        basename = ('replay_last_battle' if mode == 1 else
-                    datetime.datetime.now().strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:8])
-        self.path = os.path.abspath(os.path.join(directory, basename + EXTENSION))
-        self.temp = self.path + '.' + uuid.uuid4().hex[:8] + '.part'
-        self.stream = gzip.open(self.temp, 'wb', compresslevel=3)
-        value = dict(header, magic=MAGIC, schema=SCHEMA, client=CLIENT,
-                     created=datetime.datetime.now().isoformat())
-        self._write({'type': 'header', 'data': value})
-        log('record_start mode=%s path=%s' % (mode, self.path))
-
-    def _write(self, value):
-        if self.closed:
-            raise ValueError('recording is closed')
-        data = _json_line(value)
-        if self.bytes + len(data) > MAX_TOTAL:
-            raise ValueError('recording exceeded total byte limit')
-        self.stream.write(data)
-        self.bytes += len(data)
-
-    def append(self, kind, data, moment=None):
-        if self.closed:
-            return False
-        elapsed = (float(self.clock()) - self.started if moment is None else float(moment))
-        if math.isnan(elapsed) or math.isinf(elapsed) or elapsed < 0 or elapsed > MAX_DURATION:
-            raise ValueError('invalid recording timestamp')
-        elapsed = max(self.last_time, elapsed)
-        self.last_time = elapsed
-        self._write({'type': kind, 't': elapsed, 'data': data})
-        self.count += 1
-        return True
-
-    def close(self, reason='leave'):
-        if self.closed:
-            return self.path if not self.failed else None
-        try:
-            self._write({'type': 'end', 't': self.last_time,
-                         'records': self.count, 'reason': str(reason)[:80]})
-            self.stream.close()
-            _publish(self.temp, self.path)
-            log('record_saved records=%s bytes=%s path=%s' % (self.count, self.bytes, self.path))
-            self.closed = True
-            return self.path
-        except Exception:
-            self.abort()
-            raise
-
-    def abort(self):
-        self.failed = True
-        self.closed = True
-        try:
-            self.stream.close()
-        except Exception:
-            pass
-        # Retain the .part for diagnosis; it is not advertised as playable.
 
 
 class Reader(object):

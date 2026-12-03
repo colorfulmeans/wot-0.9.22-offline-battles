@@ -15,6 +15,7 @@ from unittest import mock
 from test_port_0922_navigation import TerrainNavigator
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
+import bot_descriptor_resolvers
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT_POSES = (
@@ -188,7 +189,6 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                 self.assertTrue(edges)
                 if changed == 'wall':
                     nav.grid.obstacle_probe = lambda *unused: True
-                    nav.grid.invalidate_native_review()
                 elif changed == 'goal':
                     goal = (current[0], current[1], current[2] - 40.0)
                 elif changed == 'request':
@@ -239,7 +239,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         with mock.patch.object(loadout, 'attribute_factors',
                                bot_default_crew_factors), redirect_stdout(io.StringIO()):
             runtime = BotRuntime(1,
-                descriptor_resolver=lambda *args: _combat_descriptor(),
+                **bot_descriptor_resolvers.resolvers(lambda *args: _combat_descriptor()),
                 direction_probe=lambda *args: dict(
                     clear=True, collision=False, slope=0.0),
                 spawn_resolver=lambda team, slot: poses[(18, 27)[slot]],
@@ -253,7 +253,8 @@ class AirfieldLiveEgressTests(unittest.TestCase):
             runtime.battle_start({
                 'map': '31_airfield', 'round_id': 1, 'bot_authority_id': 1,
                 'bots': [dict(id=bot, team=2, slot=slot,
-                              vehicle='fixture', name='Probe')
+                              vehicle=bot_descriptor_resolvers.CLASS_VEHICLES[
+                                  'mediumTank'], name='Probe')
                          for slot, bot in enumerate((18, 27))]})
             nav = runtime.navigator
             real_path = nav._path
@@ -482,7 +483,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                             None if h is None else int(round(current[1]*1000.))
                             for h in self.graph['heights_mm']])
                         runtime = BotRuntime(1,
-                            descriptor_resolver=lambda *args: _combat_descriptor(),
+                            **bot_descriptor_resolvers.resolvers(lambda *args: _combat_descriptor()),
                             direction_probe=lambda *args: dict(
                                 clear=True, collision=False, slope=0.0),
                             spawn_resolver=lambda *args: (current, math.atan2(
@@ -499,7 +500,10 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                             'map': '31_airfield', 'round_id': fps,
                             'bot_authority_id': 1,
                             'bots': [{'id': bot, 'team': 1 if bot < 16 else 2,
-                                      'slot': 0, 'vehicle': 'fixture', 'name': 'Probe',
+                                      'slot': 0,
+                                      'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES[
+                                          'mediumTank'],
+                                      'name': 'Probe',
                                       'profile': {
                                           'class_tag': 'mediumTank',
                                           'dominant_role': 'support',
@@ -600,7 +604,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         self.assertEqual(calls, len(rays))
         self.assertEqual(ground_calls, len(samples))
         nav.grid._native_review_cells.clear()
-        nav.grid.invalidate_native_review()
+        nav.grid._native_review_cache.clear()
         self.assertTrue(nav.grid.segment_clear(first, second))
         self.assertEqual(calls, len(rays))
 
@@ -609,9 +613,10 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         nav, samples, rays = self.scene(current, goal)
         nav.bot_states[bot] = {'navigation_status': 'pending',
                                'pending_since': 0.0}
-        runtime = BotRuntime(1)
+        from test_port_0922_bot_runtime import _installed_adapter
+        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = nav
-        runtime.native_motion = False
+        runtime.adapter = _installed_adapter(runtime)
         runtime._decision_cache = {}
         runtime._server_orders = {}
         runtime._hard_contact_grinds = {}

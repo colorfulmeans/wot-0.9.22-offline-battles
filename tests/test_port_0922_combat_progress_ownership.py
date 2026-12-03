@@ -9,6 +9,7 @@ sys.path[:0] = [str(ROOT / 'server'), str(ROOT / 'src/res/scripts/client')]
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from test_port_0922_server_bot_ai import BotPlanner
 import test_port_0922_rear_limited_aim as rear_fixtures
+import bot_descriptor_resolvers
 
 
 class CombatProgressOwnershipTests(unittest.TestCase):
@@ -206,7 +207,7 @@ class RearApproachOwnershipTests(unittest.TestCase):
         import test_port_0922_bot_runtime as harness
         descriptor = harness._combat_descriptor(turret_yaw_limits=(-.1, .1), turret_speed=1.)
         runtime = self.fixture.module.BotRuntime(1,
-            descriptor_resolver=lambda unused: descriptor,
+            **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),
@@ -256,7 +257,7 @@ class RearApproachOwnershipTests(unittest.TestCase):
         import test_port_0922_bot_runtime as harness
         descriptor = harness._combat_descriptor(turret_yaw_limits=(-.1, .1), turret_speed=1.)
         runtime = self.fixture.module.BotRuntime(1,
-            descriptor_resolver=lambda unused: descriptor,
+            **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),

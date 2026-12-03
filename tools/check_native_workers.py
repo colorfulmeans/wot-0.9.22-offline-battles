@@ -228,6 +228,7 @@ def navigation_checks():
     oracle_owner._runtime.bigworld = StreamingEngine()
     oracle_owner._runtime.math = types.ModuleType('math_capability')
     oracle_owner._runtime.math.Vector3 = Vector
+    oracle_owner._bots = None
     waiting_grid.native_query_oracle = native_navigation_query.Oracle(oracle_owner, backend)
     adapter = navigation.NativeNavigation(waiting_grid, backend)
     try:
@@ -462,6 +463,7 @@ def release_navigation_receipt_checks():
         oracle_owner._runtime.bigworld=StreamingEngine()
         oracle_owner._runtime.math=types.ModuleType('receipt_math')
         oracle_owner._runtime.math.Vector3=Vector
+        oracle_owner._bots=None
         grid.native_query_oracle=native_navigation_query.Oracle(oracle_owner,backend)
         grid._native_review_cells = set((x,z)
             for x in range(graph['width']) for z in range(graph['height']))

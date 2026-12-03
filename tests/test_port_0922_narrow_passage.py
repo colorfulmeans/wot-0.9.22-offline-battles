@@ -1,13 +1,9 @@
 """Vehicle-sized passage guidance retains route and native proof ownership."""
-import copy
-import json
 import math
-from pathlib import Path
 import unittest
 from unittest import mock
 
 from test_port_0922_navigation import TerrainNavigator
-from gui.mods.offline_lan_0922 import bot_tactics
 
 
 def graph(diagonal=False):
@@ -85,7 +81,7 @@ class NarrowPassageTests(unittest.TestCase):
         self.assertLessEqual(result[2],nearer[2])
 
     def test_static_private_native_and_deferred_refusals_keep_original_target(self):
-        for kind in ('static','private','native','deferred','revision','water'):
+        for kind in ('static','private','native','deferred','water'):
             with self.subTest(kind=kind):
                 nav=self.scene();goal=(3.,0.,18.)
                 with mock.patch.object(nav.grid,'segment_penalty',return_value=1. if kind=='static' else 0.), \
@@ -94,11 +90,8 @@ class NarrowPassageTests(unittest.TestCase):
                     if kind=='water':
                         cell=nav.grid.cell_for((0.,0.,6.))
                         nav.grid._baked_hazards[nav.grid._baked_flat_index(cell)]=1
-                    if kind in ('native','revision'):
-                        def proof(*args,**kwargs):
-                            if kind=='revision':nav.grid._native_proof_revision+=1
-                            return kind=='revision'
-                        with mock.patch.object(nav.grid,'dry_segment_clear',side_effect=proof):
+                    if kind=='native':
+                        with mock.patch.object(nav.grid,'dry_segment_clear',return_value=False):
                             self.assertEqual(goal,self.select(nav,goal=goal))
                     else:self.assertEqual(goal,self.select(nav,goal=goal))
                 self.assertNotIn('narrow_passage_target',nav.bot_states[7])

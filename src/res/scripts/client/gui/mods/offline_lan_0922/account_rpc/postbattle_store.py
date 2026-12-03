@@ -23,7 +23,6 @@ import copy
 import json
 import os
 import sys
-import time
 import uuid
 import zlib
 
@@ -1412,20 +1411,6 @@ class PostBattleStore(object):
             'offlinePersonalMissions': copy.deepcopy(
                 receipt.get('personal_missions') or {}),
         }
-
-    def should_show_immediately(self, arena_unique_id):
-        """Whether this result came from a battle watched to its end."""
-        arena_unique_id = _int(arena_unique_id, -1)
-        receipt = self._pending.get(str(arena_unique_id))
-        if receipt is None:
-            for archived in reversed(self._history):
-                if ('account_key' in archived and
-                        _int(archived.get('arena_unique_id'), -2) ==
-                        arena_unique_id):
-                    receipt = archived
-                    break
-        return bool(receipt is not None and
-                    receipt.get('watched_battle_to_end', False))
 
     def acknowledge(self, arena_unique_id):
         key = str(_int(arena_unique_id, -1))

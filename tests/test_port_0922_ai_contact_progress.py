@@ -28,8 +28,6 @@ class ContactProgressTests(unittest.TestCase):
         runtime,owner=self.owner(driver)
         before=copy.deepcopy(driver.states)
         self.assertIs(runtime.adapter.driver,driver)
-        self.assertIs(owner.driver,driver)
-        self.assertIs(owner.traffic,runtime._traffic_coordinator)
         owner.detach()
         self.assertEqual(before,driver.states)
 

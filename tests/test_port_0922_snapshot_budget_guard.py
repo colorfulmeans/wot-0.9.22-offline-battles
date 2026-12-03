@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -10,34 +9,43 @@ sys.path.insert(0, str(SERVER_ROOT))
 
 from lan_battle_server import (  # noqa: E402
     BOT_MANIFEST_REFRESH_TICKS, BattleState, CLIENT_BUILD_0922,
-    LEAN_SNAPSHOT_MANIFEST_CAPABILITY, MAX_LINE_BYTES, Player, TICK_HZ,
+    Player, REPLICA_SNAPSHOT_TICKS,
+    SIMULATION_WORKER_AUTHORITY_ID, TICK_HZ,
 )
 from gui.mods.offline_lan_0922 import bot_state_codec  # noqa: E402
+from gui.mods.offline_lan_0922 import state_transfer  # noqa: E402
+from gui.mods.offline_lan_0922.lan_client import (  # noqa: E402
+    CLIENT_CAPABILITIES)
+import bot_tactics_fixture
+
+# Each padded section fits one state transfer; the two together do not.
+SECTION_BYTES = state_transfer.MAX_STATE_BYTES * 11 // 20
 
 
 class _Connection(object):
     def __init__(self):
         self.messages = []
+        self._decoder = state_transfer.StreamDecoder()
 
     def sendall(self, payload):
-        self.messages.append(json.loads(payload.decode('utf-8')))
+        self.messages.extend(self._decoder.feed(payload, 0.0))
 
 
 class SnapshotBudgetGuardTests(unittest.TestCase):
     """Oversized snapshots are deferred, never mistaken for dead peers."""
 
     def _state(self, manifest_bytes=0, base_bytes=0):
-        state = BattleState(map_name='01_karelia', team_size=1)
+        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state._next_bot_planner_tick = 1000000
         connection = _Connection()
         player = Player(
             1, connection, ('127.0.0.1', 1000),
-            capabilities=(LEAN_SNAPSHOT_MANIFEST_CAPABILITY,))
+            capabilities=CLIENT_CAPABILITIES)
         state.players = {player.player_id: player}
-        state.bot_authority_id = player.player_id
-        state.bot_manifest_authority_id = player.player_id
+        state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
+        state.bot_manifest_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_roster = []
         state.bot_manifest = ([{
             'id': 2, 'team': 2, 'slot': 0,
@@ -73,7 +81,7 @@ class SnapshotBudgetGuardTests(unittest.TestCase):
         # large.  The client already owns this exact lineage, so the static
         # manifest can wait without freezing current motion/combat state.
         state, player, connection = self._state(
-            manifest_bytes=170000, base_bytes=100000)
+            manifest_bytes=SECTION_BYTES, base_bytes=SECTION_BYTES)
         self._mark_manifest_current(state, player, sent_tick=0)
         state.tick = BOT_MANIFEST_REFRESH_TICKS
 
@@ -84,8 +92,8 @@ class SnapshotBudgetGuardTests(unittest.TestCase):
         self.assertEqual(1, len(snapshots))
         lean = snapshots[0]
         self.assertNotIn('bot_manifest', lean)
-        self.assertTrue(state._projectile_message_fits(lean))
-        self.assertFalse(state._projectile_message_fits(
+        self.assertTrue(state_transfer.can_frame(lean))
+        self.assertFalse(state_transfer.can_frame(
             dict(lean, bot_manifest=state.bot_manifest)))
         self.assertIs(state.players[player.player_id], player)
         self.assertTrue(player.connected)
@@ -96,8 +104,9 @@ class SnapshotBudgetGuardTests(unittest.TestCase):
         self.assertEqual(state.tick, player.snapshot_tick_sent)
 
         state.tick = BOT_MANIFEST_REFRESH_TICKS * 2
-        state.tick_once(1.0 / TICK_HZ)
-        state.tick_once(1.0 / TICK_HZ)
+        # The deferred refresh, then the next 15 Hz replica frame.
+        for unused in range(1 + REPLICA_SNAPSHOT_TICKS):
+            state.tick_once(1.0 / TICK_HZ)
         follow_up = [message for message in connection.messages
                      if message.get('type') == 'snapshot'][-1]
         self.assertNotIn('bot_manifest', follow_up)
@@ -110,7 +119,7 @@ class SnapshotBudgetGuardTests(unittest.TestCase):
         # Defer the whole snapshot and retry rather than treating a local wire
         # budget decision as a dead TCP peer.
         state, player, connection = self._state(
-            manifest_bytes=170000, base_bytes=100000)
+            manifest_bytes=SECTION_BYTES, base_bytes=SECTION_BYTES)
         self.assertEqual(-1, player.bot_manifest_revision_sent)
 
         state.tick_once(1.0 / TICK_HZ)
@@ -126,7 +135,8 @@ class SnapshotBudgetGuardTests(unittest.TestCase):
         # There is no protocol-safe field to remove once the lean base itself
         # exceeds the frame limit.  Keeping the endpoint and all sent markers
         # unchanged permits a later, smaller coalesced state to recover.
-        state, player, connection = self._state(base_bytes=MAX_LINE_BYTES)
+        state, player, connection = self._state(
+            base_bytes=state_transfer.MAX_STATE_BYTES)
         self._mark_manifest_current(state, player, sent_tick=0)
 
         state.tick_once(1.0 / TICK_HZ)

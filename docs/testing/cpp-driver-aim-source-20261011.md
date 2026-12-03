@@ -12,8 +12,9 @@ without `driver_aim` retains the current Python reference policy.
 limited-traverse combat hull laying, retained-side turret target selection,
 yaw/pitch alignment, and barrel direction. It preserves the existing recovery
 owners, withdrawal exceptions, +/-pi seam, exact comparisons and default
-tolerances. It does not enable the older persistent navigation or driver owner,
-change the production weapon alignment gate, or retain Python objects.
+tolerances. It does not enable the older persistent navigation or driver owner
+(both since deleted), change the production weapon alignment gate, or retain
+Python objects.
 
 ## Evidence
 
@@ -169,9 +170,10 @@ Python/BigWorld objects. Static world/engine probes, the separate final vehicle
 rotation admission, physical momentum/contact, stationary-yield deadlines and
 Bot strategy remain unchanged. An unsupported input or a monkeypatched source
 law stays on the original Python reference path. The old persistent native
-traffic/driver owner remains disabled; this is a port of the 0.10.0 rules, not
-installation of that older state machine. All control cadences, worker counts,
-network transport and the shipping extension remain unchanged.
+traffic/driver owner stayed disabled and has since been deleted; this is a port
+of the 0.10.0 rules, not installation of that older state machine. All control
+cadences, worker counts, network transport and the shipping extension remain
+unchanged.
 
 In local CPython 3.13 scratch host tests, GCC and Clang compiled the identical
 new production C++ include with `-std=c++14 -O2 -fno-fast-math
@@ -222,8 +224,9 @@ shapes without invoking Python conversion callbacks. Unsupported inputs and
 older binaries use the original precise Python reference laws. The adapter
 avoids bypassing patched `trajectory_position` or `lerp3` implementations.
 The old `projectile_runtime` position, range and curvature helpers remain as
-public reference interfaces for other clients and the manager's takeover path.
-No original #1513 engine callback ownership is moved across threads.
+public reference interfaces for other clients; the manager's takeover path that
+also used them has since been deleted. No original #1513 engine callback
+ownership is moved across threads.
 
 Local scratch bridge validation uses the exact production C++ include compiled
 with GCC 14.2 and Clang 17, `-std=c++17 -O2 -fno-fast-math -ffp-contract=off`.

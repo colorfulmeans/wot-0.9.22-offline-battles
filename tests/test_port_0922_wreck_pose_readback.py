@@ -3,6 +3,7 @@ import types
 import unittest
 from unittest import mock
 from gui.mods.offline_lan_0922.entities.native_remote_vehicle import _NativeRemoteState
+from runtime_bundle_fixture import with_runtime
 
 
 def vector(value):
@@ -39,9 +40,9 @@ class WreckReadbackTests(unittest.TestCase):
     def scene(self):
         state = object.__new__(_NativeRemoteState)
         state._math = types.SimpleNamespace(Matrix=Matrix)
-        state.provider = Matrix()
-        state.provider.translation = vector((9.0036, -14.6673, 87.2514))
-        copied = Matrix(state.provider)
+        state.matrix = Matrix()
+        state.matrix.translation = vector((9.0036, -14.6673, 87.2514))
+        copied = Matrix(state.matrix)
         copied.translation.y = -12.1909
         state.entity = types.SimpleNamespace(id=12, isAlive=lambda: False,
             model=CopyingModel(copied))
@@ -64,11 +65,11 @@ class WreckReadbackTests(unittest.TestCase):
         state = self.scene()
         with mock.patch('gui.mods.offline_lan_0922.native_input_diagnostics.write_json_record'):
             state.reconcile_wreck_pose(10.)
-            replacement = Matrix(state.provider)
+            replacement = Matrix(state.matrix)
             replacement.axes = ((0., 0., 1.), (0., 1., 0.), (-1., 0., 0.))
             state.entity.model = CopyingModel(replacement)
             self.assertTrue(state.reconcile_wreck_pose(10.01))
-            self.assertEqual(state.provider.axes, state.entity.model.matrix.axes)
+            self.assertEqual(state.matrix.axes, state.entity.model.matrix.axes)
 
     def test_live_or_released_entity_never_reads_a_native_model(self):
         state = self.scene()
@@ -80,13 +81,13 @@ class WreckReadbackTests(unittest.TestCase):
 
     def test_final_duplicate_pose_still_checks_a_dead_compound(self):
         from test_port_0922_battle_runtime import BattleRuntime, _runtime
-        battle = BattleRuntime(_runtime())
+        battle = with_runtime(BattleRuntime(), _runtime())
         battle._binding = mock.Mock()
         vehicle = types.SimpleNamespace(reconcile_wreck_pose=mock.Mock(return_value=True),
             settle_motion=mock.Mock(return_value=True))
         battle._remote_factory = types.SimpleNamespace(get=lambda ident: vehicle)
         battle._update_bot_tracks = mock.Mock(return_value=True)
-        record = dict(engine_id=12,kind='bot',native_remote=True,
+        record = dict(engine_id=12,kind='bot',
             state=dict(health=0,alive=False,speed=0.))
         pose = dict(x=9.0036,y=-14.6673,z=87.2514,yaw=2.07556,pitch=-.11725,roll=.15309)
         battle._apply_record_pose(record,pose)

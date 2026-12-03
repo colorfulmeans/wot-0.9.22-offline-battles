@@ -2,20 +2,20 @@
 
 Analytic geometry reproduces the adapter defect, not the complete native map.
 """
-import math
 import types
 import unittest
 from unittest import mock
 import test_port_0922_battle_runtime as fixtures
 from test_port_0922_world_collision import _Vector, _Strict1513Component
 from gui.mods.offline_lan_0922 import native_world, tank_collision, world_collision
+from runtime_bundle_fixture import with_runtime
 
 
 class SlopeRotationCompatibilityTests(unittest.TestCase):
     def scene(self):
         runtime = fixtures._runtime()
         runtime.math = types.SimpleNamespace(Vector3=_Vector)
-        battle = fixtures.BattleRuntime(runtime)
+        battle = with_runtime(fixtures.BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         bbox = ((-1.7, -.4, -3.5), (1.7, 1.8, 3.2), None)
         descriptor = _Strict1513Component(hull=_Strict1513Component(

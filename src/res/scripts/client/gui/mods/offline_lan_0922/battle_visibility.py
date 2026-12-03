@@ -1,7 +1,7 @@
 """Cold engine ownership and frame snapshots for the native sight frontier."""
 import functools
 
-from . import native_math, spotting
+from . import spotting
 from .native_visibility import NativeVisibility, _pose
 from .collision_flags import SIGHT_SKIP_FLAGS
 from .worker_diagnostics import count as combat_count
@@ -98,8 +98,8 @@ class Frontier(object):
         # Each pair failure is contained by the native control SightReply. A
         # retained diagnostic exception must not poison the next frame.
         self.engine._error = None
-        report = getattr(owner._destructibles, 'report_sight_contact', None)
-        self.report = report if callable(report) else None
+        self.report = (None if owner._destructibles is None else
+                       owner._destructibles.report_sight_contact)
         self.binding = (self.service.context, self.engine.capabilities, None,
                         functools.partial(self.engine._invoke, self._report) if self.report is not None else None,
                         self.avatar.spaceID, None,
@@ -151,10 +151,10 @@ def bind_visibility(control):
     enabled = bool(owner._foliage is not None and
                    owner._optional_feature_enabled('foliage camouflage'))
     token = (owner._generation, owner._bots.round_id, owner._avatar.spaceID)
-    service = getattr(owner, '_native_visibility', None)
+    service = owner._native_visibility
     if service is not None and (service.foliage is not owner._foliage or
             service.enabled != enabled or
-            getattr(owner, '_native_visibility_owner', None) != token):
+            owner._native_visibility_owner != token):
         service.close()
         service = None
     if service is None:

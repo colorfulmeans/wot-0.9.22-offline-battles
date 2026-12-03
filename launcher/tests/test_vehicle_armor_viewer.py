@@ -291,14 +291,6 @@ class VehicleArmorGeometryTest(unittest.TestCase):
         self.assertEqual(panel._scene_error, panel.selection.get())
 
 
-    def test_flat_plate_drops_internal_diagonal_but_keeps_selected_boundary(self):
-        surface = dict(role='hull', component='hull')
-        a, b, c, d = (0., 0., 0.), (2., 0., 0.), (2., 2., 0.), (0., 2., 0.)
-        triangles = [(0, (a, b, c), surface, 4),
-                     (0, (a, c, d), surface, 4)]
-        self.assertEqual(4, len(viewer._surface_edges(triangles)))
-        self.assertEqual(4, len(viewer._surface_edges(triangles, boundary_only=True)))
-
     def test_relative_ramp_is_continuous_and_rejects_unknown_numbers(self):
         for value in (None, float('nan'),float('inf'),-1):
             self.assertEqual('#555b66',viewer.thickness_color(value,22))

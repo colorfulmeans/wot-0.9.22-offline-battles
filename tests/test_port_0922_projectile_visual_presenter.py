@@ -12,7 +12,7 @@ CLIENT_SCRIPTS = ROOT / 'src' / 'res' / 'scripts' / 'client'
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 
 from gui.mods.offline_lan_0922.entities.remote_vehicle import (
-    RemoteVehicleFactory, _RemoteShotPresenter)
+    RemoteVehicleFactory)
 from gui.mods.offline_lan_0922.entities.native_remote_vehicle import (
     NativeRemoteVehicleFactory)
 

@@ -270,11 +270,11 @@ class InFlightProjectiles(object):
         return True
 
     def restore(self, snapshot, admission_time=None):
-        """Restore one active cursor from a detached takeover snapshot.
+        """Restore one active cursor from a detached snapshot.
 
         The launch trajectory remains authoritative.  Any supplied ``position``
         or ``elapsed`` value is ignored and recomputed from ``cursor_time`` so a
-        takeover cannot introduce a discontinuity or rescan an elapsed chord.
+        restore cannot introduce a discontinuity or rescan an elapsed chord.
         ``admission_time`` has the same bounded clock meaning as it does for
         ``launch``.
         """

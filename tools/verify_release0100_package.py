@@ -1,7 +1,6 @@
 """Inspect and execute the final frozen launcher and embedded replay runtime."""
 from pathlib import Path
 import importlib.util
-import io
 import json
 import marshal
 import subprocess
@@ -52,9 +51,9 @@ assert not (app / 'route-review-draft-20261025.json').exists()
 sys.path.insert(0, str(ROOT / 'launcher'))
 import stage_payload
 server_sources = []
-for relative in stage_payload.PAYLOAD_FILES['0.9.22']:
+for relative in stage_payload.PAYLOAD_FILES:
     server_sources.append(relative)
-for directory in stage_payload.PAYLOAD_TREES['0.9.22']:
+for directory in stage_payload.PAYLOAD_TREES:
     server_sources.extend(path.relative_to(ROOT).as_posix()
                           for path in (ROOT / directory).rglob('*.py'))
 assert 'server/server_route_recovery.py' in server_sources

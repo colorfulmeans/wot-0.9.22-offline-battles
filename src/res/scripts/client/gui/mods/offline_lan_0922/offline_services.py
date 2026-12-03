@@ -6,7 +6,6 @@ are explicit offline extensions, not retail data.
 """
 
 import copy
-import hashlib
 import time
 from collections import namedtuple
 

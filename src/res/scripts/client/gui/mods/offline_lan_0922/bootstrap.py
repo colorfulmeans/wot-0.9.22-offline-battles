@@ -12,18 +12,12 @@ import BigWorld
 from gui.mods.offline_lan_0922.compat import g_compatibility
 from gui.mods.offline_lan_0922 import config as port_config
 from gui.mods.offline_lan_0922 import instance_guard
-from gui.mods.offline_lan_0922 import vehicle_blacklist
 from gui.mods.offline_lan_0922 import vehicle_records
 from gui.mods.offline_lan_0922 import price_catalogue
 from gui.mods.offline_lan_0922.account_rpc import data, economy
 from gui.mods.offline_lan_0922.vehicle_records import (
     STOCKED_ITEM_TYPES,
-    default_consumables, default_vehicle_settings, offers_in_random_battle,
-    vehicle_type_guns, vehicle_type_modules)
-from gui.mods.offline_lan_0922.vehicle_configuration import (
-    install_top_modules as _install_top_modules,
-    is_standard_battle_vehicle as _is_standard_battle_vehicle,
-    top_component as _top_component)
+    default_consumables, default_vehicle_settings, offers_in_random_battle)
 from gui.mods.offline_lan_0922.account_rpc.state import AccountState
 
 

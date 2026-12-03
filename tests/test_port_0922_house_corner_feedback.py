@@ -1,5 +1,4 @@
 """Strv 81 mixed pivot/translation refusal from the 032606 report."""
-import math
 import unittest
 from test_port_0922_bot_combat_manoeuvre import LocalActionFeedbackTests
 

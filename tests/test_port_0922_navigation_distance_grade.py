@@ -88,15 +88,6 @@ class SurfaceObservationTests(unittest.TestCase):
         self.assertIn('ValueError',output.getvalue())
         self.assertEqual(before,state)
 
-    def test_new_round_discards_queued_old_positions(self):
-        runtime=self._runtime(); state=self._wreck(runtime)
-        runtime._navigation_surface_probe=lambda *args:dict(status='missing')
-        runtime._queue_navigation_surface_trace(state,{},1.)
-        self.assertTrue(runtime._navigation_surface_queue)
-        message=dict(self.start);message['round_id']=runtime.round_id+1
-        runtime.battle_start(message)
-        self.assertEqual([],runtime._navigation_surface_queue)
-
 class RawSurfaceContractTests(unittest.TestCase):
     def test_signed_normal_is_directional_and_missing_stays_unknown(self):
         import ast

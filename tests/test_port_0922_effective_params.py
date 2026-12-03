@@ -27,6 +27,7 @@ from lan_battle_server import (
     PROJECTILE_CAPABILITY,
     RAM_CONTACT_LEDGER_CAPABILITY,
     RICOCHET_CONTINUATION_CAPABILITY)
+import bot_tactics_fixture
 
 
 class _Connection(object):
@@ -50,6 +51,7 @@ def _hello(params=None):
         'outfits': {},
         'vehicle_compact_descr': 'dGVzdA==',
         'effective_params': effective_params() if params is None else params,
+        'marks_on_gun': 0,
     }
 
 
@@ -100,7 +102,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
             types.SimpleNamespace(
                 name='medkit', id=(15, 2), compactDescr=763,
                 cooldownSeconds=90.0, reuseCount=1, repairAll=False))]
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello(params))
         self.assertIsNone(error)
@@ -139,7 +141,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
             cooldownSeconds=90.0, reuseCount=1))
         params = effective_params()
         params['equipment'] = [equipment]
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello(params))
         self.assertIsNone(error)
@@ -202,7 +204,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
         client = LANClient('127.0.0.1', 28782, 'Player', 'ussr:R11_MS-1',
                            max_health=90, effective_params=params,
                            vehicle_compact_descr='dGVzdA==')
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello(params))
         self.assertIsNone(error)
@@ -278,7 +280,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
                     name=name, id=(15, equipment_id),
                     compactDescr=compact_descr, autoactivate=automatic,
                     cooldownSeconds=90.0, reuseCount=1))]
-            state = BattleState()
+            state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             player, error = state.add_player(
                 _Connection(), ('127.0.0.1', 2000), _hello(params))
             self.assertIsNone(error)
@@ -588,9 +590,6 @@ class EffectiveParamsContractTests(unittest.TestCase):
             'designated_target': True,
             'last_effort': True,
         }, result['skills'])
-        self.assertEqual(
-            ('loader1',), contract.living_skill_carriers(
-                result, 'loader_intuition'))
         source['crew']['members'][3]['skills'][0]['enabled'] = False
         self.assertTrue(
             result['crew']['members'][3]['skills'][0]['enabled'])
@@ -633,9 +632,6 @@ class EffectiveParamsContractTests(unittest.TestCase):
 
         self.assertIsNotNone(result)
         self.assertEqual(0, result['skills']['intuition_chances'])
-        self.assertEqual(
-            (), contract.living_skill_carriers(
-                result, 'loader_intuition'))
 
     def test_two_loaders_follow_ko_and_medkit_crew_state(self):
         source = _snapshot_with_members([{
@@ -649,12 +645,6 @@ class EffectiveParamsContractTests(unittest.TestCase):
 
         self.assertIsNotNone(result)
         self.assertEqual(2, result['skills']['intuition_chances'])
-        self.assertEqual(
-            ('loader1', 'loader2'), contract.living_skill_carriers(
-                result, 'loader_intuition'))
-        self.assertEqual(
-            ('loader2',), contract.living_skill_carriers(
-                result, 'loader_intuition', {'crew_ko': ['loader1']}))
         self.assertEqual(
             0, contract.living_skill_count(
                 result, 'loader_intuition', ['loader1', 'loader2']))
@@ -841,7 +831,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
             invalid._hello_payload()
 
     def test_server_stores_updates_and_omits_snapshot_only_on_lean_rows(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello())
         self.assertIsNone(error)
@@ -860,12 +850,13 @@ class EffectiveParamsContractTests(unittest.TestCase):
             'outfits': {},
             'vehicle_compact_descr': 'dGVzdA==',
             'effective_params': updated,
+            'marks_on_gun': 0,
         }))
         self.assertEqual(0.81,
                          player.effective_params['loadout']['reload_factor'])
 
     def test_server_rejects_invalid_snapshot_without_storing_player(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         invalid = effective_params()
         invalid['camouflage']['shot_factor'] = math.inf
 
@@ -876,8 +867,8 @@ class EffectiveParamsContractTests(unittest.TestCase):
         self.assertEqual('invalid_effective_params', error)
         self.assertEqual({}, state.players)
 
-    def test_start_gate_rechecks_capability_and_canonical_snapshot(self):
-        state = BattleState()
+    def test_start_gate_rechecks_canonical_snapshot(self):
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello())
         self.assertIsNone(error)
@@ -885,21 +876,13 @@ class EffectiveParamsContractTests(unittest.TestCase):
             connected=True,
             capabilities=tuple(_hello()['capabilities']))
 
-        player.capabilities = tuple(
-            value for value in player.capabilities
-            if value != SERVER_EFFECTIVE_PARAMS_CAPABILITY)
-        message, error = state.request_start(player.player_id)
-        self.assertIsNone(message)
-        self.assertEqual('missing_effective_params_capability', error)
-
-        player.capabilities += (SERVER_EFFECTIVE_PARAMS_CAPABILITY,)
         player.effective_params['loadout']['from_client_factors'] = False
         message, error = state.request_start(player.player_id)
         self.assertIsNone(message)
         self.assertEqual('invalid_effective_params', error)
 
     def test_battle_phase_rejects_mid_round_critical_projection_change(self):
-        state = BattleState()
+        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello())
         self.assertIsNone(error)
@@ -919,22 +902,27 @@ class EffectiveParamsContractTests(unittest.TestCase):
         client = LANClient(
             '127.0.0.1', 28782, 'Player', 'ussr:R11_MS-1',
             effective_params=effective_params())
+
+        def remember(players):
+            return client._commit_player_static_inputs(
+                client._prepare_player_static_inputs(players, allow_lean=True))
+
         with mock.patch.object(
                 contract, 'canonical', wraps=contract.canonical) as canonical:
-            full = client._remember_player_outfits([{
+            full = remember([{
                 'id': 1, 'outfits': {},
                 'effective_params': effective_params(),
             }])
-            equal_full = client._remember_player_outfits([{
+            equal_full = remember([{
                 'id': 1, 'outfits': {},
                 'effective_params': effective_params(),
             }])
-            lean = client._remember_player_outfits([{'id': 1}])
+            lean = remember([{'id': 1}])
             self.assertEqual(1, canonical.call_count)
 
             changed = effective_params()
             changed['physics']['mass'] += 1.0
-            changed_full = client._remember_player_outfits([{
+            changed_full = remember([{
                 'id': 1, 'outfits': {}, 'effective_params': changed,
             }])
             self.assertEqual(2, canonical.call_count)

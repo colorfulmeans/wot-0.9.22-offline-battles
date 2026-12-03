@@ -7,7 +7,6 @@ contract. Enemy data is accepted only through ``report_contacts``; players and
 bot state are used to validate identities, never to invent a target position.
 """
 
-import copy
 import math
 import os
 import sys
@@ -138,21 +137,6 @@ def _route_point_reached(bx, bz, waypoints, index, route_limit, previous=None):
         previous)
 
 
-def _bot_rating(raw):
-    """Return one manifest entry's competence rating.
-
-    An entry carrying neither field predates the rating.  It keeps this
-    project's original behaviour - every Bot executing every tactic - rather
-    than silently becoming a 34 percent Bot because the plumbing failed.
-    """
-    if "skill_rating" in raw:
-        return bot_gunnery.normalize_rating(raw.get("skill_rating"))
-    skill = raw.get("skill")
-    if skill in bot_gunnery.SKILL_TIERS:
-        return bot_gunnery.rating_for_skill(skill)
-    return 1.0
-
-
 def _order_signature(order):
     """Return the strategic fields which advance the order revision."""
     signature = dict(order or {})
@@ -261,8 +245,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         one hit - so a Bot hesitates instead of being uniformly incapable,
         and the answer still cannot flip inside one manoeuvre.
 
-        Nothing is stored.  An order rebuilt on the next tick, or by a
-        replacement authority after a failover, reaches the same answer.
+        Nothing is stored.  An order rebuilt on the next tick reaches the
+        same answer.
         """
         if capability in bot_gunnery.LATCHED_CAPABILITIES:
             occasion = ()
@@ -853,7 +837,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         return result
 
     def clear_observations(self):
-        """Discard authority-owned tactical observations after a failover."""
+        """Discard authority-owned tactical observations on authority change."""
         self._contacts = {1: {}, 2: {}}
         self._affordances = {}
         self._cover_states = {}
@@ -1000,7 +984,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 "id": bot_id,
                 "team": _integer(raw.get("team")),
                 "slot": _integer(raw.get("slot")),
-                "rating": _bot_rating(raw),
+                "rating": raw["skill_rating"],
                 "spg_initial": spg_positions.canonical_plan(
                     raw.get("spg_initial"), vehicle=raw.get("vehicle"), team=raw.get("team"), tactics=tactics),
                 "profile": raw.get("profile") if isinstance(raw.get("profile"), dict) else {},

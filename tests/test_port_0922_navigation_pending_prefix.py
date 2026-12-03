@@ -8,7 +8,7 @@ import math
 import unittest
 from unittest import mock
 
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 from test_port_0922_bot_runtime import _flat_open_graph
 from gui.mods.offline_lan_0922.ai.navigation import BAKED_SHALLOW_WATER
 
@@ -146,7 +146,7 @@ class PendingPrefixTests(unittest.TestCase):
                 state = self.nav.bot_states[27]
                 if changed == 'wall':
                     self.scene.walls.append((-4.0, 2.0, 4.0, 2.0))
-                    self.nav.grid.invalidate_native_review()
+                    self.nav.grid._native_review_cache.clear()
                 elif changed == 'water':
                     hazards = list(self.nav.grid._baked_hazards)
                     hazards[self.nav.grid._baked_flat_index(
@@ -163,8 +163,8 @@ class PendingPrefixTests(unittest.TestCase):
                 self.assertNotIn('pending_prefix_target', state)
                 self.assertIsNone(state.get('controlled_shallow_target'))
 
-    def test_cancel_completion_and_profile_change_retire_prefix_ownership(self):
-        for action in ('cancel', 'complete', 'profiles'):
+    def test_cancel_and_completion_retire_prefix_ownership(self):
+        for action in ('cancel', 'complete'):
             with self.subTest(action=action):
                 self.setUp()
                 key, search = self.available_prefix()
@@ -173,14 +173,10 @@ class PendingPrefixTests(unittest.TestCase):
                 self.assertIn('pending_prefix', state)
                 if action == 'cancel':
                     self.nav._cancel_bot_searches(27)
-                elif action == 'complete':
+                else:
                     while not search.done:
                         search.step(256)
                     self.nav._finish_search(key, search, 1.0)
-                else:
-                    self.nav.invalidate_native_planning()
-                    state = self.nav.bot_states.get(27, {})
-                    self.assertTrue(self.nav.grid.prebaked)
                 self.assertNotIn('pending_prefix', state)
                 self.assertNotIn('last_target', state)
                 self.assertNotIn(key, self.nav.searches)
@@ -249,27 +245,6 @@ class PendingPrefixTests(unittest.TestCase):
 
 
 class DeferredNavigationProofTests(unittest.TestCase):
-    def test_profile_invalidation_inside_probe_cannot_refill_old_receipts(self):
-        for baked in (False, True):
-            with self.subTest(baked=baked):
-                calls = [0]
-                nav = TerrainNavigator(lambda *unused: 0.0, cell_size=4.0,
-                    baked_graph=_flat_open_graph() if baked else None)
-                def obstacle(*unused):
-                    calls[0] += 1
-                    if calls[0] == 1:
-                        nav.invalidate_native_planning()
-                        return False
-                    return True
-                nav.grid.obstacle_probe = obstacle
-                start, goal = (0.0, 0.0, 0.0), (4.0, 0.0, 0.0)
-                nav.grid.review_native_corridor(start, goal)
-                self.assertFalse(nav.grid.segment_clear(start, goal))
-                self.assertFalse(nav.grid._native_review_edges)
-                self.assertFalse(nav.grid._segment_cache)
-                self.assertFalse(nav.grid.segment_clear(start, goal))
-                self.assertEqual(2, calls[0])
-
     def test_deferred_job_spends_one_native_attempt_per_render_frame(self):
         obstacle = mock.Mock(return_value='deferred')
         nav = TerrainNavigator(lambda *unused: 0.0, obstacle,
@@ -294,32 +269,29 @@ class DeferredNavigationProofTests(unittest.TestCase):
         self.assertEqual(1, obstacle.call_count)
 
     def test_deferred_native_edge_stays_pending_and_retries_without_negative_cache(self):
-        for baked in (False, True):
-            with self.subTest(baked=baked):
-                ready = [False]
-                nav = TerrainNavigator(lambda *unused: 0.0,
-                    lambda *unused: False if ready[0] else 'deferred',
-                    cell_size=4.0, baked_graph=_flat_open_graph() if baked else None)
-                start, goal = (0.0, 0.0, 0.0), (12.0, 0.0, 0.0)
-                nav.grid.review_native_corridor(start, goal)
-                self.assertFalse(nav.grid.dry_segment_clear(start, goal, 0.0))
-                search = nav.grid.begin_plan(start, goal)
-                search.step(50)
-                self.assertFalse(search.done)
-                self.assertFalse(nav.grid._native_review_edges)
-                self.assertFalse(nav.grid._edge_cache)
-                self.assertFalse(nav.grid._segment_cache)
-                self.assertIsNone(nav.grid.plan(start, goal))
-                ready[0] = True
-                search.step(1000)
-                self.assertTrue(search.done)
-                self.assertTrue(search.result)
-                self.assertTrue(nav.grid.dry_segment_clear(start, goal, 1.0))
+        ready = [False]
+        nav = TerrainNavigator(lambda *unused: 0.0,
+            lambda *unused: False if ready[0] else 'deferred',
+            baked_graph=_flat_open_graph())
+        start, goal = (0.0, 0.0, 0.0), (12.0, 0.0, 0.0)
+        nav.grid.review_native_corridor(start, goal)
+        self.assertFalse(nav.grid.dry_segment_clear(start, goal, 0.0))
+        search = nav.grid.begin_plan(start, goal)
+        search.step(50)
+        self.assertFalse(search.done)
+        self.assertFalse(nav.grid._native_review_cache)
+        self.assertIsNone(nav.grid.plan(start, goal))
+        ready[0] = True
+        search.step(1000)
+        self.assertTrue(search.done)
+        self.assertTrue(search.result)
+        self.assertTrue(nav.grid.dry_segment_clear(start, goal, 1.0))
 
 
 class PendingRecoveryLifecycleTests(unittest.TestCase):
     def setUp(self):
-        self.navigator = TerrainNavigator(lambda *unused: 0.0, cell_size=4.0)
+        self.navigator = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
+            ((0.0, 0.0, 0.0), (100.0, 0.0, 100.0)), cell_size=4.0))
         # Require A* while giving the pending driver a short valid endpoint.
         self.navigator.grid.dry_segment_clear = lambda *unused: False
         self.navigator.grid.safe_local_target = lambda current, *unused, **kwargs: (

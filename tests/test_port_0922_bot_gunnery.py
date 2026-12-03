@@ -111,13 +111,10 @@ class SkillTierTableTests(unittest.TestCase):
 
 class SkillResolutionTests(unittest.TestCase):
     def _roster(self, mode, round_id=5):
-        return [gunnery.resolve_skill(mode, round_id, team, slot)
+        # BotRuntime draws each slot's rating, then labels its tier.
+        return [gunnery.skill_for_rating(
+                    gunnery.resolve_rating(mode, round_id, team, slot))
                 for team in (1, 2) for slot in range(15)]
-
-    def test_one_slot_resolves_the_same_way_everywhere(self):
-        first = gunnery.resolve_skill('mixed', 9, 2, 4)
-        self.assertEqual(first, gunnery.resolve_skill('mixed', 9, 2, 4))
-        self.assertIn(first, gunnery.SKILL_TIERS)
 
     def test_the_brutal_preset_is_every_bot_elite(self):
         self.assertEqual(
@@ -145,10 +142,6 @@ class SkillResolutionTests(unittest.TestCase):
                 gunnery._mode_mean(mode), sum(drawn) / float(len(drawn)),
                 delta=0.01, msg=mode)
             self.assertTrue(all(0.0 <= value <= 1.0 for value in drawn), mode)
-
-    def test_an_unknown_preset_still_resolves_a_supported_tier(self):
-        self.assertIn(
-            gunnery.resolve_skill('impossible', 3, 1, 0), gunnery.SKILL_TIERS)
 
 
 class EngagementErrorTests(unittest.TestCase):
@@ -376,7 +369,7 @@ class CapabilityTests(unittest.TestCase):
                 1.0, capability, 7, 11, 'occasion'), capability)
 
     def test_one_occasion_reaches_the_same_answer_every_time(self):
-        """A planner rebuilds an order every tick and after a failover."""
+        """A planner rebuilds an order every tick."""
         for rating in (0.2, 0.5, 0.8):
             first = gunnery.capability_allowed(
                 rating, gunnery.CAPABILITY_TACTICAL_COVER, 4, 9, 'bot', 3)

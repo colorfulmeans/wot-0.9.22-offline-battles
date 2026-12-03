@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as fixture
+import bot_descriptor_resolvers
 
 
 class BotRotationDriveTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class BotRotationDriveTests(unittest.TestCase):
         rotation = mock.Mock(return_value=clear)
         motion = mock.Mock(return_value='clear')
         runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: fixture._combat_descriptor(),
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: fixture._combat_descriptor()),
             adapter_factory=lambda *unused: fixture._FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             ground_probe=lambda *unused: 0.0,
