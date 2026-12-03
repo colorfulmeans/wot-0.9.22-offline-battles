@@ -713,6 +713,10 @@ def _server_event_log_message(event, players, bot_states):
         return "HEALTH target=%s damage=%s health=%s dead=%s source=%s" % (
             event.get("target"), event.get("damage"), event.get("health"),
             event.get("dead"), event.get("source"))
+    if (kind in ("bot_hit", "bot_bot_hit") and
+            event.get("source") == "fire" and not event.get("dead")):
+        # A burning Bot publishes every committed loss; its kill is logged.
+        return None
     if kind in ("bot_hit", "bot_human_hit"):
         return _bot_combat_log_message(event, players, bot_states)
     if kind == "bot_bot_hit":
@@ -7884,14 +7888,19 @@ class BattleState:
                     if (bot_id not in hazards and not environment_loss and
                             receipt is not None and receipt['hazard_tick'] is not None):
                         self.environment_pushes.pop(victim, None)
+                    # The merge above clears the owner of a fire that ended
+                    # or killed in this batch. That last burn still belongs to
+                    # the vehicle which started the fire.
+                    fire_owner = (str(previous.get("fire_attacker_kind") or ""),
+                                  int(previous.get("fire_attacker_id", 0) or 0))
                     if ((previous.get("critical") or {}).get("fire") and
-                            current.get("fire_attacker_kind") in ("player", "bot") and
-                            int(current.get("fire_attacker_id", 0)) > 0):
+                            fire_owner[0] in ("player", "bot") and
+                            fire_owner[1] > 0):
                         fire_damage_records.append((
-                            (current["fire_attacker_kind"], int(current["fire_attacker_id"])),
-                            ("bot", bot_id),
+                            fire_owner, ("bot", bot_id),
                             max(0, lost - environment_loss),
-                            previous.get("critical"), current.get("critical")))
+                            previous.get("critical"), current.get("critical"),
+                            current, bool(current.get("fire_attacker_kind"))))
                     if not current.get("alive"):
                         self._record_vehicle_end("bot", bot_id)
                     if (not source_clock_rebase and previous.get("world_pose")
@@ -7943,10 +7952,28 @@ class BattleState:
                         self.pending_events.append(event)
                 if victim[1] not in hazards and reason == 3:
                     self.environment_pushes.pop(victim, None)
-            for attacker, victim, damage, before, after in fire_damage_records:
+            for (attacker, victim, damage, before, after, state,
+                 still_burning) in fire_damage_records:
                 self._record_damage(attacker, victim, damage, before)
-                if victim[1] not in environment_fires:
+                # A fire that ends restores its fuel tank and a fire death
+                # writes the terminal wreck; neither is a burn critical.
+                if still_burning and victim[1] not in environment_fires:
                     self._record_critical_damage(attacker, victim, before, after)
+                if damage > 0 and state.get("alive"):
+                    # A participant's fire publishes each committed burn with
+                    # its owner; a Bot's burn reaches the same feedback. A
+                    # fire death is published with its kill below.
+                    event = {
+                        "kind": ("bot_bot_hit" if attacker[0] == "bot"
+                                 else "bot_hit"),
+                        "target_bot": victim[1], "damage": damage,
+                        "health": int(state["health"]), "dead": False,
+                        "attack_reason": 1, "death_reason": 0,
+                        "source": "fire",
+                    }
+                    event["attacker_bot" if attacker[0] == "bot"
+                          else "attacker"] = int(attacker[1])
+                    self.pending_events.append(event)
             self._admit_detached_turrets(message)
             self.bot_unavailable_checkpoints = next_unavailable_checkpoints
             for bot_id in stun_clears:
