@@ -100,7 +100,7 @@ class AngularContactTests(unittest.TestCase):
             self.assertFalse(battle._resolve_bot_rotation(11,(0.,0.,0.),0.,.08,
                              vt._Descriptor(),.1,1.,0.))
         self.assertTrue(probe.called)
-        self.assertEqual('world',battle._bot_motion_kinds[11])
+        self.assertTrue(battle._bots.states[11]['_rotation_contact_trace']['posed_body'])
 
     def test_a_powered_corner_delivers_wreck_torque_at_its_real_lever(self):
         a = _tank(1, 0., 0., mass=100575.)

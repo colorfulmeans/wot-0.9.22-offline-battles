@@ -406,8 +406,16 @@ class ProjectileVisualPresenterTests(unittest.TestCase):
         _Matrix.events = None
 
     def _factory(self):
+        camouflages = types.SimpleNamespace(
+            prepareFashions=lambda is_damaged: (
+                (None,) * 4 if is_damaged else tuple(
+                    types.SimpleNamespace(movementInfo=None)
+                    for unused_part in range(4))),
+            updateFashions=lambda fashions, descriptor, is_damaged, outfit:
+            None)
         return RemoteVehicleFactory(
-            self.bigworld, self.math, types.SimpleNamespace(), 7)
+            self.bigworld, self.math, types.SimpleNamespace(), 7,
+            camouflages=camouflages)
 
     def _launch(self, factory, projectile_id='round:shot', attacker_id=42,
                 origin=(1.0, 2.0, 3.0),

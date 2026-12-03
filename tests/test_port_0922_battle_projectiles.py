@@ -203,7 +203,17 @@ def _battle(now=0.0):
             VEHICLE_SIEGE_STATE=types.SimpleNamespace(
                 DISABLED=0, SWITCHING_ON=1, ENABLED=2, SWITCHING_OFF=3)),
         cameras=types.SimpleNamespace(
-            isPointOnScreen=lambda unused_point: False))
+            isPointOnScreen=lambda unused_point: False),
+        vehicles=types.SimpleNamespace(
+            g_cache=types.SimpleNamespace(shotEffects={
+                0: {
+                    'armorRicochet': ('ricochetStages', 'ricochetFx', None),
+                    'armorResisted': ('resistedStages', 'resistedFx', None),
+                    'armorHit': ('hitStages', 'hitFx', None),
+                    'armorSplashHit': ('splashStages', 'splashFx', None),
+                    'targetStickers': {
+                        'armorResisted': 7, 'armorPierced': 9},
+                }})))
     battle = with_runtime(BattleRuntime(), runtime)
     battle.client = _Client()
     battle._avatar = types.SimpleNamespace(spaceID=1)

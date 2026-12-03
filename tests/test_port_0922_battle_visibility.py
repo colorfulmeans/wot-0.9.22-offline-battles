@@ -72,10 +72,6 @@ class Owner(object):
     def _turret_server_time_ms(self):
         return 4200
 
-# Model the exact production bound-method recognition, without importing the
-# engine runtime into this focused, engine-free owner contract.
-getattr(Owner._bot_visibility_async, 'im_func', Owner._bot_visibility_async).__module__ = 'gui.mods.offline_lan_0922.battle_runtime'
-
 
 class VisibilityFrameTests(unittest.TestCase):
     def setUp(self):
@@ -101,7 +97,8 @@ class VisibilityFrameTests(unittest.TestCase):
                            states={1: self.source, 2: self.target})
         self.control = Box(runtime=self.runtime, _sources={(1, 1): self.source,
                             (1, 2): self.target}, _templates={(1, 1): self.source,
-                            (1, 2): dict(self.target, position=(80., 0., 0.))}, _now=1.)
+                            (1, 2): dict(self.target, position=(80., 0., 0.))}, _now=1.,
+                           _visibility_frontier=None)
         self.module_name = 'gui.mods.offline_lan_0922.native_engine_query'
         self.old_module = sys.modules.get(self.module_name)
         fake = types.ModuleType(self.module_name)
@@ -181,13 +178,6 @@ class VisibilityFrameTests(unittest.TestCase):
         self.owner._avatar = Box(spaceID=9)
         with self.assertRaises(RuntimeError):
             frontier.bind()
-
-    def test_custom_bound_probe_retains_legacy_contract_seam(self):
-        class Other(object):
-            def probe(self):
-                pass
-        self.runtime.visibility_async_probe = Other().probe
-        self.assertIsNone(subject.bind_visibility(self.control))
 
     def test_requests_are_reported_once_and_service_replacement_resets_delta(self):
         self.bind()

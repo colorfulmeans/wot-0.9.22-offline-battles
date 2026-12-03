@@ -165,6 +165,7 @@ class NativeControl(object):
         self._visibility_tick = None
         self._scheduling = {}
         self._sight_binding = None
+        self._visibility_frontier = None
         self._old_radio = runtime._radio_network
         self.radio = _NativeRadio(self)
         checkpoint = getattr(runtime, '_native_control_checkpoint', None)

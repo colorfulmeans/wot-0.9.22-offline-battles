@@ -2536,6 +2536,12 @@ def _tree_clear(*unused_args, **unused_kwargs):
     return destructibles_sensor._tree_motion_detail_1513('clear')
 
 
+def _catalog_clear(*unused_args, **unused_kwargs):
+    """The sensor's proposal for a hull sweep that meets no catalog item."""
+    return destructibles_sensor._catalog_motion_result(
+        'clear', requires_commit=False)
+
+
 def _not_a_tree(unused_space_id, unused_chunk_id, unused_item_index):
     """The sensor's classification of a catalog item that is not a tree."""
     return 'other'
@@ -2764,6 +2770,8 @@ def _runtime():
             setupTurretRotations=setup_turret_rotations,
             setupVehicleFashion=lambda fashion, descriptor, crashed: True),
         tank_part_names=types.SimpleNamespace(HULL='hull'),
+        nations=types.SimpleNamespace(
+            NAMES=('ussr',), AVAILABLE_NAMES=('ussr',), INDICES={'ussr': 0}),
         offline_map_creator=_OfflineMap(bigworld, app_loader),
         call_with_standard_gameplay_mask=call_with_standard_gameplay_mask,
         res_mgr=res_mgr,
@@ -2771,6 +2779,11 @@ def _runtime():
         feedback_event_id=types.SimpleNamespace(VEHICLE_DEAD=17),
         vehicles=types.SimpleNamespace(
             VehicleDescr=_VehicleDescr,
+            # The catalogue holds the one type every fixture descriptor uses.
+            g_list=types.SimpleNamespace(getList=lambda unused_nation_id: {
+                1: types.SimpleNamespace(
+                    name='ussr:R11_MS-1', level=1,
+                    tags=frozenset(('lightTank',)))}),
             g_cache=types.SimpleNamespace(shotEffects={
                 3: {
                     'armorRicochet': ('ricochetStages', 'ricochetFx', None),
@@ -2798,7 +2811,8 @@ def _native_remote_vehicles(runtime, *rows):
         holder['factory'].get(entity_id))
     factory = NativeRemoteVehicleFactory(
         runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-        binding=binding, compatibility=runtime.compatibility)
+        binding=binding, compatibility=runtime.compatibility,
+        data_links=runtime.data_links)
     holder['factory'] = factory
     vehicles = []
     for team, health, position in rows:
@@ -2888,8 +2902,8 @@ class RemotePresentationWriteTests(unittest.TestCase):
         runtime = _runtime()
         runtime.math.Matrix = self.AngleGuardMatrix
         native = _NativeRemoteState(
-            runtime.bigworld, runtime.math, runtime.compatibility, None,
-            _Vector(), rotation)
+            runtime.bigworld, runtime.math, runtime.compatibility,
+            runtime.data_links, _Vector(), rotation)
         copied = RemoteVehicle(
             1000, _Descriptor(), {'publicInfo': {'team': 2}, 'health': 500},
             _Vector(), rotation, runtime.math)
@@ -2968,8 +2982,8 @@ class RemotePresentationWriteTests(unittest.TestCase):
         runtime = _runtime()
         runtime.math.Matrix = self.CountingMatrix
         native = _NativeRemoteState(
-            runtime.bigworld, runtime.math, runtime.compatibility, None,
-            _Vector(), (0.0, 0.0, 0.0))
+            runtime.bigworld, runtime.math, runtime.compatibility,
+            runtime.data_links, _Vector(), (0.0, 0.0, 0.0))
         fallback = RemoteVehicle(
             1000, _Descriptor(), {'publicInfo': {'team': 2}, 'health': 500},
             _Vector(), (0.0, 0.0, 0.0), runtime.math)
@@ -3206,7 +3220,8 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
             lambda entity_id: entities.pop(int(entity_id), None))
         factory = NativeRemoteVehicleFactory(
             bigworld, runtime.math, runtime.model_assembler, 7,
-            binding=binding, compatibility=runtime.compatibility)
+            binding=binding, compatibility=runtime.compatibility,
+            data_links=runtime.data_links)
         return factory, binding, entities
 
     def test_failed_arena_registration_rolls_back_a_visible_native_entity(self):
@@ -3317,7 +3332,7 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
         compatibility.clear_vehicle_pose_overlay.side_effect = RuntimeError(
             'overlay cleanup failed')
         state = _NativeRemoteState(
-            bigworld, runtime.math, compatibility, None,
+            bigworld, runtime.math, compatibility, runtime.data_links,
             _Vector(), (0.0, 0.0, 0.0))
         callback = object()
         state.entity = entity
@@ -3356,7 +3371,7 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
         compatibility = mock.Mock()
         state = _NativeRemoteState(
             types.SimpleNamespace(entities={}), runtime.math,
-            compatibility, None, _Vector(), (0.0, 0.0, 0.0))
+            compatibility, runtime.data_links, _Vector(), (0.0, 0.0, 0.0))
         state.entity = entity
 
         self.assertTrue(state.detach())
@@ -3370,8 +3385,8 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
         descriptor = _Descriptor('sweden:S11_Strv_103B')
         descriptor.hasSiegeMode = True
         state = _NativeRemoteState(
-            types.SimpleNamespace(), runtime.math, mock.Mock(), None,
-            _Vector(), (0.0, 0.0, 0.0))
+            types.SimpleNamespace(), runtime.math, mock.Mock(),
+            runtime.data_links, _Vector(), (0.0, 0.0, 0.0))
         state.entity = types.SimpleNamespace(
             typeDescriptor=descriptor, siegeState=2)
 
@@ -3577,7 +3592,8 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
             holder['factory'].get(entity_id))
         factory = NativeRemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            binding=binding, compatibility=runtime.compatibility)
+            binding=binding, compatibility=runtime.compatibility,
+            data_links=runtime.data_links)
         holder['factory'] = factory
         properties = binding.properties_from_compact_descr(
             'ussr:R11_MS-1', 2, 'Native fallback')
@@ -3626,7 +3642,8 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
             holder['factory'].get(entity_id))
         factory = NativeRemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            binding=binding, compatibility=runtime.compatibility)
+            binding=binding, compatibility=runtime.compatibility,
+            data_links=runtime.data_links)
         holder['factory'] = factory
         properties = binding.properties_from_compact_descr(
             'ussr:R11_MS-1', 2, 'Native remote')
@@ -3693,7 +3710,8 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
             holder['factory'].get(entity_id))
         factory = NativeRemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            binding=binding, compatibility=runtime.compatibility)
+            binding=binding, compatibility=runtime.compatibility,
+            data_links=runtime.data_links)
         holder['factory'] = factory
         properties = binding.properties_from_compact_descr(
             'ussr:R11_MS-1', 2, 'Native remote')
@@ -3745,7 +3763,8 @@ class NativeRemoteVehicleFactoryTests(unittest.TestCase):
             holder['factory'].get(entity_id))
         factory = NativeRemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            binding=binding, compatibility=runtime.compatibility)
+            binding=binding, compatibility=runtime.compatibility,
+            data_links=runtime.data_links)
         holder['factory'] = factory
         properties = binding.properties_from_compact_descr(
             'ussr:R11_MS-1', 2, 'Native guest')
@@ -3897,7 +3916,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
             holder['factory'].get(entity_id))
         factory = NativeRemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            binding=binding, compatibility=runtime.compatibility)
+            binding=binding, compatibility=runtime.compatibility,
+            data_links=runtime.data_links)
         holder['factory'] = factory
         properties = binding.properties_from_compact_descr(
             'ussr:R11_MS-1', 2, 'Native remote')
@@ -3988,7 +4008,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
             holder['factory'].get(entity_id))
         factory = NativeRemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            binding=binding, compatibility=runtime.compatibility)
+            binding=binding, compatibility=runtime.compatibility,
+            data_links=runtime.data_links)
         holder['factory'] = factory
         properties = binding.properties_from_compact_descr(
             'ussr:R11_MS-1', 2, 'Native remote')
@@ -4385,7 +4406,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
     def test_failed_effect_detach_keeps_entity_and_effect_for_retry(self):
         runtime = _runtime()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True,
@@ -4415,7 +4437,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
     def test_retained_wreck_keeps_failed_effect_owner_for_final_cleanup(self):
         runtime = _runtime()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True,
@@ -5212,7 +5235,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
 
         runtime.model_assembler.prepareCompoundAssembler = record_assembler
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True, 'gunAnglesPacked': 0},
@@ -5236,7 +5260,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         original_entity = runtime.bigworld.entity
         original_entities = runtime.bigworld.entities
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         factory.create(_Descriptor(), {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True, 'gunAnglesPacked': 0},
@@ -5257,7 +5282,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         original_entity = bigworld.entity
         original_entities = bigworld.entities
         factory = RemoteVehicleFactory(
-            bigworld, runtime.math, runtime.model_assembler, 7)
+            bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         descriptor = _Descriptor()
         properties = {
             'publicInfo': {'team': 2, 'name': 'Bot'},
@@ -5850,7 +5876,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
 
         runtime = _runtime()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True,
@@ -5882,7 +5909,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
     def test_fallback_engine_active_checks_every_owned_entity(self):
         runtime = _runtime()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         factory._vehicles = {
             1: types.SimpleNamespace(bw_entity_id=101),
             2: types.SimpleNamespace(bw_entity_id=102),
@@ -5976,7 +6004,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         before the compound loses its live matrix provider."""
         runtime = _runtime()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True,
@@ -6559,7 +6588,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         descriptor.extrasDict = {'fire': fire}
         descriptor.extras = {22: fire}
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(descriptor, {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True,
@@ -6609,7 +6639,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
     def test_remote_visual_cleanup_survives_destroy_entity_failure(self):
         runtime = _runtime()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True,
@@ -6646,7 +6677,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
             lambda assemblers, callback: callbacks.append(
                 (assemblers, callback)))
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         descriptor = _Descriptor()
         vehicle_id = factory.create(descriptor, {
             'publicInfo': {'team': 1}, 'health': 500,
@@ -6670,7 +6702,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         descriptor = _Descriptor()
         descriptor.getHitTesters = lambda: (tester, tester)
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         properties = {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True, 'gunAnglesPacked': 0}
@@ -6689,7 +6722,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         descriptor = _Descriptor('ussr:R11_MS-1', loaded=False)
         testers = descriptor.getHitTesters()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
 
         self.assertTrue(all(tester.bbox is None for tester in testers))
 
@@ -6714,7 +6748,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         second = _Descriptor('ussr:R04_T-34', loaded=False)
         self.addCleanup(tank_collision._SHAPE_CACHE.pop, id(second), None)
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
 
         factory.prepare_descriptor(first)
         tank_collision.chassis_shape(first)
@@ -6737,7 +6772,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         planning.getHitTesters = lambda: (tester,)
         native.getHitTesters = lambda: (tester,)
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
 
         factory.prepare_descriptor(planning)
         for shared in native.getHitTesters():
@@ -6758,7 +6794,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         descriptor = _Descriptor()
         descriptor.getHitTesters = lambda: (tester,)
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
 
         with self.assertRaisesRegex(RuntimeError, 'bbox did not load'):
             factory.prepare_descriptor(descriptor)
@@ -6778,7 +6815,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         descriptor = _Descriptor()
         descriptor.getHitTesters = lambda: (tester,)
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         properties = {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True, 'gunAnglesPacked': 0}
@@ -6819,7 +6857,8 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
     def test_failed_post_create_attach_destroys_orphan_visual(self):
         runtime = _runtime()
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         descriptor = _Descriptor()
 
         with mock.patch.object(
@@ -19252,7 +19291,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             (12.0, None, 0.9, 7)])
         descriptor.hull.materials = {7: material}
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         vehicle_id = factory.create(descriptor, {
             'publicInfo': {'team': 2, 'name': 'Bot'},
             'health': 500, 'isCrewActive': True, 'gunAnglesPacked': 0},
@@ -19518,6 +19558,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._destructibles = mock.Mock(collide_motion_segment=None)
         battle._destructibles._tree_motion_proposal.return_value = (
             _tree_clear())
+        battle._destructibles._catalog_motion_proposal.return_value = (
+            _catalog_clear())
         battle._destructibles._catalog_motion_blocked.return_value = {
             'status': 'hard', 'token': None, 'accepted_now': False,
             'used_kinetic_speed': False, 'kinds': 'structure'}
@@ -19580,6 +19622,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._destructibles = mock.Mock()
         battle._destructibles._tree_motion_proposal.return_value = (
             _tree_clear())
+        battle._destructibles._catalog_motion_proposal.return_value = (
+            _catalog_clear())
         battle._smoothed_drive_pitch = mock.Mock(return_value=0.0)
         battle._update_vertical_motion = mock.Mock(
             side_effect=lambda unused_entity, position, unused_yaw,
@@ -20045,7 +20089,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             self.assertTrue(call.kwargs['exact_footprint'])
             self.assertEqual(0.14, call.kwargs['pitch'])
             self.assertEqual(-0.08, call.kwargs['roll'])
-        self.assertEqual('world', battle._bot_motion_kinds[101])
+        self.assertTrue(
+            battle._bots.states[101]['_rotation_contact_trace']['posed_body'])
         self.assertEqual('clear', battle._local_motion_status)
         self.assertEqual('-', battle._local_motion_kinds)
         pose_call = battle._destructible_pose_sweep.call_args
@@ -20099,7 +20144,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 probe.assert_not_called()
                 active.assert_not_called()
                 self.assertEqual(
-                    'structure', battle._bot_motion_kinds[101])
+                    'structure',
+                    battle._bots.states[101]['_rotation_contact_trace']['kinds'])
 
     def test_bot_rotation_recasts_in_the_structure_commit_frame(self):
         runtime = _runtime()
@@ -20142,7 +20188,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(first.kwargs['drive_speed_cap'],
                          second.kwargs['drive_speed_cap'])
         self.assertGreater(probe.call_count, 0)
-        self.assertEqual('structure', battle._bot_motion_kinds[101])
 
     def test_catalog_clear_rotation_still_recasts_replacement_native_bsp(self):
         runtime = _runtime()
@@ -21034,6 +21079,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._destructibles = mock.Mock()
         battle._destructibles._tree_motion_proposal.return_value = (
             _tree_clear())
+        battle._destructibles._catalog_motion_proposal.return_value = (
+            _catalog_clear())
         battle._destructibles.take_ground_skip_count.return_value = 0
         battle._destructibles._catalog_motion_blocked.return_value = {
             'status': 'crushed',
@@ -21089,6 +21136,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._destructibles = mock.Mock()
         battle._destructibles._tree_motion_proposal.return_value = (
             _tree_clear())
+        battle._destructibles._catalog_motion_proposal.return_value = (
+            _catalog_clear())
         battle._destructibles._catalog_motion_blocked.side_effect = ({
             'status': 'crushed',
             'token': ((22, 37, None),),
@@ -21657,6 +21706,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._destructibles = mock.Mock()
         battle._destructibles._tree_motion_proposal.return_value = (
             _tree_clear())
+        battle._destructibles._catalog_motion_proposal.return_value = (
+            _catalog_clear())
         battle._smoothed_drive_pitch = mock.Mock(return_value=0.0)
         battle._update_vertical_motion = mock.Mock(
             side_effect=lambda unused_entity, position, unused_yaw,
@@ -21696,6 +21747,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._destructibles = mock.Mock()
         battle._destructibles._tree_motion_proposal.return_value = (
             _tree_clear())
+        battle._destructibles._catalog_motion_proposal.return_value = (
+            _catalog_clear())
         entity = _Vehicle(10, _Descriptor(), _Vector(), (0, 0, 0),
                           {'health': 500})
 
@@ -22227,7 +22280,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
         self.assertEqual('hard', native_swap)
         self.assertEqual('hard', catalog_swap)
-        self.assertEqual('structure', battle._bot_motion_kinds[11])
+        self.assertEqual(
+            'structure',
+            battle._bots.states[11]['_world_contact_trace']['catalog']['kinds'])
         battle._destructibles._catalog_motion_blocked.assert_called_once()
 
     def test_bot_residual_turn_speed_keeps_world_probe(self):
@@ -26131,7 +26186,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         now = [10.0]
         battle._clock = lambda: now[0]
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         battle._remote_factory = factory
         battle._binding = BigWorldVehicleBinding(
             runtime.bigworld, runtime.bigworld.avatar, runtime.constants,
@@ -26637,7 +26693,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._bots = types.SimpleNamespace(_sample_time_us=0)
         battle._worker_mode = True
         factory = RemoteVehicleFactory(
-            runtime.bigworld, runtime.math, runtime.model_assembler, 7)
+            runtime.bigworld, runtime.math, runtime.model_assembler, 7,
+            camouflages=runtime.camouflages)
         battle._remote_factory = factory
         battle._binding = BigWorldVehicleBinding(
             runtime.bigworld, runtime.bigworld.avatar, runtime.constants,

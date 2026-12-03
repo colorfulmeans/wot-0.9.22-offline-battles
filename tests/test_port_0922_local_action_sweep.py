@@ -84,7 +84,6 @@ class LocalActionSweepTests(unittest.TestCase):
         battle._bots=types.SimpleNamespace(states={8:state},_turn_speeds={},_descriptor_pairs={},
             motion_world_corridor_reusable=lambda *unused:False,
             _physics_params_for=lambda unused_bot_id:vehicle_physics.derive_params(descriptor))
-        battle._bot_motion_kinds={8:'original'}
         return battle,state,descriptor
 
     def test_rotation_previews_requested_arc_without_commit(self):
@@ -100,7 +99,6 @@ class LocalActionSweepTests(unittest.TestCase):
         self.assertAlmostEqual(-1.1184,result['checked_yaw'])
         self.assertEqual('requested_rotation_arc',result['proof_scope'])
         self.assertEqual({'realised':'rotation'},state['_rotation_contact_trace'])
-        self.assertEqual('original',battle._bot_motion_kinds[8])
 
     def test_signed_left_right_and_wrapped_rotation_arcs(self):
         for start, goal in ((0., .05), (0., -.05), (0., 2.), (0., -2.),

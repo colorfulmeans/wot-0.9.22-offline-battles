@@ -2222,7 +2222,6 @@ class BattleRuntime(object):
         self._local_motion_cap_crushed = False
         self._local_motion_kinds = '-'
         self._local_motion_status = 'clear'
-        self._bot_motion_kinds = {}
         self._bot_tree_contacts_pending = {}
         self._bot_lane_wreck_rows_cache = None
         self._destructible_verdict_reports = 0
@@ -2619,7 +2618,6 @@ class BattleRuntime(object):
         self._local_motion_cap_crushed = False
         self._local_motion_kinds = '-'
         self._local_motion_status = 'clear'
-        self._bot_motion_kinds = {}
         self._bot_tree_contacts_pending = {}
         self._bot_lane_wreck_rows_cache = None
         self._destructible_verdict_reports = 0
@@ -3496,13 +3494,10 @@ class BattleRuntime(object):
         sensor = self._destructibles
         self._destructibles = None
         if sensor is not None:
-            for name, args in (
-                    ('set_event_sink', (None,)),
-                    ('reset', ()),
-                    ('set_catalog', (None,))):
-                callback = getattr(sensor, name, None)
-                if not callable(callback):
-                    continue
+            for callback, args in (
+                    (sensor.set_event_sink, (None,)),
+                    (sensor.reset, ()),
+                    (sensor.set_catalog, (None,))):
                 try:
                     callback(*args)
                 except Exception:
@@ -5662,8 +5657,7 @@ class BattleRuntime(object):
         from . import destructibles_sensor
         scope = destructibles_sensor.__dict__.get('g_offh_destr_collision_preparation_scope')
         if isinstance(scope, dict):
-            ground_filter = destructibles_sensor.ground_filter_batch_1513(
-                probe)(x, z)
+            ground_filter = destructibles_sensor.ground_filter_batch_1513()(x, z)
         else:
             ground_filter = probe(x, z)
         return ground_filter if callable(ground_filter) else None
@@ -17969,7 +17963,7 @@ class BattleRuntime(object):
             detail = prewarm(
                 self._avatar.spaceID, self._vector(position),
                 state['yaw'], descriptor, now)
-            if isinstance(detail, dict) and detail.get('status') == 'ready':
+            if detail.get('status') == 'ready':
                 ready += 1
                 self._clear_spawn_destructible_overlap(state, descriptor, position, state['yaw'], now)
         self._bot_registry_cursor = (start + 2) % len(states)
@@ -18001,7 +17995,7 @@ class BattleRuntime(object):
         receipt = resolver(self._avatar.spaceID, self._vector(position), yaw, 0.0,
                            descriptor, now, kinetic_speed=cap, kinetic_commit=True,
                            spawn_overlap=True, travel_reach=0.0)
-        if not isinstance(receipt, dict) or receipt.get('status') not in ('clear', 'crushed'):
+        if receipt.get('status') not in ('clear', 'crushed'):
             return False
         if receipt.get('status') == 'clear':
             # Geometry and the first grounded pose may arrive after an empty
@@ -18066,8 +18060,7 @@ class BattleRuntime(object):
                 # One malformed or not-yet-streamed native item is local to
                 # this pose; keep warming the remaining human spawn areas.
                 continue
-            if (isinstance(detail, dict) and
-                    detail.get('status') == 'ready'):
+            if detail.get('status') == 'ready':
                 ready += 1
                 if state is not None:
                     self._clear_spawn_destructible_overlap(state, descriptor, position, yaw, now)
@@ -18165,12 +18158,9 @@ class BattleRuntime(object):
                     self._vector(position), yaw,
                     self._vector(end_position), end_yaw, speed,
                     now, publish=True)
-                committed_token = (
-                    self._destructible_contact_token(committed.get('token'))
-                    if isinstance(committed, dict) else None)
-                tree_commit_status = (
-                    committed.get('status')
-                    if isinstance(committed, dict) else 'invalid')
+                committed_token = self._destructible_contact_token(
+                    committed.get('token'))
+                tree_commit_status = committed.get('status')
                 if tree_commit_status == 'pending':
                     deferred = True
                 elif (tree_commit_status != 'crushed' or
@@ -18226,19 +18216,14 @@ class BattleRuntime(object):
                             motion_yaw=catalog_motion_yaw,
                             pitch=pitch, roll=roll))
                 proposed_token = self._destructible_contact_token(
-                    proposal.get('token')) \
-                    if isinstance(proposal, dict) else None
-                if (isinstance(proposal, dict) and
-                        proposal.get('token') is not None and
+                    proposal.get('token'))
+                if (proposal.get('token') is not None and
                         proposed_token is None):
                     raise RuntimeError(
                         'catalog proposal lost an exact identity')
                 catalog_token = set(proposed_token or ())
-                catalog_status = (
-                    proposal.get('status')
-                    if isinstance(proposal, dict) else 'invalid')
+                catalog_status = proposal.get('status')
                 catalog_pending = bool(
-                    isinstance(proposal, dict) and
                     proposal.get('_pending', catalog_status == 'pending'))
                 missing_catalog = requested_catalog - catalog_token
                 # A material-less wire whose exact type is still streaming may
@@ -18269,20 +18254,14 @@ class BattleRuntime(object):
                         kinetic_commit=True, commit_enabled=True,
                         motion_yaw=catalog_motion_yaw,
                         pitch=pitch, roll=roll)
-                committed_token = (
-                    self._destructible_contact_token(
-                        committed.get('token'))
-                    if isinstance(committed, dict) else None)
-                catalog_commit_status = (
-                    committed.get('status')
-                    if isinstance(committed, dict) else 'invalid')
+                committed_token = self._destructible_contact_token(
+                    committed.get('token'))
+                catalog_commit_status = committed.get('status')
                 if (catalog_commit_status == 'pending' or
-                        (isinstance(committed, dict) and
-                         committed.get('_pending', False))):
+                        committed.get('_pending', False)):
                     deferred = True
                 else:
                     accepted = bool(
-                        isinstance(committed, dict) and
                         committed.get('status') in ('crushed', 'hard') and
                         committed_token is not None and
                         requested_catalog.issubset(set(committed_token)))
@@ -20283,12 +20262,6 @@ class BattleRuntime(object):
             self, catalog_detail, tree_detail):
         """Merge catalog and tree identities without losing commit ownership."""
         def component(detail, name):
-            if not isinstance(detail, dict):
-                detail = {
-                    'status': 'clear', 'token': None,
-                    'accepted_now': False, 'kinds': '-',
-                    'requires_commit': False,
-                }
             status = detail.get('status')
             if status not in (
                     'clear', 'crushed', 'soft', 'hard', 'approach',
@@ -20360,15 +20333,12 @@ class BattleRuntime(object):
                 self._vector(start_position), float(start_yaw),
                 self._vector(end_position), float(end_yaw), float(speed),
                 descriptor, now, dt=float(dt), publish=False)
-            committed_token = (
-                self._destructible_contact_token(committed.get('token'))
-                if isinstance(committed, dict) else None)
-            if (isinstance(committed, dict) and
-                    committed.get('status') == 'pending'):
+            committed_token = self._destructible_contact_token(
+                committed.get('token'))
+            if committed.get('status') == 'pending':
                 self._local_motion_status = 'pending'
                 return False
-            if (not isinstance(committed, dict) or
-                    committed.get('status') != 'crushed' or
+            if (committed.get('status') != 'crushed' or
                     committed_token is None or
                     set(tree_token) != set(committed_token)):
                 self._local_motion_status = 'hard'
@@ -20392,8 +20362,7 @@ class BattleRuntime(object):
             self, tree_detail, start_position, start_yaw,
             end_position, end_yaw, descriptor, speed, now, dt):
         """Commit one proved tree component independently of catalog state."""
-        if (not isinstance(tree_detail, dict) or
-                tree_detail.get('status') != 'crushed' or
+        if (tree_detail.get('status') != 'crushed' or
                 not bool(tree_detail.get('requires_commit', False))):
             return None
         tree_token = self._destructible_contact_token(
@@ -20420,8 +20389,7 @@ class BattleRuntime(object):
     def _consumed_local_tree_detail(tree_detail, tree_contact):
         """Remove an independently committed tree token from later merging."""
         if (not isinstance(tree_contact, dict) and
-                (not isinstance(tree_detail, dict) or
-                 bool(tree_detail.get('requires_commit', False)))):
+                bool(tree_detail.get('requires_commit', False))):
             return tree_detail
         return {
             'status': str(tree_detail.get('status', 'clear')),
@@ -20999,7 +20967,7 @@ class BattleRuntime(object):
         if roll is None:
             roll = self._local_roll
         bbox = self._destructibles._vehicle_body_bbox(descriptor)
-        if (not isinstance(bbox, (list, tuple)) or len(bbox) < 2):
+        if bbox is None:
             return True
         yaw_delta = _angle_delta(float(start_yaw), float(end_yaw))
         if abs(yaw_delta) <= 1.0e-8:
@@ -21313,17 +21281,16 @@ class BattleRuntime(object):
             self._avatar.spaceID, token, self._vector(start), start_yaw,
             self._vector(end), end_yaw, speed, descriptor, now,
             dt=dt, publish=True)
-        committed_token = (self._destructible_contact_token(
-            committed.get('token')) if isinstance(committed, dict) else None)
+        committed_token = self._destructible_contact_token(
+            committed.get('token'))
         key = tuple(token)
-        if (not isinstance(committed, dict) or
-                committed.get('status') != 'crushed' or
+        if (committed.get('status') != 'crushed' or
                 committed_token is None or
                 not set(token).issubset(set(committed_token))):
             # An exact, realised tree sweep has already passed world/catalog
             # checks. Keep its original geometry for bounded idle retries;
             # presentation or publication latency must not freeze the hull.
-            if not isinstance(committed, dict) or committed.get('status') != 'hard':
+            if committed.get('status') != 'hard':
                 self._bot_tree_contacts_pending.setdefault(key, (
                     self._avatar.spaceID, tuple(start), start_yaw,
                     tuple(end), end_yaw, descriptor, speed, dt,
@@ -21385,7 +21352,6 @@ class BattleRuntime(object):
         missing = object()
         fields = ('_rotation_contact_trace', '_world_contact_trace', 'movement_dir', 'rotation_dir')
         saved = dict((k,state.get(k,missing)) for k in fields)
-        old_kind = self._bot_motion_kinds.get(int(bot_id),missing)
         receipt = dict(at=now, origin=tuple(position), body_yaw=body_yaw,
             requested_yaw=travel_yaw, distance=distance, commit_enabled=False,
             source='authoritative_body_sweep')
@@ -21445,8 +21411,6 @@ class BattleRuntime(object):
             for key,value in saved.items():
                 if value is missing: state.pop(key,None)
                 else: state[key]=value
-            if old_kind is missing: self._bot_motion_kinds.pop(int(bot_id),None)
-            else: self._bot_motion_kinds[int(bot_id)]=old_kind
 
     @timed('bot.physics.rotation')
     def _resolve_bot_rotation(
@@ -21487,7 +21451,6 @@ class BattleRuntime(object):
                 'kinetic', 'pending'):
             raise RuntimeError(
                 'bot rotation resolver returned an invalid status')
-        self._bot_motion_kinds[int(bot_id)] = str(detail.get('kinds', '-'))
         if not commit_enabled and detail.get('requires_commit', False):
             return None  # Only the realised action may publish this contact.
         if bool(detail.get('requires_commit', False)):
@@ -21515,8 +21478,6 @@ class BattleRuntime(object):
                     'kinetic', 'pending'):
                 raise RuntimeError(
                     'bot rotation commit returned an invalid status')
-            self._bot_motion_kinds[int(bot_id)] = str(
-                detail.get('kinds', '-'))
         if status not in ('clear', 'crushed', 'approach'):
             bot_state['_rotation_contact_trace'] = dict(
                 reason='destructible_rotation',status=status,
@@ -21534,7 +21495,6 @@ class BattleRuntime(object):
             follow_ground=bool(bot_state.get('grounded_once') and not bot_state.get('airborne')
                 and not bot_state.get('_edge_support_active')))
         if not clear:
-            self._bot_motion_kinds[int(bot_id)] = 'world'
             bot_state['_rotation_contact_trace'] = contact_trace
         elif bot_state.get('alive', True):
             tree = self._tree_motion_proposal(
@@ -21579,7 +21539,6 @@ class BattleRuntime(object):
                     bot_state, position, yaw),
                 BotRuntime._turret_state_pose(
                     bot_state, contact_end, yaw), descriptor):
-            self._bot_motion_kinds[int(bot_id)] = 'detached_turret'
             bot_state['_world_contact_trace'] = dict(reason='detached_turret',
                 sampled_at=now, position=tuple(position), yaw=yaw, speed=speed,
                 dt=dt, commit_enabled=commit_enabled)
@@ -21598,7 +21557,6 @@ class BattleRuntime(object):
             tree = self._tree_motion_proposal(
                 position, yaw, contact_end, yaw, speed, descriptor, now, dt)
             if tree.get('status') in ('pending', 'hard'):
-                self._bot_motion_kinds[int(bot_id)] = 'tree_registry'
                 tree = {'status': 'clear', 'requires_commit': False}
         if (commit_enabled and self._destructibles is not None and not airborne and
                 movement_dir * float(speed) > 0.0 and rotation_dir == 0 and
@@ -21640,7 +21598,6 @@ class BattleRuntime(object):
             motion_yaw=motion_yaw, trace=contact_trace, query_owner=self)
         if isinstance(world_status, bool):
             world_status = 'hard' if world_status else 'clear'
-        self._bot_motion_kinds[int(bot_id)] = '-'
         if world_status == 'hard':
             bot_state['_world_contact_trace'] = dict(contact_trace,
                 sampled_at=now, source='native_world', commit_enabled=commit_enabled)
@@ -21674,7 +21631,6 @@ class BattleRuntime(object):
         if status not in ('clear', 'crushed', 'soft', 'hard', 'approach'):
             raise RuntimeError(
                 'bot motion resolver returned an invalid status')
-        self._bot_motion_kinds[int(bot_id)] = str(detail.get('kinds', '-'))
         if status == 'hard':
             bot_state['_world_contact_trace'] = dict(reason='catalog_hard',
                 sampled_at=now, position=tuple(position), yaw=yaw, speed=speed,
@@ -21718,7 +21674,6 @@ class BattleRuntime(object):
                 motion_yaw=motion_yaw, trace=contact_trace, query_owner=self)
             if after is True or after not in (False, 'clear', 'kinetic'):
                 bot_state['_world_contact_trace'] = contact_trace
-                self._bot_motion_kinds[int(bot_id)] = 'world'
                 return 'hard'
         if status in ('clear', 'crushed'):
             return self._complete_bot_tree_contact(
@@ -23333,8 +23288,7 @@ class BattleRuntime(object):
             self, detail, position, yaw, speed, dt,
             end_position=None, end_yaw=None):
         """Retain one read-only hull contact until worker resolution."""
-        if (not isinstance(detail, dict) or
-                not bool(detail.get('requires_commit', False))):
+        if not bool(detail.get('requires_commit', False)):
             return False
         token = self._destructible_contact_token(detail.get('token'))
         if token is None:
@@ -30241,9 +30195,6 @@ class BattleRuntime(object):
                 self._runtime.bigworld, self._avatar.spaceID,
                 cursor, end, direction, shot,
                 diagnostic=self._combat_diagnostics)
-            if not isinstance(result, dict):
-                raise RuntimeError(
-                    '#1513 destructible shot result must be a dictionary')
             scene_meta = ((projectile_state.get('payload') or {})
                           if isinstance(projectile_state, dict) else {})
             traced_prop = any(row.get('stage') in (

@@ -36,20 +36,20 @@ class GroundFilterBatchTests(unittest.TestCase):
 
     def test_repeated_samples_in_one_column_share_filter_preparation(self):
         with mock.patch.object(sensor, '_live_broken_collision_filter_1513', return_value=object()) as prepare:
-            batch = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+            batch = sensor.ground_filter_batch_1513()
             self.assertIs(batch(1., 2.), batch(2., 3.))
         prepare.assert_called_once()
 
     def test_spatial_mutation_invalidates_the_operation_local_filter(self):
         with mock.patch.object(sensor, '_live_broken_collision_filter_1513', side_effect=lambda *args: object()):
-            batch = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+            batch = sensor.ground_filter_batch_1513()
             before = batch(1., 2.)
             sensor.g_offh_destr_spatial_revision += 1
             self.assertIsNot(before, batch(1., 2.))
 
     def test_unpublished_mutations_cannot_reuse_a_stale_member_set(self):
         with mock.patch.object(sensor, '_live_broken_collision_filter_1513', side_effect=lambda *args: object()):
-            batch = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+            batch = sensor.ground_filter_batch_1513()
             before = batch(1., 2.)
             sensor.g_offh_destr_spatial_mutation_batch = {'bin_keys': {(0, 0)}}
             after = batch(1., 2.)
@@ -62,7 +62,7 @@ class GroundFilterBatchTests(unittest.TestCase):
         authority.destroyed_keys = lambda chunk: keys
         with mock.patch.dict(sys.modules, {authority.__name__: authority}), \
                 mock.patch.object(package, 'destructibles_authority', authority, create=True):
-            batch = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+            batch = sensor.ground_filter_batch_1513()
             callback = batch(1., 2.)
             self.assertTrue(callback(73, 0, 7, 22))
             keys.add((7, None))
@@ -81,7 +81,7 @@ class GroundFilterBatchTests(unittest.TestCase):
                                   side_effect=lambda *args: object()), \
                 mock.patch.object(sensor, '_contact_members_for_bounds_1513', return_value={(22, 7)}):
             with sensor.collision_preparation_scope_1513():
-                batch = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+                batch = sensor.ground_filter_batch_1513()
                 ground = batch(1., 2.)
                 horizontal = sensor.prepare_horizontal_collision_filter(point(1, 1), point(2, 2))
                 sensor._bump_spatial_revision_1513(bin_keys={(99, 99)})
@@ -100,7 +100,7 @@ class GroundFilterBatchTests(unittest.TestCase):
                 'g_offh_destr_spatial_global_generation': 0,
                 'g_offh_destr_spatial_published_revision': 0}), \
                 mock.patch.object(sensor, '_live_broken_collision_filter_1513', side_effect=lambda *args: object()):
-            batch = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+            batch = sensor.ground_filter_batch_1513()
             before = batch(1., 2.)
             sensor.g_offh_destr_spatial_revision += 1
             unknown = batch(1., 2.)
@@ -108,19 +108,16 @@ class GroundFilterBatchTests(unittest.TestCase):
             sensor._bump_spatial_revision_1513(bin_keys={(99, 99)})
             self.assertIsNot(before, batch(1., 2.))
 
-    def test_custom_provider_retains_its_original_call_path(self):
-        self.assertIsNone(sensor.ground_filter_batch_1513(lambda x, z: None))
-
     def test_distinct_world_operations_share_preparation_only_inside_update(self):
         with mock.patch.object(sensor, '_live_broken_collision_filter_1513', side_effect=lambda *args: object()):
             with sensor.collision_preparation_scope_1513():
-                a = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)(1., 2.)
-                b = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)(2., 3.)
+                a = sensor.ground_filter_batch_1513()(1., 2.)
+                b = sensor.ground_filter_batch_1513()(2., 3.)
                 self.assertIs(a, b)
                 sensor.g_offh_destr_spatial_revision += 1
-                c = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)(2., 3.)
+                c = sensor.ground_filter_batch_1513()(2., 3.)
                 self.assertIsNot(a, c)
-            self.assertIsNot(c, sensor.ground_filter_batch_1513(sensor.ground_collision_filter)(2., 3.))
+            self.assertIsNot(c, sensor.ground_filter_batch_1513()(2., 3.))
 
     def test_scope_restores_outer_preparation_after_exception(self):
         with sensor.collision_preparation_scope_1513():

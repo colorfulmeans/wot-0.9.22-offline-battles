@@ -140,14 +140,11 @@ class Frontier(object):
 
 
 def bind_visibility(control):
-    """Bind only the actual BattleRuntime async spotting owner."""
+    """Bind the BattleRuntime that owns the async spotting probe."""
     probe = control.runtime.visibility_async_probe
-    owner = getattr(probe, 'im_self', getattr(probe, '__self__', None))
-    function = getattr(probe, 'im_func', getattr(probe, '__func__', None))
-    if (owner is None or function is None or
-            function.__name__ != '_bot_visibility_async' or
-            function.__module__ != 'gui.mods.offline_lan_0922.battle_runtime'):
+    if probe is None:
         return None
+    owner = probe.__self__
     enabled = bool(owner._foliage is not None and
                    owner._optional_feature_enabled('foliage camouflage'))
     token = (owner._generation, owner._bots.round_id, owner._avatar.spaceID)
@@ -166,7 +163,7 @@ def bind_visibility(control):
     if not all(callable(getattr(service.backend, name, None)) for name in
                ('vis_frontier_frame', 'vis_frontier_actor', 'vis_frontier_snapshot')):
         raise RuntimeError('native sight frontier method is missing')
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     if (frontier is None or frontier.service is not service or
             frontier.owner is not owner):
         frontier = Frontier(owner, control, service)
@@ -175,14 +172,14 @@ def bind_visibility(control):
 
 
 def update_visibility(control, key):
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     if frontier is not None:
         frontier.update(key)
 
 
 def close_visibility(control):
     """Cancel this control owner's jobs without closing BattleRuntime's map."""
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     control._visibility_frontier = None
     control._sight_binding = None
     if frontier is None:
@@ -201,7 +198,7 @@ def close_visibility(control):
 
 def flush_visibility(control):
     """Report admitted probe attempts once, without inventing Python duration."""
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     if frontier is None or frontier.service.closed:
         return 0
     requests = _requests(frontier.service)

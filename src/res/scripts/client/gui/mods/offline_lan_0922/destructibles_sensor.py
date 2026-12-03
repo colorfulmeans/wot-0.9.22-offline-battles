@@ -3996,7 +3996,6 @@ def ground_collision_filter(x, z):
 	return _broken_collision_filter(members, accepted_trees)
 
 
-_DEFAULT_GROUND_FILTER = ground_collision_filter
 _DEFAULT_CONTACT_BOUNDS = _bin_keys_for_bounds
 _DEFAULT_CONTACT_CELL = _destructible_bin_key
 
@@ -4028,13 +4027,8 @@ def _contact_members_for_bounds_1513(bounds):
 	return members
 
 
-def ground_filter_batch_1513(provider):
+def ground_filter_batch_1513():
 	"""Share live column filters within one synchronous collision operation."""
-	if (provider is not _DEFAULT_GROUND_FILTER or
-			_destructible_bin_key is not _DEFAULT_CONTACT_CELL or
-			_get_destr_authority is not _DEFAULT_DESTR_AUTHORITY):
-		combat_count('destructible_ground_filter_batch_disabled')
-		return None
 	scope = globals().get('g_offh_destr_collision_preparation_scope')
 	if isinstance(scope, dict) and 'ground_query' in scope:
 		combat_count('destructible_ground_preparer_reused')
@@ -5478,10 +5472,10 @@ def _vehicle_body_bbox(type_descriptor):
 	hull_bbox = _vehicle_hull_bbox(type_descriptor)
 	chassis = _descriptor_value(type_descriptor, 'chassis')
 	if chassis is None:
-		# A few narrow integration adapters (and older third-party callers) only
-		# expose the hull.  Preserve their pre-body-union behavior; retail #1513
-		# descriptors always provide ``chassis`` and therefore use the mounted
-		# body contract below.  Once a chassis is present its fields stay strict.
+		# BattleRuntime's rotation sweeps pass a hull-only descriptor whose box
+		# is already the posed body envelope (_destructible_sweep_descriptor);
+		# use it as is.  Retail #1513 descriptors always provide ``chassis`` and
+		# take the mounted body union below, whose fields stay strict.
 		return hull_bbox
 	hit_tester = _descriptor_value(chassis, 'hitTester')
 	if hit_tester is None:
@@ -6489,10 +6483,8 @@ def commit_local_tree_prediction(
 	# call.  One still-streaming sibling can therefore never strand an already
 	# fallen tree outside the contact sent to the worker.
 	accepted_now = False
-	destroy_tree = getattr(
-		authority, 'destroy_validated_tree', authority.destroy_tree)
 	for identity in sorted(object_positions):
-		if not destroy_tree(
+		if not authority.destroy_validated_tree(
 				spaceID, identity[0], identity[1], fall_yaw,
 				float(speed), object_positions[identity]):
 			return _tree_motion_detail_1513('pending')

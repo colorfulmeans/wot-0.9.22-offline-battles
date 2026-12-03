@@ -1051,7 +1051,8 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         authority = types.SimpleNamespace(
             is_destroyed=lambda chunk, item, mat=None: (
                 (int(chunk), int(item), mat) in destroyed),
-            destroy_tree=destroy_tree)
+            destroy_tree=destroy_tree,
+            destroy_validated_tree=destroy_tree)
         destructibles_sensor.xrange = range
         return (manager, area, bigworld, math_module, descriptor,
                 authority, destroyed, destroy_calls)
@@ -1572,7 +1573,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         trace = []
         registered_position = (
             destructibles_sensor._registered_tree_position_1513)
-        native_destroy = authority.destroy_tree
+        native_destroy = authority.destroy_validated_tree
 
         def traced_position(space_id, identity):
             trace.append(('position', identity))
@@ -1582,7 +1583,7 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
             trace.append(('destroy', (args[1], args[2], None)))
             return native_destroy(*args)
 
-        authority.destroy_tree = traced_destroy
+        authority.destroy_validated_tree = traced_destroy
         with mock.patch.dict(
                 sys.modules, {'AreaDestructibles': area,
                               'BigWorld': bigworld,

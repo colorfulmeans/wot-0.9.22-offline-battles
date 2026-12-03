@@ -927,7 +927,7 @@ class NativeRemoteVehicleFactory(object):
     """Create only real #1513 Vehicle entities; never synthetic compounds."""
 
     def __init__(self, bigworld, math_module, model_assembler, space_id,
-                 binding, compatibility, data_links=None):
+                 binding, compatibility, data_links):
         self._space_id = int(space_id)
         self._bigworld = bigworld
         self._math = math_module

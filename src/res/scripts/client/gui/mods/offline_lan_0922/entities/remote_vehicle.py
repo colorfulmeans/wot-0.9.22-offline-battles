@@ -2690,7 +2690,7 @@ class RemoteVehicleFactory(object):
     """Load, register and destroy authoritative remote presentations."""
 
     def __init__(self, bigworld, math_module, model_assembler, space_id,
-                 camouflages=None, outfit_factory=None,
+                 camouflages, outfit_factory=None,
                  vehicle_stickers_factory=None):
         self._bigworld = bigworld
         self._math = math_module
@@ -2812,9 +2812,6 @@ class RemoteVehicleFactory(object):
         still.  Camouflage and paint still need the stock fashion setup.
         """
         camouflages = self._camouflages
-        if camouflages is None:
-            self._report_fashion_setup('disabled', None)
-            return
         step = 'prepareFashions'
         try:
             fashions = camouflages.prepareFashions(False)

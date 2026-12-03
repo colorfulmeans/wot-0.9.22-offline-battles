@@ -50,10 +50,6 @@ class Owner(object):
         return 4200.
 
 
-getattr(Owner._bot_visibility_async, 'im_func', Owner._bot_visibility_async).__module__ = (
-    'gui.mods.offline_lan_0922.battle_runtime')
-
-
 def run(blocked, foliage=False, reject_by_cover=False):
     assert not reject_by_cover or foliage
     target_distance = 200. if reject_by_cover else 100.

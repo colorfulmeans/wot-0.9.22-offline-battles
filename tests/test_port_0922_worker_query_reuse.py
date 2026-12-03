@@ -168,7 +168,6 @@ class WorkerQueryReuseTests(unittest.TestCase):
             battle = object.__new__(fixtures.BattleRuntime)
             battle._combat_diagnostics = trace
             battle._bots = types.SimpleNamespace(states={})
-            battle._bot_motion_kinds = {}
             calls = []
             battle._destructible_pose_sweep = lambda *a,**k:(calls.append('catalog') or dict(status='clear'))
             battle._native_world_rotation_is_clear = lambda *a,**k:(calls.append('native') or True)
@@ -285,12 +284,11 @@ class WorkerQueryReuseTests(unittest.TestCase):
 
     def test_ground_preparer_is_reused_but_each_column_remains_live(self):
         with sensor.collision_preparation_scope_1513():
-            first = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+            first = sensor.ground_filter_batch_1513()
             for unused in range(100):
-                self.assertIs(first, sensor.ground_filter_batch_1513(sensor.ground_collision_filter))
+                self.assertIs(first, sensor.ground_filter_batch_1513())
         with sensor.collision_preparation_scope_1513():
-            self.assertIsNot(first, sensor.ground_filter_batch_1513(sensor.ground_collision_filter))
-        self.assertIsNone(sensor.ground_filter_batch_1513(lambda *args: None))
+            self.assertIsNot(first, sensor.ground_filter_batch_1513())
 
     def test_exact_pose_axes_reuse_does_not_round_or_cache_world_answers(self):
         from gui.mods.offline_lan_0922 import tank_collision as collision

@@ -71,11 +71,10 @@ def run(module, spaceID, pos, yaw, vel, td=None, airborne=False, dt=0.04,
     crush = [False]
     V = Math.Vector3
     from . import destructibles_sensor
-    ground_provider = module.ground_collision_filter
-    ground_batch = destructibles_sensor.ground_filter_batch_1513(ground_provider)
+    ground_batch = destructibles_sensor.ground_filter_batch_1513()
     dispatch = _WorldDispatch((module, query, state, V, pos, yaw, bounds,
         heights, motion_yaw, spaceID, vel, td, crush, allow_kinetic,
-        kinetic_speed, commit_enabled, trace, hits, ground_batch, ground_provider,
+        kinetic_speed, commit_enabled, trace, hits, ground_batch,
         BigWorld)).dispatch
     # An exception propagates. Replaying the law could repeat destruction.
     scope = query.begin_ray_scope(reuse_readonly=not commit_enabled) if query is not None else None
@@ -105,7 +104,7 @@ class _WorldDispatch(object):
     def dispatch(self, op, rows):
         (module, query, state, V, pos, yaw, bounds, heights, motion_yaw,
          spaceID, vel, td, crush, allow_kinetic, kinetic_speed, commit_enabled,
-         trace, hits, ground_batch, ground_provider, BigWorld) = self.values
+         trace, hits, ground_batch, BigWorld) = self.values
         if query is not None:
             query._live()
         if op == 1:
@@ -119,10 +118,7 @@ class _WorldDispatch(object):
             return result
         if op == 7:
             a, unused_end, unused_flags = rows[0]
-            provider = (ground_batch if ground_batch is not None and
-                        module.ground_collision_filter is ground_provider else
-                        module.ground_collision_filter)
-            return provider(a[0], a[2])
+            return ground_batch(a[0], a[2])
         if op == 2:
             v = rows[0]
             state[1] = module._translation_departing_contact(

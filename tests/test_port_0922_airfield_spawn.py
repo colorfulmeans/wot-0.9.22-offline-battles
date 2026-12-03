@@ -228,7 +228,8 @@ class AirfieldSpawnTests(unittest.TestCase):
                 25, (-295.6, 0., -176.9), 0., .04,
                 runtime_fixture._Descriptor(), .1, 1., 0.))
         self.assertEqual(2, native.call_count)
-        self.assertEqual('world', battle._bot_motion_kinds[25])
+        self.assertTrue(
+            battle._bots.states[25]['_rotation_contact_trace']['posed_body'])
 
     def test_contact_name_budget_serves_touching_prop_before_same_bin_models(self):
         near = (33405, 70)

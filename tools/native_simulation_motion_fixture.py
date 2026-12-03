@@ -382,7 +382,6 @@ class HostScene(object):
         self.owner._local_tree_diagnostic_error = False
         self.owner._destructibles = None
         self.owner._combat_diagnostics = None
-        self.owner._bot_motion_kinds = {}
         self.owner._vector = lambda point: Vec(point)
         self.owner._water_depth = lambda point: -1.
         self.owner._detached_turret_obstacles = None
