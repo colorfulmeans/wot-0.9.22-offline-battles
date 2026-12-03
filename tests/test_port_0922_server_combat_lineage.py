@@ -15,6 +15,7 @@ PACKAGE_ROOT = (PORT_ROOT / 'src' / 'res' / 'scripts' / 'client' /
                 'gui' / 'mods' / 'offline_lan_0922')
 sys.path.insert(0, str(PORT_ROOT / 'server'))
 
+import lan_battle_server  # noqa: E402
 from lan_battle_server import (  # noqa: E402
     BattleState, CLIENT_BUILD_0922, Player, SIMULATION_WORKER_AUTHORITY_ID)
 from effective_params_fixture import (  # noqa: E402
@@ -324,6 +325,110 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
         server.tick_once(1. / 30.)
         self.assertIsNone(server.battle_result)
         self.assertEqual([], server.pending_events)
+
+    def _ignite_enemy_bot(self, server, health=None):
+        """Commit a player-started fire on Bot 25 as a projectile hit does."""
+        victim = server.bot_states[25]
+        self.assertEqual(2, victim['team'])
+        before = server._bot_combat_signature(victim)
+        if health is not None:
+            victim['health'] = victim['display_health'] = health
+        victim['critical'] = _burning_payload()
+        victim['fire_attacker_kind'] = 'player'
+        victim['fire_attacker_id'] = 1
+        self.assertTrue(server._commit_external_bot_combat(victim, before))
+        clock = [100000]
+
+        def publish(**changes):
+            """Publish one worker burn step for Bot 25; return its fire events."""
+            rows = []
+            for bot_id in sorted(server.bot_states):
+                row = dict(server.bot_states[bot_id])
+                row['ammo_remaining'] = list(row.get('ammo_remaining') or [])
+                row['equipment_states'] = list(
+                    row.get('equipment_states') or [])
+                row['combat_seq'] = int(row.get('combat_ack_seq', 0))
+                if bot_id == 25:
+                    row['combat_seq'] += 1
+                    row.update(changes)
+                rows.append(row)
+            clock[0] += 100000
+            first = len(server.pending_events)
+            self.assertTrue(server.update_bot_states(
+                SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
+                    'round_id': server.round_id, 'bots': rows,
+                    'sample_time_us': clock[0],
+                    'source_batch_horizon_us': clock[0]})),
+                server.last_bot_state_reject)
+            return [event for event in server.pending_events[first:]
+                    if event.get('source') == 'fire']
+
+        return publish
+
+    def test_bot_burn_reaches_its_starter_until_the_fire_ends(self):
+        unused_runtime, server, unused_roster = self._runtime_and_server()
+        health = int(server.bot_states[25]['health'])
+        publish = self._ignite_enemy_bot(server)
+        statistics = server._statistics_row('player', 1)
+
+        burn = publish(health=health - 30, display_health=health - 30,
+                       combat_fire_elapsed=1.0, combat_fire_timer=0.5)
+        self.assertEqual([{
+            'kind': 'bot_hit', 'target_bot': 25, 'attacker': 1,
+            'damage': 30, 'health': health - 30, 'dead': False,
+            'attack_reason': 1, 'death_reason': 0, 'source': 'fire',
+        }], burn)
+        self.assertTrue(server._validate_combat_event_for_wire(burn[0]))
+        self.assertIsNone(lan_battle_server._server_event_log_message(
+            burn[0], server.players, server.bot_states))
+        self.assertEqual(30, statistics['damage_dealt'])
+
+        # The step that burns the fire out still damages the hull, while the
+        # merge clears the fire's owner. The fuel tank it restores to its
+        # regeneration pool is not a critical hit by the fire's starter.
+        burnt_out = _burning_payload()
+        burnt_out.update(fire=False, destroyed=[], devices=[{
+            'name': 'fuelTankHealth', 'hp': 40.0, 'max_hp': 100.0,
+            'state': 'critical'}])
+        last = publish(health=health - 50, display_health=health - 50,
+                       critical=burnt_out, combat_fire_elapsed=0.0,
+                       combat_fire_timer=0.0)
+        self.assertEqual([(1, 20, health - 50, False)], [
+            (event['attacker'], event['damage'], event['health'],
+             event['dead']) for event in last])
+        self.assertEqual(50, statistics['damage_dealt'])
+        self.assertEqual(0, statistics['critical_hits'])
+        self.assertEqual('', server.bot_states[25]['fire_attacker_kind'])
+
+    def test_bot_fire_death_credits_its_last_burn_with_the_kill(self):
+        unused_runtime, server, unused_roster = self._runtime_and_server()
+        publish = self._ignite_enemy_bot(server, health=20)
+        statistics = server._statistics_row('player', 1)
+
+        wreck = {
+            'devices': [
+                {'name': name, 'hp': 0.0, 'max_hp': maximum,
+                 'state': 'destroyed'}
+                for name, maximum in (('fuelTankHealth', 100.0),
+                                      ('gunHealth', 54.0),
+                                      ('leftTrackHealth', 170.0))],
+            'destroyed': ['fuelTankHealth', 'gunHealth', 'leftTrackHealth'],
+            'crew_ko': ['commander', 'driver'],
+            'crew_roster': ['commander', 'driver'],
+            'fire': False, 'ammo_rack_death': False, 'events': [],
+        }
+        death = publish(health=0, display_health=0, alive=False,
+                        death_reason=1, critical=wreck,
+                        combat_fire_elapsed=0.0, combat_fire_timer=0.0)
+        self.assertEqual([('bot_hit', 1, 20, True, 1)], [
+            (event['kind'], event['attacker'], event['damage'],
+             event['dead'], event['death_reason']) for event in death])
+        self.assertIsNotNone(lan_battle_server._server_event_log_message(
+            death[0], server.players, server.bot_states))
+        self.assertEqual(20, statistics['damage_dealt'])
+        self.assertEqual(1, server.players[1].frags)
+        # The terminal wreck is not a burst of new critical hits.
+        self.assertEqual(0, statistics['critical_hits'])
 
 
     def test_combat_wire_roundtrip_keeps_lineage_and_real_change_guards(self):
