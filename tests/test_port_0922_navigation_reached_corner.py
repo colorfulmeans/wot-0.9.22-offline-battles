@@ -45,7 +45,7 @@ class ReachedCornerTests(unittest.TestCase):
             ((-142.,.25,-70.), (-140.92,.25,-66.72)),
         ):
             nav,state,goal,path_key,key,path = self.scene(corner)
-            def fallback(bot_id,current,goal,now,avoid,state,*args):
+            def fallback(bot_id,current,goal,now,state,*args):
                 state['last_target'] = away
                 nav._remember_local_fallback(away,goal,state,current,now)
                 return away

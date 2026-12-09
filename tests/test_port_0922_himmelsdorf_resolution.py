@@ -13,6 +13,11 @@ sys.path.insert(0, str(ROOT/'tools'))
 import bake_navigation_0922 as baker
 from read_native_evidence import parse_lines
 from gui.mods.offline_lan_0922 import bot_tactics, prebaked_navigation
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ResolutionTests(unittest.TestCase):

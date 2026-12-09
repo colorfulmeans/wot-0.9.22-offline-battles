@@ -96,6 +96,8 @@ jobs:
           python-version: "3.11"
       - name: Install pinned test dependencies
         run: python -m pip install Pillow==12.3.0 numpy==2.3.5 moderngl==5.12.0 glcontext==3.0.0
+      - name: Build the native extension the tests call
+        run: python tools/build_native_test_extension.py
       - name: Check traffic, withdrawal and slope aiming independently
         env:
           PYTHONDONTWRITEBYTECODE: "1"
@@ -249,12 +251,6 @@ jobs:
               native/offline_simulation_weapons.cpp \
               native/offline_math_batch_native.cpp \
               -o /tmp/offline_math_batch_native.so
-            g++ -std=c++17 -O2 -fPIC -shared -msse2 -mfpmath=sse \
-              -fno-fast-math -ffp-contract=off \
-              -I/usr/local/include/python2.7 \
-              tools/check_native_destructible_chunks_vector.cpp \
-              -o /tmp/native_chunk_vector.so
-            export WOT_NATIVE_CHUNK_VECTOR=/tmp/native_chunk_vector.so
             PYTHONDONTWRITEBYTECODE=1 python tools/check_native_math.py \
               /tmp/offline_math_batch_native.so /src/src/res/scripts/client
             PYTHONDONTWRITEBYTECODE=1 python tools/check_native_release_math.py \
@@ -331,6 +327,8 @@ jobs:
           python-version: "3.11"
       - name: Install pinned test dependencies
         run: python -m pip install Pillow==12.3.0 numpy==2.3.5 moderngl==5.12.0 glcontext==3.0.0
+      - name: Build the native extension the tests call
+        run: python tools/build_native_test_extension.py
       - name: Run gameplay follow-up regressions
         env:
           PYTHONDONTWRITEBYTECODE: "1"

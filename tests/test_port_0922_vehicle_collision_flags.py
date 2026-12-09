@@ -15,6 +15,11 @@ from gui.mods.offline_lan_0922 import bot_runtime, vehicle_physics, world_collis
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class FlaggedBridge:
@@ -122,7 +127,7 @@ class VehicleCollisionFlagsTests(unittest.TestCase):
         scene = FlaggedBridge()
         battle, entity = self.battle(scene)
         params = vehicle_physics.derive_suspension_params(entity.typeDescriptor)
-        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),
+        runtime = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(),
             wreck_ground_probe=battle._suspension_ground_y)
         x, y, z = scene.world(2.0, scene.deck, 20.0)
         state = dict(id=11, x=x, y=y, z=z, yaw=-1.95, speed=2.0,
@@ -150,12 +155,14 @@ class VehicleCollisionFlagsTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {'BigWorld': types.SimpleNamespace(wg_collideSegment=collide)}):
             self.assertEqual(wall, world_collision._collide_horizontal(1, start, end, None))
             self.assertEqual(wall, world_collision._collide_horizontal(1, start, end, lambda hit: True))
+        # The native world stage samples ground columns through the same
+        # vehicle-flag query (dispatcher opcode 4).
         scene = FlaggedBridge()
         x, y, z = scene.world(2.0, scene.deck, 20)
-        with mock.patch.dict(sys.modules, {'BigWorld': types.SimpleNamespace(wg_collideSegment=scene.collide)}):
-            self.assertAlmostEqual(y, world_collision._ground_top(1,
-                types.SimpleNamespace(Vector3=fixtures._Vector),
-                fixtures._Vector(x, y, z), x, z, 1.0, collision_filter=None))
+        hit = world_collision.collide_motion_segment(
+            1, fixtures._Vector(x, y + 12.0, z), fixtures._Vector(x, y - 5.0, z),
+            None, scene.collide, 'native.motion.ground')
+        self.assertAlmostEqual(y, hit[0].y)
 
 
 if __name__ == '__main__':

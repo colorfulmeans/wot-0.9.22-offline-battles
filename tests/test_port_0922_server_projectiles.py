@@ -40,6 +40,7 @@ from gui.mods.offline_lan_0922 import vehicle_physics
 from effective_params_fixture import effective_params
 import lan_battle_server as lan_server_module
 import bot_tactics_fixture
+import vehicle_catalog_fixture
 from runtime_bundle_fixture import with_runtime
 
 
@@ -50,7 +51,7 @@ class _Socket(object):
 
 def _player(player_id, team=1, x=0.0):
     return Player(
-        player_id, _Socket(), ('127.0.0.1', player_id), team=team,
+        player_id, _Socket(), ('127.0.0.1', player_id), vehicle='ussr:R11_MS-1', team=team,
         slot=(player_id - 1) % 15, x=x, client_position=True,
         capabilities=(
             PROJECTILE_CAPABILITY, DESTRUCTIBLE_CATALOG_V5_CAPABILITY,
@@ -63,7 +64,7 @@ def _player(player_id, team=1, x=0.0):
 
 
 def _state(players=2):
-    state = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+    state = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
     state.client_build = CLIENT_BUILD_0922
     state.phase = 'battle'
     state.tick = int(round(PREBATTLE_SECONDS * TICK_HZ))
@@ -535,6 +536,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
                 current['devices'].append({'name': 'engineHealth', 'hp': 80.0,
                                            'max_hp': 100.0, 'state': 'normal'})
                 target = dict(id=16, team=2, health=500, max_health=500, alive=True,
+                              vehicle='ussr:R11_MS-1',
                               critical=current, combat_revision=7,
                               combat_base_revision=4, combat_ack_seq=5)
                 state.bot_states[16] = target
@@ -3947,7 +3949,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
             EFFECTIVE_PARAMS_CAPABILITY,
             RICOCHET_CONTINUATION_CAPABILITY,
         ]
-        state = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         player, error = state.add_player(
             _Socket(), ('127.0.0.1', 1), {
@@ -3979,7 +3981,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         self.assertEqual('ricochet_continuation_v1',
                          RICOCHET_CONTINUATION_CAPABILITY)
         self.assertIn(RICOCHET_CONTINUATION_CAPABILITY, SERVER_CAPABILITIES)
-        modern = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        modern = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = modern.add_player(_Socket(), ('127.0.0.1', 1), {
             'client_build': CLIENT_BUILD_0922, 'name': 'P'})
         self.assertIsNone(player)
@@ -4022,6 +4024,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
                 PLAYER_ENVIRONMENT_CAPABILITY,
                 EFFECTIVE_PARAMS_CAPABILITY,
                 RICOCHET_CONTINUATION_CAPABILITY],
+            'vehicle': 'ussr:R11_MS-1',
             'max_health': 1000,
             'account_key': 'P',
             'vehicle_compact_descr': 'dGVzdA==',
@@ -4030,7 +4033,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         self.assertIsNotNone(player)
         self.assertIsNone(error)
 
-        wrong_build = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        wrong_build = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = wrong_build.add_player(
             _Socket(), ('127.0.0.1', 1), {
                 'client_build': 'wot-0.9.22.0.1-cn-1514', 'name': 'P'})
@@ -4160,7 +4163,7 @@ class PlayerProjectileOwnerSocketTests(unittest.TestCase):
         from gui.mods.offline_lan_0922.authority_worker import AuthorityWorkerLANClient
 
         self.state = BattleState(
-            map_name='01_karelia', max_players=2, team_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            map_name='01_karelia', max_players=2, team1_size=2, team2_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.server = lan_server_module.ThreadedTCPServer(
             ('127.0.0.1', 0), ClientHandler)
         self.server.game_server = types.SimpleNamespace(state=self.state)
@@ -4186,6 +4189,7 @@ class PlayerProjectileOwnerSocketTests(unittest.TestCase):
             peer, welcome = connect(hello)
             self.player_peers.append(peer)
             welcomes.append(welcome)
+        self.player_peers[0].send(vehicle_catalog_fixture.message())
         self.player_peers[0].send({
             'type': 'start_battle', 'round_id': self.state.round_id})
         for peer in self.player_peers:

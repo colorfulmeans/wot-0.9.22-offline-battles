@@ -17,6 +17,11 @@ from gui.mods.offline_lan_0922.prebaked_navigation import with_shore_hazards
 from gui.mods.offline_lan_0922.lan_client import LANClient, PROTOCOL_VERSION
 import test_port_0922_bot_runtime as worker_fixture
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class EscapeEndpointTests(unittest.TestCase):

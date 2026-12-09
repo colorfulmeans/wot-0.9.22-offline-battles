@@ -2690,14 +2690,11 @@ class RemoteVehicleFactory(object):
     """Load, register and destroy authoritative remote presentations."""
 
     def __init__(self, bigworld, math_module, model_assembler, space_id,
-                 camouflages, outfit_factory=None,
-                 vehicle_stickers_factory=None):
+                 camouflages):
         self._bigworld = bigworld
         self._math = math_module
         self._model_assembler = model_assembler
         self._camouflages = camouflages
-        self._outfit_factory = outfit_factory
-        self._vehicle_stickers_factory = vehicle_stickers_factory
         self._fashion_setup_reported = False
         self._space_id = int(space_id)
         self._vehicles = {}
@@ -2838,10 +2835,7 @@ class RemoteVehicleFactory(object):
         if vehicle._offline_outfit_valid is not None:
             return (vehicle._offline_outfit,
                     vehicle._offline_outfit_valid)
-        factory = self._outfit_factory
-        if factory is None:
-            from gui.shared.gui_items.customization.outfit import Outfit
-            factory = Outfit
+        from gui.shared.gui_items.customization.outfit import Outfit as factory
         compact = vehicle.publicInfo.get('outfit', '')
         try:
             outfit = factory(compact) if compact else factory()
@@ -2857,12 +2851,9 @@ class RemoteVehicleFactory(object):
         return outfit, valid
 
     def _attach_vehicle_stickers(self, vehicle, descriptor, model):
-        factory = self._vehicle_stickers_factory
         stickers = None
         try:
-            if factory is None:
-                from VehicleStickers import VehicleStickers
-                factory = VehicleStickers
+            from VehicleStickers import VehicleStickers as factory
             outfit, unused_valid = self._vehicle_outfit(vehicle)
             stickers = factory(
                 descriptor,

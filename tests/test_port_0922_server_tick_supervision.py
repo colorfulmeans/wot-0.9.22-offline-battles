@@ -49,7 +49,7 @@ class _SyntheticClock(object):
 
 class TickLoopSupervisionTest(unittest.TestCase):
     def test_diagnostic_trace_preserves_throw_site_and_route_counts(self):
-        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.round_id = 23
         state.tick = 42
 
@@ -101,10 +101,10 @@ class TickLoopSupervisionTest(unittest.TestCase):
         self.assertIn('TRACE unavailable', logger.call_args.args[0])
 
     def test_one_failure_publishes_terminal_then_resets_normally(self):
-        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         connection = _CaptureConnection()
         state.players[1] = Player(
-            1, connection, ('127.0.0.1', 10001),
+            1, connection, ('127.0.0.1', 10001), vehicle='ussr:R11_MS-1',
             account_key='tick-supervision')
         state.host_player_id = 1
         state.phase = 'battle'
@@ -219,7 +219,7 @@ class TickLoopSupervisionTest(unittest.TestCase):
         self.assertFalse(state.running)
 
     def test_waiting_tick_remains_a_noop(self):
-        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         before = (state.round_id, state.tick, state.state_revision)
 
         state.tick_once(1.0 / TICK_HZ)

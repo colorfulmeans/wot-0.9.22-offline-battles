@@ -24,6 +24,11 @@ from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.worker_diagnostics import WorkerCombatDiagnostics
 import test_port_0922_solid_collision_oracle as row_oracle
 import bot_descriptor_resolvers
+from effective_params_fixture import DEFAULT_CREW_FACTORS
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 Vector = row_oracle.Vector
@@ -229,7 +234,8 @@ class SolidHitPipelineTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records[target_key]['state'])
+            battle, battle._records[target_key]['state'],
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 42 else None)
         shot = {

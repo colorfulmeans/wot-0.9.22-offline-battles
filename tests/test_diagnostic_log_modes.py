@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 from gui.mods.offline_lan_0922 import native_input_diagnostics as logs
 import bot_descriptor_resolvers
+import native_host
 
 
 class LogModeTests(unittest.TestCase):
@@ -89,7 +90,7 @@ class LogModeTests(unittest.TestCase):
 
     def test_closed_budget_skips_nested_runtime_history_construction(self):
         from test_port_0922_bot_runtime import _load
-        runtime = _load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, _load().BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         logs.os.environ[logs.DETAIL_ENV] = '1'
         logs._detail_budget['session'] = logs.DETAIL_SESSION_BYTES
         with mock.patch.object(runtime, '_record_execution_window',
@@ -99,7 +100,7 @@ class LogModeTests(unittest.TestCase):
 
     def test_basic_runtime_never_builds_nested_motion_history(self):
         from test_port_0922_bot_runtime import _load
-        runtime = _load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, _load().BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.round_id = 1
         state = dict(id=6, vehicle='sweden:S23_Strv_81', x=-297.97,
                      y=18.55, z=-290.21, speed=0.0)
@@ -138,7 +139,7 @@ class LogModeTests(unittest.TestCase):
         from test_port_0922_bot_runtime import (
             _installed_adapter, _installed_navigator, _load)
         module = _load()
-        runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = _installed_navigator(module)
         runtime.adapter = _installed_adapter(runtime)
         logs.os.environ[logs.DETAIL_ENV] = '1'

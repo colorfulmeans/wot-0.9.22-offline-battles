@@ -114,6 +114,16 @@ def _weapon_state(raw, reload_time=0.0, clip=1, clip_size=1,
     return raw
 
 
+# A contact is known only to the Bots its radio report names. These fixtures
+# model a radio range that reaches every Bot id they use.
+FIXTURE_BOT_IDS = tuple(range(1, 1000))
+
+
+def _radio_recipients(bot_ids=FIXTURE_BOT_IDS, time_left=10.0):
+    return [{'kind': 'bot', 'id': bot_id, 'time_left': time_left}
+            for bot_id in bot_ids]
+
+
 def _contact(target_id, x, z, observers, class_tag='mediumTank'):
     return {
         'observing_team': 1,
@@ -128,6 +138,7 @@ def _contact(target_id, x, z, observers, class_tag='mediumTank'):
         'health': 1000,
         'max_health': 1000,
         'class_tag': class_tag,
+        'radio_recipients': _radio_recipients(),
     }
 
 
@@ -1739,10 +1750,10 @@ class ServerBotTacticsTests(unittest.TestCase):
 
     def test_server_damage_accounting_forwards_hostile_bot_threat(self):
         clock = lambda: 12.5
-        state = BattleState(clock=clock, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(clock=clock, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.players[1] = Player(
-            1, None, ('test', 0), team=2, connected=True)
-        state.bot_states[11] = {'id': 11, 'team': 1}
+            1, None, ('test', 0), vehicle='ussr:R11_MS-1', team=2, connected=True)
+        state.bot_states[11] = {'id': 11, 'team': 1, 'vehicle': 'ussr:R11_MS-1'}
         received = []
         state.bot_planner.report_damage = lambda *values: received.append(
             values) or True
@@ -1753,7 +1764,7 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual([(11, 'player', 1, 175, 12.5)], received)
 
     def test_global_planning_runs_at_one_hz_while_worker_snapshots_stay_30_hz(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
@@ -1777,7 +1788,7 @@ class ServerBotTacticsTests(unittest.TestCase):
             [message['server_tick'] for message in snapshots])
 
     def test_first_live_tick_replans_immediately_after_round_reset(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         planner = _CountingPlanner(state)
@@ -1796,7 +1807,7 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual([1, 1], planner.build_ticks)
 
     def test_observation_and_damage_memory_survive_skipped_plan_ticks(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         prebattle_ticks = int(round(PREBATTLE_SECONDS * TICK_HZ))
@@ -1804,9 +1815,9 @@ class ServerBotTacticsTests(unittest.TestCase):
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_manifest_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_manifest = list(self.manifest)
-        state.bot_states = {11: dict(self.states[0])}
+        state.bot_states = {11: dict(self.states[0], vehicle='ussr:R11_MS-1')}
         target = Player(
-            2, None, ('test', 0), team=2, connected=True,
+            2, None, ('test', 0), vehicle='ussr:R11_MS-1', team=2, connected=True,
             participating=True)
         target.offer_reliable = lambda unused_message: True
         target.offer_snapshot = lambda unused_message: True
@@ -1832,6 +1843,8 @@ class ServerBotTacticsTests(unittest.TestCase):
                     'shootable_by_bot_ids': [11],
                     'x': 0.0, 'y': 0.0, 'z': 150.0,
                     'health': 1000, 'max_health': 1000,
+                    'radio_recipients': [
+                        {'kind': 'bot', 'id': 11, 'time_left': 10.0}],
                 }],
                 'affordances': [],
             })
@@ -2355,6 +2368,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'z': 1050.0,
             'health': 1000,
             'max_health': 1000,
+            'radio_recipients': _radio_recipients((11,)),
         }], planner.known_targets(states, [enemy]), 1.0))
 
         order = planner.build_orders(
@@ -2403,6 +2417,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'z': 500.0,
             'health': 1000,
             'max_health': 1000,
+            'radio_recipients': _radio_recipients((11,)),
         }], planner.known_targets(states, [enemy]), 1.0))
 
         order = planner.build_orders(
@@ -2590,6 +2605,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'z': 250.0,
             'health': 1000,
             'max_health': 1000,
+            'radio_recipients': _radio_recipients((11, 12, 13, 14)),
         }], planner.known_targets(states, [enemy]), 1.0))
 
         orders = dict((order['id'], order) for order in
@@ -2699,6 +2715,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'position': {'x': 100.0, 'y': 0.0, 'z': 250.0},
             'health': 1000.0,
             'max_health': 1000.0,
+            'radio_bot_until': {},
         } for unused in range(4)]
 
         planner._rebalance_routes(1, bots, contacts, 1.0)
@@ -2717,7 +2734,8 @@ class ServerBotArtilleryTests(unittest.TestCase):
             manifest.extend(_bot(i,1,i-41,target,target_tag,{'support':1.0}) for i in (43,44,45))
             states=[_state(i,1,-100 if i<43 else 100,0) for i in range(41,46)]
             bots=planner._alive_bots(manifest,states)
-            contacts=[{'position':{'x':100.0,'y':0.0,'z':250.0},'health':1000.0,'max_health':1000.0} for _ in range(4)]
+            contacts=[{'position':{'x':100.0,'y':0.0,'z':250.0},'health':1000.0,'max_health':1000.0,
+                       'radio_bot_until':dict.fromkeys(range(41,46),100.0)} for _ in range(4)]
             planner._rebalance_routes(1,bots,contacts,1.0)
             moved=any((planner._travel_tasks.get(i,{}).get('target_route') or {}).get('id')=='target' for i in (41,42))
             self.assertEqual(expected_move,moved)
@@ -2745,6 +2763,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'position': {'x': 100.0, 'y': 0.0, 'z': 250.0},
             'health': 1000.0,
             'max_health': 1000.0,
+            'radio_bot_until': dict.fromkeys((41, 42, 43), 100.0),
         }]
 
         planner._rebalance_routes(1, bots, contacts, 1.0)
@@ -2779,7 +2798,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         }
 
     def test_worker_probe_freezes_first_impact_normal(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         request = state._queue_human_ram_probe(
             (1, 2), self._body(1, 0.0), self._body(2, 0.5),
@@ -2791,7 +2810,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                              'contact_normal'])
 
     def test_worker_probe_rejects_a_normal_facing_away_from_first_body(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         request = state._queue_human_ram_probe(
             (1, 2), self._body(1, 0.0), self._body(2, 0.5),
@@ -2800,7 +2819,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         self.assertIsNone(request)
 
     def test_player_receipt_preserves_frozen_first_impact_normal(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2810,7 +2829,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                 'spall_coefficient': 1.0, 'ramming_bonus': 0.0},
         }
         player = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         raw = {
             'seq': 1, 'bot_id': 11, 'bot_state_revision': 1,
             'presentation_time_us': 123000,
@@ -2835,7 +2854,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
             normalized['contact_normal_z']))
 
     def test_player_receipt_allows_one_frame_contact_point_pose_skew(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2845,7 +2864,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                 'spall_coefficient': 1.0, 'ramming_bonus': 0.0},
         }
         player = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         raw = {
             'seq': 1, 'bot_id': 11, 'bot_state_revision': 1,
             'presentation_time_us': 123000,
@@ -2872,7 +2891,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         self.assertEqual('contact_outside_player_body', reason)
 
     def test_player_receipt_rejects_flipped_or_perpendicular_normal(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2882,7 +2901,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                 'spall_coefficient': 1.0, 'ramming_bonus': 0.0},
         }
         player = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         raw = {
             'seq': 1, 'bot_id': 11, 'bot_state_revision': 1,
             'presentation_time_us': 123000,

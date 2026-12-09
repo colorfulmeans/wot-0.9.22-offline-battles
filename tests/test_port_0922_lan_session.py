@@ -1652,6 +1652,18 @@ class LANSessionTests(unittest.TestCase):
         self.assertEqual([screen], self.queue_screens)
         self.assertEqual(0, screen.leave_calls)
 
+    def test_missing_vehicle_catalog_refusal_has_its_own_message(self):
+        self.emit('welcome', {'phase': 'waiting', 'map_pool': ['01_karelia']})
+        self.assertTrue(self.queues[0].request_start('01_karelia'))
+
+        self.emit('start_denied', {'code': 'vehicle_catalog_missing'})
+
+        self.assertEqual('waiting', self.session.state)
+        self.assertEqual(
+            'The battle cannot start: your vehicle list has not reached the '
+            'LAN server. Leave the room and join it again; if this repeats, '
+            'see the diagnostic logs.', self.statuses[-1])
+
     def _finish_first_round(self, garage):
         self.session._vehicle_provider = lambda: (garage[0], garage[1])
         self.emit('welcome', {'phase': 'waiting', 'map_pool': ['01_karelia'],

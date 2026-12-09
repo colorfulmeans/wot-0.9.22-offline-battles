@@ -1,9 +1,10 @@
-"""Direct native geometry dispatch, local fallback, and optional host conformance."""
+"""Direct native dispatch, fail-closed rejections, and optional host conformance."""
 import contextlib
 import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -52,7 +53,7 @@ class NativeMathDispatchTests(unittest.TestCase):
             self.native._report_failure(ImportError('optional backend'))
         self.assertTrue(self.native._reported_failure)
 
-    def test_projectile_fallback_evidence_is_bounded_and_never_inspects_custom_inputs(self):
+    def test_projectile_rejection_raises_and_never_inspects_custom_inputs(self):
         native = self.native
         class Trap(object):
             def __repr__(self): raise AssertionError('user repr')
@@ -60,27 +61,54 @@ class NativeMathDispatchTests(unittest.TestCase):
             def __iter__(self): raise AssertionError('user iter')
             def __getitem__(self, index): raise AssertionError('user indexing')
         native._backend = types.SimpleNamespace(projectile_math=lambda *args: None)
-        for i in range(100):
-            self.assertIsNone(native.projectile_math(32, ((float(i), 0., 0.), Trap()), ()))
-        lines = [line for line in self.output.getvalue().splitlines()
-                 if 'NATIVE PROJECTILE FALLBACK ' in line]
-        self.assertEqual(1, len(lines))
-        import json
-        evidence = json.loads(lines[0].split('NATIVE PROJECTILE FALLBACK ', 1)[1])
-        self.assertEqual(32, evidence['operation'])
-        self.assertTrue(evidence['callers'])
-        self.assertIn('Trap', evidence['inputs']['items'][1]['items'][1]['type'])
-        counts = native.projectile_fallback_snapshot()
-        self.assertEqual(100, counts['projectile_math:32:unsupported_input'])
-        counts.clear()
-        self.assertEqual(100, native.projectile_fallback_snapshot()['projectile_math:32:unsupported_input'])
-        native._backend.projectile_spatial = lambda *args: None
-        native.call('projectile_spatial', 2, (Trap(),), ())
-        self.assertEqual(1, native.projectile_fallback_snapshot()['projectile_spatial:2:unsupported_input'])
-        for op in range(100):
-            native.projectile_math(op, (), ())
-        self.assertLessEqual(len(native.projectile_fallback_snapshot()), 33)
-        self.assertLessEqual(len(native._projectile_fallback_reported), 16)
+        recorder = mock.Mock()
+        with mock.patch.object(native, '_input_diagnostics', recorder):
+            for i in range(100):
+                with self.assertRaises(native.NativeOperationError):
+                    native.projectile_math(32, ((float(i), 0., 0.), Trap()), ())
+        self.assertEqual(100, native.snapshot()['failures'])
+        self.assertEqual(0, native.snapshot()['projectile_math'])
+        self.assertEqual(100, recorder.record.call_count)
+        method, args, reason = recorder.record.call_args.args
+        self.assertEqual(('projectile_math', 32, 'unsupported_input'),
+                         (method, args[0], reason))
+        self.assertEqual(1, self.output.getvalue().count('fails closed'))
+
+    def test_projectile_math_without_a_module_raises(self):
+        with self.assertRaises(self.native.NativeOperationError):
+            self.native.projectile_math(34, ((0., 0., 0.), (1., 1., 1.)), (.5,))
+
+    def test_require_result_raises_on_rejection(self):
+        self.native._backend = types.SimpleNamespace(
+            projectile_spatial=mock.Mock(side_effect=[None, ValueError('bad'), 4.0]))
+        for unused in range(2):
+            with self.assertRaises(self.native.NativeOperationError):
+                self.native.require_result('projectile_spatial', 0, (), ())
+        self.assertEqual(4.0, self.native.require_result('projectile_spatial', 0, (), ()))
+        self.assertEqual(2, self.native.snapshot()['failures'])
+
+    def test_require_refuses_a_missing_or_older_module(self):
+        with self.assertRaisesRegex(RuntimeError, 'Installation fault.*unavailable'):
+            self.native.require()
+        complete = dict((name, mock.Mock()) for name in self.native.REQUIRED_METHODS)
+        self.native._backend = types.SimpleNamespace(**complete)
+        self.assertIs(self.native._backend, self.native.require())
+        older = dict(complete)
+        del older['world_run_native'], older['sim_open']
+        self.native._backend = types.SimpleNamespace(**older)
+        with self.assertRaises(RuntimeError) as raised:
+            self.native.require()
+        self.assertIn('older than this client', str(raised.exception))
+        self.assertIn('sim_open, world_run_native', str(raised.exception))
+
+    def test_required_methods_are_the_reviewed_native_method_table(self):
+        names = set()
+        for path in sorted((ROOT / 'native').glob('*')):
+            if path.suffix in ('.cpp', '.inc'):
+                names.update(re.findall(
+                    r'\{"([a-z_0-9]+)",\s*[a-z_0-9]+,\s*(?:0x0001|1)',
+                    path.read_text(encoding='utf-8')))
+        self.assertEqual(sorted(names), list(self.native.REQUIRED_METHODS))
 
     def setUp(self):
         self.native = _fresh_dispatch()
@@ -102,7 +130,7 @@ class NativeMathDispatchTests(unittest.TestCase):
             contact_roster=0, world_run=0, world_failures=0,
             world_run_native=0, rotation_current=0, rotation_envelope=0,
             rotation_departure=0, release_suspension_step=0,
-            loaded=False, fallbacks=0))
+            loaded=False, failures=0))
 
     def test_new_box_operations_keep_native_results_and_account_once(self):
         native = self.native
@@ -111,7 +139,7 @@ class NativeMathDispatchTests(unittest.TestCase):
             native._backend = types.SimpleNamespace(destr_box_geometry=mock.Mock(return_value=result))
             self.assertIs(result, native.call('destr_box_geometry', op, ()))
         self.assertEqual(3, native.snapshot()['destr_box_geometry'])
-        self.assertEqual(0, native.snapshot()['fallbacks'])
+        self.assertEqual(0, native.snapshot()['failures'])
         self.assertEqual(1, self.output.getvalue().count('active: destr_box_geometry'))
 
     def test_statistics_cannot_discard_a_valid_new_backend_method(self):
@@ -121,7 +149,7 @@ class NativeMathDispatchTests(unittest.TestCase):
         self.assertIsNone(native.call('new_numeric_frontier'))
         self.assertIs(result, native.call('new_numeric_frontier'))
         self.assertEqual(1, native.snapshot()['new_numeric_frontier'])
-        self.assertEqual(1, native.snapshot()['fallbacks'])
+        self.assertEqual(1, native.snapshot()['failures'])
 
     def test_windows_loads_once_from_the_client_executable_directory(self):
         backend = types.SimpleNamespace(translation_fraction=mock.Mock(return_value=0.0))
@@ -163,7 +191,7 @@ class NativeMathDispatchTests(unittest.TestCase):
         self.assertEqual(operation.call_args.args[0]['yaw'], 0.5)
         self.assertEqual(operation.call_args.args[2][0]['z'], 4.0)
 
-    def test_none_and_exception_fall_back_only_the_current_operation(self):
+    def test_none_and_exception_fail_only_the_current_operation(self):
         self.native._backend = types.SimpleNamespace(
             translation_fraction=mock.Mock(side_effect=[None, 0.75]),
             slide_translation=mock.Mock(side_effect=ValueError('unsupported')),
@@ -180,14 +208,14 @@ class NativeMathDispatchTests(unittest.TestCase):
             contact_roster=0, world_run=0, world_failures=0,
             world_run_native=0, rotation_current=0, rotation_envelope=0,
             rotation_departure=0, release_suspension_step=0,
-            loaded=True, fallbacks=2))
+            loaded=True, failures=2))
         self.assertEqual(self.output.getvalue().count('unavailable'), 1)
 
-    def test_missing_backend_method_is_a_local_fallback(self):
+    def test_missing_backend_method_fails_only_that_operation(self):
         self.native._backend = types.SimpleNamespace(rotation_fraction=lambda: 1.0)
         self.assertIsNone(self.native.call('slide_translation'))
         self.assertEqual(self.native.call('rotation_fraction'), 1.0)
-        self.assertEqual(self.native.snapshot()['fallbacks'], 1)
+        self.assertEqual(self.native.snapshot()['failures'], 1)
 
     def test_snapshot_cannot_mutate_internal_counters(self):
         snapshot = self.native.snapshot()
@@ -196,25 +224,30 @@ class NativeMathDispatchTests(unittest.TestCase):
         self.assertEqual(self.native.snapshot()['translation_fraction'], 0)
         self.assertFalse(self.native.snapshot()['loaded'])
 
-    def test_public_geometry_keeps_python_law_on_none_and_exception(self):
+    def test_public_geometry_blocks_on_none_and_exception(self):
         owner, peers = _body(1), [_body(2, 3.0), _body(3, z=12.0)]
+        hits = []
         operations = (
             lambda: tank_collision.translation_fraction(owner, (8.0, 8.0), peers),
+            lambda: tank_collision.translation_fraction(
+                owner, (8.0, 8.0), peers, hits),
             lambda: tank_collision.slide_translation(owner, (8.0, 8.0), peers),
             lambda: tank_collision.rotation_fraction(
                 (0.0, 0.0, 0.0), 0.0, 0.5, owner['shape'], peers))
         with mock.patch.object(tank_collision, 'native_math', self.native):
-            expected = [operation() for operation in operations]
             for failure in (None, ValueError('operation failed')):
                 backend = types.SimpleNamespace()
-                for method in METHODS:
+                for method in METHODS + ('translation_contacts',):
                     setattr(backend, method, mock.Mock(
                         side_effect=failure if isinstance(failure, Exception) else None,
                         return_value=None))
                 self.native._backend = backend
-                self.assertEqual([operation() for operation in operations], expected)
+                # An unproved sweep is blocked this tick, never clear.
+                self.assertEqual([0.0, 0.0, (0.0, 0.0), 0.0],
+                                 [operation() for operation in operations])
+        self.assertEqual([], hits)
         self.assertEqual([self.native.snapshot()[method] for method in METHODS], [0, 0, 0])
-        self.assertGreaterEqual(self.native.snapshot()['fallbacks'], 6)
+        self.assertEqual(8, self.native.snapshot()['failures'])
 
     def test_public_fast_paths_do_not_dispatch(self):
         owner = _body(1)

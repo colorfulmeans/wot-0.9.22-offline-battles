@@ -1,4 +1,4 @@
-"""Report 122105 mobility in a finite wall scene across real A* retries.
+"""Report 122105 mobility in a finite wall scene across real native search retries.
 
 The wall model and unreported speed limits are explicit test fixtures. This
 checks navigation, real local controls and copied physics, not native gameplay.
@@ -10,6 +10,9 @@ from test_port_0922_navigation_pending_prefix import WallScene
 from gui.mods.offline_lan_0922 import vehicle_physics
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import WAYPOINT_ARRIVAL_RADIUS
+from gui.mods.offline_lan_0922 import tank_collision
+import bot_descriptor_resolvers
+import native_host
 
 
 # Installed values from report 20260922-122105 motion captures. Full turn
@@ -27,17 +30,32 @@ REPORT_MOBILITY = (
 )
 
 
+def setUpModule():
+    native_host.install_module()
+
+
+def _hulls_overlap(first, first_yaw, first_length, first_width,
+                   second, second_yaw, second_length, second_width):
+    """Scene geometry: whether two ground rectangles touch or overlap."""
+    return tank_collision._obb_overlap(
+        first[0], first[2], first_yaw, (first_width, first_length),
+        second[0], second[2], second_yaw, (second_width, second_length))[2] >= 0.0
+
+
 class NavigationRetryMotionTests(unittest.TestCase):
     def run_scene(self, mobility, fps):
         bot, name, mass, power, rate, resistance, width, length = mobility
         scene = WallScene()
         nav = scene.navigator()
-        # A real small bounded A* search fails while the only exit initially
+        # A real small bounded search fails while the only exit initially
         # leads away from the goal. Restore ordinary capacity after three
         # failures; geometry never changes and no search result is fabricated.
         nav.search_max_expansions = 5
-        params = dict(vehicle_physics._DEFAULTS, mass=mass, powerW=power,
-                      rotSpd=math.radians(rate), terrainResist=resistance)
+        # Each search's result arrives one frame after it was requested.
+        native_host.hold_navigation(self, nav)
+        params = bot_descriptor_resolvers.drive_params(
+            mass=mass, powerW=power, rotSpd=math.radians(rate),
+            terrainResist=resistance)
         position = (0.0, 0.0, 12.0)
         anchor = (0.0, 0.0, -20.0)
         goal = (0.0, 0.0, 40.0)
@@ -45,19 +63,19 @@ class NavigationRetryMotionTests(unittest.TestCase):
         yaw, speed, omega = math.pi, 0.0, 0.0
         starts = []
         replan_origins = []
-        begin_plan = nav.grid.begin_plan
+        submit = nav._native_navigation.submit
         request_replan = nav.request_replan
 
         def observed_replan(bot_id, current, now):
             replan_origins.append((tuple(current), position))
             return request_replan(bot_id, current, now)
 
-        def observed_plan(start, *args, **kwargs):
+        def observed_submit(start, *args, **kwargs):
             captured = nav.bot_states.get(bot, {}).get('recovery_start')
             starts.append((tuple(start), position, captured))
-            return begin_plan(start, *args, **kwargs)
+            return submit(start, *args, **kwargs)
 
-        nav.grid.begin_plan = observed_plan
+        nav._native_navigation.submit = observed_submit
         nav.request_replan = observed_replan
 
         def local_target(bot_id, current, target, order, state):
@@ -68,14 +86,14 @@ class NavigationRetryMotionTests(unittest.TestCase):
 
         def occupied(point, angle):
             for x0, z0, x1, z1 in scene.walls:
-                if adapter.driver._obb_overlap(
+                if _hulls_overlap(
                         point, angle, length, width,
                         ((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5),
                         0.0, (z1 - z0) * 0.5, (x1 - x0) * 0.5):
                     return True
             return False
 
-        def native_corridor(start, end, padding):
+        def native_corridor(start, end, padding, *unused):
             if not scene.blocked(start, start, padding):
                 return scene.blocked(start, end, padding)
             # Broadphase padding is not a physical hull already intersecting
@@ -95,7 +113,6 @@ class NavigationRetryMotionTests(unittest.TestCase):
         exited = False
         failed_positions = []
         previous_failures = 0
-        search_credit = 0.0
         reverse_distance = 0.0
         navigation_reverse_distance = 0.0
         navigation_replans = 0
@@ -106,6 +123,7 @@ class NavigationRetryMotionTests(unittest.TestCase):
             state = {'id': bot, 'team': 1, 'slot': 1, 'position': position,
                      'yaw': yaw, 'speed': speed, 'dt': dt, 'now': elapsed,
                      'half_length': length, 'half_width': width,
+                     'collision_shape': bot_descriptor_resolvers.SHAPE,
                      'turn_speed_limit': params['rotSpd'], 'decision_horizon': dt}
             state['pose_clear'] = lambda angle: not occupied(position, angle)
             # Match the runtime's obstruction-evidence gate. A slow but healthy
@@ -118,7 +136,7 @@ class NavigationRetryMotionTests(unittest.TestCase):
                 nav_state.get('blocked_step_tracker') or
                 nav.grid._baked_cell_height(nav.grid.cell_for(position)) is None)
 
-            def direction_clear(angle, maximum_distance=None):
+            def direction_clear(angle, maximum_distance=None, *unused):
                 issued = nav.bot_states.get(bot, {}).get('last_target') or goal
                 bounded = max(math.hypot(issued[0]-position[0], issued[2]-position[2]),
                               length + max(0.5, abs(speed) * dt))
@@ -127,7 +145,7 @@ class NavigationRetryMotionTests(unittest.TestCase):
                 end = (position[0] + math.sin(angle) * distance, 0.0,
                        position[2] + math.cos(angle) * distance)
                 # The native motion proof uses the complete swept hull.
-                return not any(adapter.driver._obb_overlap(
+                return not any(_hulls_overlap(
                     ((position[0] + end[0]) * 0.5, 0.0,
                      (position[2] + end[2]) * 0.5),
                     angle, length + distance * 0.5, width,
@@ -141,18 +159,8 @@ class NavigationRetryMotionTests(unittest.TestCase):
             if command.pop('navigation_replan', False):
                 nav.request_replan(bot, position, elapsed)
                 navigation_replans += 1
-            # Match production's shared 960/s, 96/frame ceiling. The initial
-            # five-expansion attempts still fail genuinely; slowing all later
-            # searches to 15/s tests artificial starvation rather than recovery.
-            search_credit += dt * 960.0
-            available = int(search_credit)
-            work = min(96, available)
-            search_credit -= available
-            for key, search in list(nav.searches.items()):
-                search.step(work)
-                if search.done:
-                    nav._finish_search(key, search, elapsed)
             nav.end_frame()
+            native_host.settle_navigation(nav, elapsed)
             if nav.search_failed > previous_failures:
                 failed_positions.append(position)
                 previous_failures = nav.search_failed

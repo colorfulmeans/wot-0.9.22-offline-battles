@@ -3,13 +3,14 @@ import math
 import unittest
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
+import native_host
 
 
 class AvoidanceHandoffTests(unittest.TestCase):
     def setUp(self):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
-        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.state = dict(id=3,team=1,x=0.,y=0.,z=0.,yaw=0.,speed=0.,
             slot=0,collision_shape=(1.5,3.5,0.,2.),half_width=1.5,half_length=3.5)
         self.runtime.states[3] = self.state

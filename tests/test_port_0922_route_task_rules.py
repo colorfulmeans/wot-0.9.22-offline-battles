@@ -311,7 +311,8 @@ class RouteTaskTests(unittest.TestCase):
         right=_route('other',[(200,0,False),(200,100,False)])
         manifest=[_bot(11,1,0,left,'lightTank'),_bot(12,1,1,heavy,'heavyTank'),_bot(13,1,2,right,'mediumTank')]
         bots=p._alive_bots(manifest,[_state(11,1,0,0),_state(12,1,0,0),_state(13,1,200,0)])
-        p._rebalance_routes(1,bots,[dict(position=dict(x=200,y=0,z=100),health=100,max_health=100)],0.)
+        p._rebalance_routes(1,bots,[dict(position=dict(x=200,y=0,z=100),health=100,max_health=100,
+                                         radio_bot_until=dict.fromkeys((11,12,13),100.))],0.)
         counts=p._route_balance_receipts[1]['contributors']
         self.assertEqual(2,counts['user_one_lt']);self.assertEqual(2,counts['user_one_ht'])
         destination=p._task_class_route(left,bots[1],{r['id']:r for r in (left,heavy,right)})
@@ -407,8 +408,10 @@ class AuthoredArtilleryTravelTests(unittest.TestCase):
     def test_missing_sortie_does_not_resume_cached_deployment(self):
         self.apply();self.regular['alive']=False
         result=self.apply('base_capture',move_position=(0,0,300))
-        self.assertEqual((0,0,300),result['move_position'])
-        self.assertEqual('base_capture',result['combat_mode'])
+        # Without an attack route the sortie holds where it is.
+        self.assertEqual((0.,0.,0.),result['move_position'])
+        self.assertEqual('artillery_hold',result['combat_mode'])
+        self.assertEqual(0.,result['throttle_override'])
         self.assertNotIn('_authored_spg_travel',self.state)
 
     def test_missing_defense_connection_keeps_automatic_base_destination(self):

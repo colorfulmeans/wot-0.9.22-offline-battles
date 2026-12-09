@@ -2,9 +2,12 @@
 
 Use EXTENSION [CLIENT_SCRIPTS], or --extension PATH --client-scripts PATH.
 CLIENT_SCRIPTS accepts the client
-scripts root or the offline_lan_0922 module directory. This checks pure laws,
-ordered synchronous armor settlement, and owned output; it does not establish
-BigWorld behavior, retail physics, Windows memory safety, or frame pacing.
+scripts root or the offline_lan_0922 module directory. Native rows, the
+synchronous Python ram settlement and its ordered armor queries are compared
+with fixed vectors recorded from the reviewed extension
+(tools/native_vectors/check_native_contacts.json). This checks owned output;
+it does not establish BigWorld behavior, retail physics, Windows memory
+safety, or frame pacing.
 """
 from __future__ import print_function
 import sys
@@ -51,58 +54,26 @@ def load_sources(path):
         sys.modules[name] = package
     from gui.mods.offline_lan_0922 import tank_collision, native_math
     assert callable(getattr(tank_collision, 'finalize_contact_row', None)), (
-        'Client source must provide the original resolve_tank and finalize_contact_row')
+        'Client source must provide finalize_contact_row')
     return tank_collision, native_math
 
 
 class Checker(object):
-    def __init__(self, source, native_math, backend):
+    def __init__(self, source, native_math, backend, vectors):
         self.source, self.native_math, self.backend = source, native_math, backend
+        self.vectors = vectors
         self.owner_thread = threading.current_thread().ident
         self.comparisons = 0
-        self.maximum = 0.
         self.cases = 0
         self.native_calls = 0
         self.candidates = 0
         self.armor_queries = 0
         self.events = 0
-        self.fallback_checks = 0
+        self.rejection_checks = 0
 
-    def equal(self, actual, expected, path):
-        if isinstance(expected, dict):
-            assert isinstance(actual, dict) and set(actual) == set(expected), path
-            for key in expected:
-                self.equal(actual[key], expected[key], path+'.'+str(key))
-        elif isinstance(expected, (tuple, list)):
-            assert isinstance(actual, (tuple, list)) and len(actual) == len(expected), (path, actual, expected)
-            for index, (first, second) in enumerate(zip(actual, expected)):
-                self.equal(first, second, path+'[%d]' % index)
-        elif isinstance(expected, (set, frozenset)):
-            assert set(actual) == set(expected), (path, actual, expected)
-        elif isinstance(expected, float):
-            delta = abs(float(actual)-expected)
-            self.maximum = max(self.maximum, delta)
-            assert delta <= 1.e-9*max(1., abs(expected)), (path, actual, expected, delta)
-        else:
-            assert actual == expected, (path, actual, expected)
+    def check(self, label, value):
+        self.vectors.check(label, value)
         self.comparisons += 1
-
-    def peers(self, tanks, by_id, own):
-        source = self.source
-        radii = dict((tank['id'], math.sqrt(sum(value*value for value in
-                     source._tank_shape(tank)[:2]))) for tank in tanks)
-        collision = dict((tank['id'], {'position': (tank['x'], tank.get('y'), tank['z'])})
-                         for tank in tanks)
-        index = source.build_spatial_index(collision, max([4.]+radii.values())*2.+4.)
-        others = []
-        for identity in source.nearby_ids(index, own['x'], own['z']):
-            if identity == own['id']:
-                continue
-            other = by_id[identity]
-            reach = radii[own['id']]+radii[identity]+source.CONTACT_BROADPHASE_PADDING
-            if (own['x']-other['x'])**2+(own['z']-other['z'])**2 <= reach*reach:
-                others.append(other)
-        return others
 
     def probe(self, trace, mode):
         cache = {}
@@ -125,75 +96,55 @@ class Checker(object):
             return values if values is None or first_id <= second_id else tuple(reversed(values))
         return probe
 
-    def run(self, label, tanks, dt=.2, prior=(), mode='valid'):
+    def run(self, label, tanks, dt=.2, prior=(), mode='valid', stacked=()):
         source = self.source
         by_id = dict((tank['id'], tank) for tank in tanks)
         owner_ids = [tank['id'] for tank in tanks if tank['kind'] != 'player']
-        physical = source.resolve_pairs(tanks, dt)
-        post = source.post_contact_velocity_bodies(tanks, physical)
-        for identity, delta in source.traverse_impulses(post, dt, angular_results=physical).items():
-            physical[identity]['delta_velocity'] = tuple(
-                physical[identity]['delta_velocity'][i]+delta[i] for i in (0, 1))
-        inputs = [list(by_id.values()), owner_ids, dt, list(prior)]
+        inputs = [list(by_id.values()), owner_ids, dt, list(prior), list(stacked)]
         before = copy.deepcopy(inputs)
-        tracked = (inputs[0], inputs[1], inputs[3]) + tuple(inputs[0])
+        tracked = (inputs[0], inputs[1], inputs[3], inputs[4]) + tuple(inputs[0])
         references = [sys.getrefcount(value) for value in tracked]
         rows = self.backend.contact_roster(*inputs)
         self.native_calls += 1
-        assert rows is not None, (label, 'Unexpected native fallback')
+        assert rows is not None, (label, 'Unexpected native rejection')
         assert references == [sys.getrefcount(value) for value in tracked], (label, 'Borrowed input retained')
         assert inputs == before, (label, 'Input mutated')
         assert [row[0] for row in rows] == owner_ids, (label, 'Owner order changed')
-        old_active, new_active = set(prior), set(prior)
-        old_current, new_current = set(), set()
-        old_trace, new_trace = [], []
+        self.check(label+'.rows', rows)
+        active, current, trace = set(prior), set(), []
         frame_events = 0
-        old_probe, new_probe = self.probe(old_trace, mode), self.probe(new_trace, mode)
+        armor = self.probe(trace, mode)
         for row in rows:
             own = by_id[row[0]]
-            peers = self.peers(tanks, by_id, own)
             name = label+'.owner%d' % own['id']
-            self.equal(row[1], physical[own['id']]['correction'], name+'.correction')
-            self.equal(row[2], physical[own['id']]['delta_velocity'], name+'.velocity')
-            self.equal(row[3], physical[own['id']]['delta_yaw'], name+'.yaw')
-            self.equal(bool(row[4]), bool(peers), name+'.has_peers')
-            self.equal(bool(row[5]), any(peer.get('alive', True) or peer['vx'] or
-                peer['vz'] or peer.get('push_yaw') for peer in peers), name+'.active_peer')
             alive = own.get('alive', True)
-            common = dict(now=1. if alive else None, dt=dt)
-            old = source.resolve_tank(own, peers, active_ram_contacts=old_active,
-                contact_armor_probe=old_probe, **common)
-            old.update(physical[own['id']])
-            old.pop('responses', None)
-            new = source.finalize_contact_row(own, by_id, row, now=common['now'],
-                active_ram_contacts=new_active, contact_armor_probe=new_probe)
-            if not alive:
-                # Worker wreck consumer uses physical response only and never
-                # feeds resolve_tank's compatibility contact set back to state.
-                old.pop('contacts', None)
-                new.pop('contacts', None)
-            self.equal(new, old, name+'.settlement')
+            settled = source.finalize_contact_row(own, by_id, row,
+                now=1. if alive else None, active_ram_contacts=active,
+                contact_armor_probe=armor)
+            # The native row owns the physical response unchanged.
+            assert (settled['correction'], settled['delta_velocity'],
+                    settled['delta_yaw']) == tuple(row[1:4]), name
+            self.check(name+'.settlement', [settled['ram_events'],
+                settled['ram_diagnostics'], sorted(settled['contacts'])])
             if alive:
-                old_current.update(old['contacts'])
-                new_current.update(new['contacts'])
-                old_active = set(prior) | old_current
-                new_active = set(prior) | new_current
+                current.update(settled['contacts'])
+                active = set(prior) | current
             self.candidates += len(row[7])
-            self.events += len(new['ram_events'])
-            frame_events += len(new['ram_events'])
-        self.equal(new_trace, old_trace, label+'.ordered_armor')
-        self.equal(new_current, old_current, label+'.frame_contacts')
+            self.events += len(settled['ram_events'])
+            frame_events += len(settled['ram_events'])
+        self.check(label+'.ordered_armor', trace)
+        self.check(label+'.frame_contacts', sorted(current))
         assert inputs == before, (label, 'Settlement mutated frozen inputs')
-        self.armor_queries += len(new_trace)
+        self.armor_queries += len(trace)
         self.cases += 1
-        self.last_contacts = frozenset(new_current)
+        self.last_contacts = frozenset(current)
         self.last_event_count = frame_events
         return rows
 
     def lifecycle(self):
         tanks = [body(1, vz=14.), body(2, z=5.5)]
         owners, previous = [1, 2], []
-        outputs = self.backend.contact_roster(tanks, owners, .2, previous)
+        outputs = self.backend.contact_roster(tanks, owners, .2, previous, [])
         self.native_calls += 1
         expected = copy.deepcopy(outputs)
         tanks[0]['shape'] = (900., 900., -10., 10.)
@@ -202,10 +153,10 @@ class Checker(object):
         previous[:] = [(8, 9)]
         del tanks, owners, previous
         gc.collect()
-        self.equal(outputs, expected, 'output_after_input_release')
+        assert outputs == expected, 'Output changed after input release'
         for unused in range(16):
             temporary = [body(1), body(2, z=5.5)]
-            result = self.backend.contact_roster(temporary, [1, 2], .2, [])
+            result = self.backend.contact_roster(temporary, [1, 2], .2, [], [])
             assert result is not None
             self.native_calls += 1
             del temporary, result
@@ -222,31 +173,43 @@ class Checker(object):
                 called.append('get')
                 return dict.get(self, *args)
         valid = [body(1), body(2, z=5.5)]
-        invalid = [([dict(valid[0], vx=float('nan'))], [1], .2, []),
-                   ([dict(valid[0], mass=Convertible())], [1], .2, []),
-                   ([CustomBody(valid[0])], [1], .2, []),
-                   (valid, [1, 1], .2, []), (valid, [999], .2, []),
-                   (valid, [1], float('inf'), []),
-                   (valid, [1], .2, frozenset()),
-                   ([dict(valid[0], id=2**80)], [1], .2, []),
-                   (valid, [1], .2, [(1,)]), (valid, [1], .2)]
+        invalid = [([dict(valid[0], vx=float('nan'))], [1], .2, [], []),
+                   ([dict(valid[0], mass=Convertible())], [1], .2, [], []),
+                   ([CustomBody(valid[0])], [1], .2, [], []),
+                   (valid, [1, 1], .2, [], []), (valid, [999], .2, [], []),
+                   (valid, [1], float('inf'), [], []),
+                   (valid, [1], .2, frozenset(), []),
+                   ([dict(valid[0], id=2**80)], [1], .2, [], []),
+                   (valid, [1], .2, [(1,)], []), (valid, [1], .2, []),
+                   # Stacked pairs are (low id, high id) integer pairs.
+                   (valid, [1], .2, [], frozenset()), (valid, [1], .2, [], [(1,)]),
+                   (valid, [1], .2, [], [(2, 1)]), (valid, [1], .2, [], [(1, 1)])]
         for args in invalid:
-            assert self.backend.contact_roster(*args) is None, ('Expected local fallback', args)
-            self.fallback_checks += 1
-            assert self.backend.contact_roster(valid, [1, 2], .2, []) is not None
+            assert self.backend.contact_roster(*args) is None, ('Expected rejection', args)
+            self.rejection_checks += 1
+            assert self.backend.contact_roster(valid, [1, 2], .2, [], []) is not None
             self.native_calls += 1
         assert not called, ('Unsafe conversion hooks called', called)
         self.native_math._backend = self.backend
         self.native_math._attempted = True
         before = self.native_math.snapshot()
-        assert self.native_math.contact_roster(valid, [1, 2], .2, frozenset(((1, 2),))) is not None
+        assert self.native_math.contact_roster(valid, [1, 2], .2, frozenset(((1, 2),)), ()) is not None
         after = self.native_math.snapshot()
         assert after['contact_roster'] == before['contact_roster']+1
-        assert after['fallbacks'] == before['fallbacks']
-        assert self.native_math.contact_roster(valid, [999], .2, frozenset()) is None
-        assert self.native_math.snapshot()['fallbacks'] == after['fallbacks']+1
-        assert self.native_math.contact_roster(valid, [1, 2], .2, frozenset()) is not None
-        self.native_calls += 2
+        assert after['failures'] == before['failures']
+        assert self.native_math.contact_roster(valid, [999], .2, frozenset(), ()) is None
+        assert self.native_math.snapshot()['failures'] == after['failures']+1
+        # The client wrapper adds only the stacked pairs: a rejected roster
+        # stays None and the caller applies its own basic rule.
+        assert self.source.contact_roster(valid, [999], .2, frozenset()) is None
+        assert self.source.contact_roster(valid, [1, 2], .2, frozenset()) is not None
+        from gui.mods.offline_lan_0922 import vehicle_stack
+        stack = [body(1), body(2, stack_carrier=('bot', 1)), body(3, x=9.)]
+        assert vehicle_stack.stacked_pairs(stack) == ((1, 2),)
+        assert vehicle_stack.stacked_pairs(valid) == ()
+        assert self.source.contact_roster(stack, [1, 2, 3], .025, frozenset()) == \
+            self.backend.contact_roster(stack, [1, 2, 3], .025, [], [(1, 2)])
+        self.native_calls += 4
 
 
 def body(identity, x=0., z=0., **changes):
@@ -346,6 +309,29 @@ def random_cases():
     return cases
 
 
+def stacked_checks(checker):
+    """A proved roof contact takes no separation, traverse or ram step."""
+    for label, tanks in (
+            ('stacked_roof', [body(1, vz=4.), body(2, x=.2, z=.1, y=1.)]),
+            ('stacked_roof_motor', [body(1, traverse_speed=1.,
+                traverse_torque=100000.), body(2, x=.2, z=.1, y=1.)]),
+            ('stacked_with_third', [body(1, vz=4.), body(2, x=.2, z=.1, y=1.),
+                body(3, z=5.5, vz=-6.)])):
+        free = checker.run(label + '_free', tanks, .025)
+        held = checker.run(label + '_held', tanks, .025, stacked=((1, 2),))
+        rows = dict((row[0], row) for row in held)
+        if len(tanks) == 2:
+            # Only the stacked pair overlaps: nothing moves either hull.
+            for row in held:
+                assert row[1] == (0., 0.) and row[2] == (0., 0.) and \
+                    row[3] == 0. and not row[7], (label, row)
+            assert any(row[1] != (0., 0.) or row[2] != (0., 0.) or row[3]
+                       for row in free), (label, 'unstacked pair had no response')
+        else:
+            # The third hull still meets the carrier.
+            assert rows[3][1] != (0., 0.) or rows[3][2] != (0., 0.), (label, rows[3])
+
+
 def episode_checks(checker):
     tanks = [body(1, vz=.01), body(2, z=5.5)]
     checker.run('episode_harmless', tanks, mode='zero')
@@ -368,19 +354,25 @@ def main():
     assert sys.version_info[:2] == (2, 7), 'Run this checker with CPython 2.7'
     source, native_math = load_sources(os.path.abspath(args.client_scripts))
     backend = imp.load_dynamic('offline_math_batch_native', os.path.abspath(args.extension))
-    checker = Checker(source, native_math, backend)
+    native_math._backend, native_math._attempted = backend, True
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from native_fixed_vectors import Vectors
+    vectors = Vectors('check_native_contacts')
+    checker = Checker(source, native_math, backend, vectors)
     controlled = controlled_cases()
     for label, tanks, dt, prior, mode in controlled + random_cases():
         checker.run(label, tanks, dt, prior, mode)
+    stacked_checks(checker)
     assert checker.candidates and checker.armor_queries and checker.events, 'Ram coverage did not execute'
     episode_checks(checker)
     checker.lifecycle()
+    recorded = vectors.finish()
     print(json.dumps(dict(cases=checker.cases, controlled_cases=len(controlled),
-        comparisons=checker.comparisons, maximum_absolute_difference=checker.maximum,
-        successful_native_calls=checker.native_calls, unsupported_fallback_checks=checker.fallback_checks,
+        comparisons=checker.comparisons, fixed_vectors=recorded,
+        successful_native_calls=checker.native_calls, unsupported_rejection_checks=checker.rejection_checks,
         ram_candidates=checker.candidates, main_thread_armor_queries=checker.armor_queries,
         ram_events=checker.events, failures=0, seed=9221513,
-        scope='Pure contact and synchronous Python boundary conformance; no Windows runtime evidence.'),
+        scope='Native contact rows and synchronous Python settlement against fixed vectors; no Windows runtime evidence.'),
         indent=2, sort_keys=True))
 
 

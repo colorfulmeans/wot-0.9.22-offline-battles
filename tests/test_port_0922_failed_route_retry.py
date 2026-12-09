@@ -24,9 +24,34 @@ class FailedRouteRetryTests(unittest.TestCase):
         planner, bot, manifest, order = self.scene(True)
         for now in (0, 19.9):
             planner._reroute_wreck_stall(order, bot, manifest, now)
-            self.assertEqual('center_line', order['route_id'])
+            self.assertEqual('attempt', order['route_attempt']['action'])
         planner._reroute_wreck_stall(order, bot, manifest, 20)
-        self.assertEqual('west_pass', order['route_id'])
+        self.assertEqual('no_alternative', order['route_attempt']['action'])
+        self.assertEqual('center_line', order['route_id'])
+
+    def test_single_point_and_routeless_stalls_keep_the_order_and_restart_the_clock(self):
+        for routeless in (False, True):
+            for physical in (False, True):
+                planner, bot, manifest, order = self.scene(True)
+                bot['state']['route_wreck_blocked'] = physical
+                if routeless:
+                    bot['route'] = {}
+                    order.update(route_id=None, combat_mode='base_capture',
+                                 move_position=dict(x=0., y=0., z=600.))
+                published = dict(order)
+                with self.subTest(routeless=routeless, physical=physical):
+                    for now in (0, 10, 19.9, 20, 30, 40):
+                        planner._reroute_wreck_stall(order, bot, manifest, now)
+                        self.assertEqual(published, dict(
+                            (key, value) for key, value in order.items()
+                            if key != 'route_attempt'))
+                        self.assertEqual(
+                            'no_alternative' if now in (20, 40) else 'attempt',
+                            order['route_attempt']['action'])
+                        self.assertEqual(0 if now < 20 else 20 if now < 40 else 40,
+                                         planner._wreck_route_progress[13]['since'])
+                    self.assertNotIn(13, planner._route_recoveries)
+                    self.assertNotIn(13, planner._route_assignments)
 
     def test_travelling_combat_withdrawal_pauses_the_failed_attempt(self):
         planner,bot,manifest,order=self.scene()
@@ -49,7 +74,8 @@ class FailedRouteRetryTests(unittest.TestCase):
             order['combat_mode']='route';planner._reroute_wreck_stall(order,bot,manifest,start+1.)
             self.assertEqual('center_line',order['route_id'])
         planner._reroute_wreck_stall(order,bot,manifest,24.)
-        self.assertEqual('west_pass',order['route_id'])
+        self.assertEqual('no_alternative',order['route_attempt']['action'])
+        self.assertEqual('center_line',order['route_id'])
 
     def test_return_failure_retries_immediately_without_a_failed_route_cooldown(self):
         planner,bot,manifest,order=self.scene()

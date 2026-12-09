@@ -27,7 +27,6 @@ CAPABILITY = 'effective_params_v1'
 MAX_CRITICAL_DEVICE_HP = 1000000000.0
 
 _LOADOUT_FLOATS = (
-    'crew_level', 'commander_level', 'effective_crew_level',
     'crew_multiplier', 'crew_factor', 'gun_rotation_factor',
     'reload_factor', 'aim_time_factor', 'dispersion_factor',
     'repair_factor', 'vehicle_rotation_factor', 'radio_factor',
@@ -51,9 +50,21 @@ _PHYSICS_FLOATS = (
 _PHYSICS_KEYS = frozenset(_PHYSICS_FLOATS + (
     'terrainResist', 'rotationIsAroundCenter'))
 
+# The raw #1513 attribute factors the battle still derives from: physics
+# for a swapped siege descriptor and the PARAMS reload chain.
+FACTOR_NAMES = (
+    'crewLevelIncrease', 'gun/reloadTime', 'engine/power',
+    'vehicle/rotationSpeed', 'chassis/terrainResistance',
+)
+_FACTOR_BOUNDS = {
+    'crewLevelIncrease': (0.0, 100.0),
+    'gun/reloadTime': (0.000001, 100.0),
+    'engine/power': (0.000001, 100.0),
+    'vehicle/rotationSpeed': (0.000001, 100.0),
+}
+
 _SPOTTING_FLOATS = (
-    'commander_level', 'recon_level', 'situational_level',
-    'camouflage_level', 'binocular_factor', 'binocular_delay',
+    'binocular_factor', 'binocular_delay',
     'camouflage_net_bonus', 'camouflage_net_delay', 'vision_factor',
     'camouflage_factor',
 )
@@ -110,7 +121,7 @@ _PROJECTILE_SHELL_KINDS = frozenset((
     'ARMOR_PIERCING_HE', 'ARMOR_PIERCING_CR'))
 _TOP_LEVEL_KEYS = frozenset((
     'version', 'loadout', 'physics', 'spotting', 'ramming', 'ammo',
-    'camouflage', 'skills', 'crew', 'gun'))
+    'camouflage', 'skills', 'crew', 'gun', 'factors'))
 _TOP_LEVEL_KEYS_WITH_EQUIPMENT = frozenset(
     tuple(_TOP_LEVEL_KEYS) + ('equipment',))
 _TOP_LEVEL_KEYS_WITH_CRITICAL = frozenset(
@@ -207,8 +218,7 @@ def _canonical_loadout(value):
         return None
     result = {}
     for name in _LOADOUT_FLOATS:
-        maximum = 1000.0 if name.endswith('_level') else 100.0
-        number = _number(value.get(name), 0.0, maximum)
+        number = _number(value.get(name), 0.0, 100.0)
         if number is None:
             return None
         result[name] = number
@@ -259,13 +269,29 @@ def _canonical_physics(value):
     return result
 
 
+def _canonical_factors(value):
+    if not _mapping(value, frozenset(FACTOR_NAMES)):
+        return None
+    result = {}
+    for name, bounds in _FACTOR_BOUNDS.items():
+        number = _number(value.get(name), *bounds)
+        if number is None:
+            return None
+        result[name] = number
+    terrain = _tuple(
+        value.get('chassis/terrainResistance'), 3, 0.000001, 100.0)
+    if terrain is None:
+        return None
+    result['chassis/terrainResistance'] = terrain
+    return result
+
+
 def _canonical_spotting(value):
     if not _mapping(value, _SPOTTING_KEYS):
         return None
     result = {}
     for name in _SPOTTING_FLOATS:
-        maximum = 1000.0 if name.endswith('_level') else 100.0
-        number = _number(value.get(name), 0.0, maximum)
+        number = _number(value.get(name), 0.0, 100.0)
         if number is None:
             return None
         result[name] = number
@@ -803,13 +829,13 @@ def canonical(value):
     skills = _canonical_skills(value.get('skills'))
     crew = _canonical_crew(value.get('crew'))
     gun = _canonical_gun(value.get('gun'))
+    factors = _canonical_factors(value.get('factors'))
     equipment = _canonical_equipment(value.get('equipment', ()))
     critical = (_canonical_critical(value.get('critical'))
                 if 'critical' in value else None)
     if any(entry is None for entry in (
             loadout, physics, spotting, ramming, ammo, camouflage, skills,
-            crew,
-            gun, equipment)):
+            crew, gun, factors, equipment)):
         return None
     if 'critical' in value and critical is None:
         return None
@@ -848,6 +874,7 @@ def canonical(value):
         'skills': skills,
         'crew': crew,
         'gun': gun,
+        'factors': factors,
         'equipment': equipment,
     }
     if critical is not None:

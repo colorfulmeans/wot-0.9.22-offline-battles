@@ -13,7 +13,7 @@ class DriverBlockEvidenceTests(unittest.TestCase):
         def pose(yaw):
             calls.append(('pose', yaw))
             return yaw != .1
-        def clear(yaw):
+        def clear(yaw, *unused):
             calls.append(('direction', yaw))
             return yaw != .2
         def occupied(position, yaw, *args, **kwargs):

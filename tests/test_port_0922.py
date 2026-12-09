@@ -383,23 +383,6 @@ class PortSourceTests(unittest.TestCase):
                 encoding='utf-8')
         self.assertNotRegex(source, r'\bbigworld\.target\s*=')
 
-    def test_vehicle_force_law_uses_drive_intent_for_reverse_steering(self):
-        physics = _load_port_source('vehicle_physics')
-        params = {
-            'speedFwd': 20.0,
-            'rotSpd': 1.0,
-            'terrainResist': (1.0, 1.0, 1.0),
-        }
-        forward = physics.traverse_step(
-            params, 0.0, 1, 5.0, 0.1)
-        reverse = physics.traverse_step(
-            params, 0.0, 1, 5.0, 0.1, drive_intent=-1.0)
-        backward_slide = physics.traverse_step(
-            params, 0.0, 1, -5.0, 0.1, drive_intent=1.0)
-        self.assertGreater(forward, 0.0)
-        self.assertLess(reverse, 0.0)
-        self.assertGreater(backward_slide, 0.0)
-
     def test_packager_removes_python_3_cache_before_python_2_compile(self):
         packager_path = PORT_ROOT / 'build_wotmod.py'
         spec = importlib.util.spec_from_file_location(

@@ -28,11 +28,16 @@ struct Row {
     std::vector<std::pair<int64_t,int64_t>> retained_contacts;
     std::vector<RamCandidate> ram_candidates;
 };
+using IdPair=std::pair<int64_t,int64_t>;
 // Input body order is the caller's existing integer-key dictionary iteration
 // order, preserving spatial-bucket peer order. Physics sorts a private copy by
 // actor ID; owner/ram publication follows the separate current owner order.
+// ``stacked`` holds (low id, high id) pairs whose roof contact is proved: a
+// roof contact is not a horizontal penetration, so such a pair takes no
+// separation, traverse or ram step.
 std::vector<Row> resolve(const std::vector<Body> &bodies,
                          const std::vector<int64_t> &owners,double dt,
-                         const std::vector<std::pair<int64_t,int64_t>> &previous);
+                         const std::vector<IdPair> &previous,
+                         const std::vector<IdPair> &stacked);
 }
 #endif

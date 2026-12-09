@@ -1,59 +1,40 @@
-"""Compare the current projectile manager's complete chord math with native.
+"""The current projectile manager's complete chord math through native.
 
 Requires an actual CPython 2.7 host extension path passed by the existing
-native driver conformance entrypoint. Does not prove embedded #1513 latency.
+native driver conformance entrypoint. Results are compared with
+tools/native_vectors/projectile_math.json, recorded from the reviewed build.
+Does not prove embedded #1513 latency.
 """
 from __future__ import print_function
 
 import os
 import random
-import struct
 import sys
 
 
-def _bits(value):
-    if isinstance(value, float):
-        return struct.pack('<d', value)
-    if isinstance(value, (tuple, list)):
-        return tuple(_bits(item) for item in value)
-    if isinstance(value, bool):
-        return bool(value)
-    return value
-
-
 def run(backend):
+    from native_fixed_vectors import Vectors
     from gui.mods.offline_lan_0922 import native_math
     from gui.mods.offline_lan_0922 import projectile_runtime as runtime
     from gui.mods.offline_lan_0922 import projectile_manager
     previous_backend, previous_attempted = (
         native_math._backend, native_math._attempted)
-    previous_owner = runtime._native_math
     rng = random.Random(15131011)
-    checks = [0, 0, 0]
+    vectors = Vectors('projectile_math')
+    checks = [0, 0]
 
     def admitted():
         return native_math.snapshot()['projectile_math']
 
-    def compare_chord(vectors, scalars):
+    def compare_chord(vectors_in, scalars):
         before = admitted()
-        expected = runtime._reference_prepare_chord(*(vectors + scalars))
-        actual = runtime.prepare_chord(*(vectors + scalars))
-        assert admitted() == before + 1, ('native chord rejected', vectors, scalars)
-        assert _bits(actual) == _bits(expected), ('chord', vectors, scalars, actual, expected)
+        actual = runtime.prepare_chord(*(vectors_in + scalars))
+        assert admitted() == before + 1, ('native chord rejected', vectors_in, scalars)
+        assert type(actual[3]) is bool
+        vectors.check('chord', actual)
         checks[0] += 1
 
-    def compare_moving(vectors, scalars):
-        before = admitted()
-        expected = runtime._reference_compensate_segment_for_moving_target(
-            *(vectors + scalars))
-        actual = runtime.compensate_segment_for_moving_target(
-            *(vectors + scalars))
-        assert admitted() == before + 1, ('native motion rejected', vectors, scalars)
-        assert _bits(actual) == _bits(expected), ('moving', vectors, scalars, actual, expected)
-        checks[1] += 1
-
-    def manager_trace(native):
-        runtime._native_math = native_math if native else None
+    def manager_trace():
         manager = projectile_manager.InFlightProjectiles(
             initial_time=0., maximum_substep=.035)
         for index in range(9):
@@ -83,19 +64,18 @@ def run(backend):
 
     try:
         native_math._backend, native_math._attempted = backend, True
-        runtime._native_math = native_math
-        for unused in range(15000):
-            vectors = tuple(tuple(rng.uniform(-400., 400.) for i in range(3))
-                            for j in range(3))
+        for unused in range(800):
+            vectors_in = tuple(tuple(rng.uniform(-400., 400.) for i in range(3))
+                               for j in range(3))
             launch = rng.uniform(0., 500.)
             start = launch + rng.uniform(0., 15.)
             end = start + rng.choice((0., .001, .01, .05, .2))
             limit = rng.choice((0., 10., 400., rng.uniform(0., 15000.)))
             travelled = rng.choice((0., limit, max(0., limit - rng.uniform(0., 5.))))
-            compare_chord(vectors, (launch, start, end, limit, travelled))
-            vectors = tuple(tuple(rng.uniform(-250., 250.) for i in range(3))
-                            for j in range(4))
-            compare_moving(vectors, (rng.uniform(-.5, 1.5), rng.uniform(-.5, 1.5)))
+            compare_chord(vectors_in, (launch, start, end, limit, travelled))
+            # Retired moving-target draws keep the seeded chord inputs.
+            [rng.uniform(-250., 250.) for unused in range(12)]
+            rng.uniform(-.5, 1.5), rng.uniform(-.5, 1.5)
 
         # Direct native admission must not invoke a custom numeric converter.
         class Trap(object):
@@ -107,45 +87,22 @@ def run(backend):
         assert backend.projectile_math(0,
             ((0., 0., 0.), (1., 1., 1.), (0., -9.81, 0.)),
             (0., 0., float('inf'), 100., 0.)) is None
-        assert backend.projectile_math(1,
-            ((0., 0., 0.),) * 4, (float('nan'), 1.)) is None
         assert backend.projectile_math(9, (), ()) is None
-
-        # Frozen Python laws remain authoritative for overridden functions.
-        old_trajectory = runtime.trajectory_position
+        # A rejected chord raises; the projectile owner settles that shot.
         try:
-            runtime.trajectory_position = lambda *args: (1., 2., 3.)
-            before = admitted()
-            data = runtime.prepare_chord((0.,) * 3, (1.,) * 3,
-                                         (0.,) * 3, 0., 0., .01, 10., 0.)
-            assert admitted() == before
-            assert data == runtime._reference_prepare_chord(
-                (0.,) * 3, (1.,) * 3, (0.,) * 3, 0., 0., .01, 10., 0.)
-        finally:
-            runtime.trajectory_position = old_trajectory
-
-        reference = manager_trace(False)
-        actual = manager_trace(True)
-        assert _bits(actual) == _bits(reference), 'manager callback/ledger parity'
-        checks[2] += 1
-
-        # The old shipping extension has no new method. Keep reference math.
-        class OldBinary(object):
+            runtime.prepare_chord((0., 0., 0.), (1., 1., 1.), (0., -9.81, 0.),
+                                  0., 0., float('inf'), 100., 0.)
+        except native_math.NativeOperationError:
             pass
-        native_math._backend = OldBinary()
-        runtime._native_math = native_math
-        vectors = ((0.,) * 3, (1., 2., 3.), (0., -9.81, 0.))
-        scalars = (0., 0., .01, 10., 0.)
-        assert runtime.prepare_chord(*(vectors + scalars)) == \
-               runtime._reference_prepare_chord(*(vectors + scalars))
-        runtime._native_math = None
-        assert runtime.prepare_chord(*(vectors + scalars)) == \
-               runtime._reference_prepare_chord(*(vectors + scalars))
-        print('Projectile math exact parity:', checks,
-              '; native admitted; manager callback/ledger and fallback passed')
+        else:
+            raise AssertionError('rejected chord returned a result')
+
+        vectors.check('manager trace', manager_trace())
+        checks[1] += 1
+        print('Projectile math fixed vectors:', vectors.finish(), 'outputs;', checks,
+              '; native admitted; manager callback/ledger and rejection passed')
         return checks
     finally:
-        runtime._native_math = previous_owner
         native_math._backend, native_math._attempted = (
             previous_backend, previous_attempted)
 

@@ -11,6 +11,7 @@ from gui.mods.offline_lan_0922.ai.navigation import (
     BAKED_SHALLOW_WATER, MAX_BAKED_CORRIDOR_CACHE, MAX_BAKED_SEARCH_EDGE_CACHE,
     TerrainGrid, TerrainNavigator,
 )
+import native_host
 
 
 DIRECTIONS = (
@@ -74,36 +75,35 @@ class BakedClearanceNavigationTests(unittest.TestCase):
 
         grid._baked_neighbours = neighbours
         start, goal = (0.0, 0.3, 12.0), (64.0, 5.1, 12.0)
-        first = grid.plan(start, goal, prefer_clearance=True)
+        first = grid.plan(start, goal)
         self.assertTrue(first)
         self.assertTrue(calls)
         calls[:] = []
-        self.assertEqual(first, grid.plan(start, goal, prefer_clearance=True))
+        self.assertEqual(first, grid.plan(start, goal))
         self.assertEqual([], calls)
 
-    def test_shared_baked_edges_keep_live_wrecks_failures_and_bot_vetoes(self):
+    def test_native_search_keeps_live_wrecks_failures_and_bot_vetoes(self):
+        native_host.install(self)
         graph = _graph(9, 5, (
             (x, z) for z in range(5) for x in range(9)))
-        grid = TerrainGrid(lambda *unused: None, baked_graph=graph)
-        # Inspect the actual A* edges before independent path smoothing.
-        grid._smooth = lambda path, *unused: tuple(path)
+        navigator = TerrainNavigator(lambda *unused: None, baked_graph=graph)
+        self.addCleanup(navigator.close)
+        grid = navigator.grid
         start, goal = (0.0, 0.0, 8.0), (32.0, 0.0, 8.0)
         edge = ((3, 2), (4, 2))
 
-        def plan(**kwargs):
-            return grid.plan(start, goal, prefer_clearance=False, **kwargs)
+        def plan(now=1.0, **kwargs):
+            return native_host.native_path(navigator, start, goal, now, **kwargs)
 
         def crosses(path):
-            cells = [grid.cell_for(point) for point in path]
-            return edge in [tuple(sorted(pair))
-                            for pair in zip(cells, cells[1:])]
+            return any(edge in grid._edge_keys_for_segment(first, second)
+                       for first, second in zip(path, path[1:]))
 
         original = plan()
         self.assertTrue(crosses(original))
         self.assertEqual(original, plan())
         self.assertFalse(crosses(plan(hard_edge_penalties={edge})))
         self.assertFalse(crosses(plan(edge_penalties={edge: 240.0})))
-        self.assertFalse(crosses(plan(avoid_points=[(16.0, 0.0, 8.0)])))
         self.assertEqual(original, plan())
         grid._failed_edges[edge] = (3.0, 240.0)
         self.assertFalse(crosses(plan(now=2.0)))
@@ -219,10 +219,13 @@ class BakedClearanceNavigationTests(unittest.TestCase):
         for first, second in zip(path, path[1:]):
             self.assertTrue(grid.segment_clear(first, second))
 
-    def test_clearance_smoothing_is_opt_in_for_shared_routes(self):
+    def test_clearance_is_opt_in_for_native_searches(self):
+        native_host.install(self)
         graph = _graph(21, 5, (
             (x, z) for z in range(5) for x in range(21)))
-        grid = TerrainGrid(lambda *unused: 0.0, baked_graph=graph)
+        navigator = TerrainNavigator(lambda *unused: 0.0, baked_graph=graph)
+        self.addCleanup(navigator.close)
+        grid = navigator.grid
         centred = (
             (0.0, 0.0, 0.0),
             (8.0, 0.0, 8.0),
@@ -232,11 +235,13 @@ class BakedClearanceNavigationTests(unittest.TestCase):
 
         self.assertFalse(grid.shortcut_preserves_baked_clearance(
             centred, 0, len(centred) - 1))
-        self.assertEqual(
-            (centred[0], centred[-1]),
-            grid._smooth(centred, prefer_clearance=False))
-        self.assertGreater(
-            len(grid._smooth(centred, prefer_clearance=True)), 2)
+        start, goal = (0.0, 0.0, 0.0), (80.0, 0.0, 0.0)
+        plain = native_host.native_path(
+            navigator, start, goal, prefer_clearance=False)
+        clear = native_host.native_path(
+            navigator, start, goal, prefer_clearance=True)
+        self.assertEqual({0.0}, set(point[2] for point in plain))
+        self.assertGreater(max(point[2] for point in clear), 0.0)
 
     def test_routes_and_local_rejoins_request_clearance_bias(self):
         self.assertTrue(TerrainNavigator._prefers_baked_clearance(

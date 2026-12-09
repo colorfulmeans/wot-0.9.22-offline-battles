@@ -14,6 +14,8 @@ import unittest
 import test_port_0922_bot_runtime as runtime_fixtures
 from effective_params_fixture import bot_default_crew_factors
 import bot_descriptor_resolvers
+import native_fake
+import native_host
 
 
 CELL = 2.0
@@ -26,6 +28,10 @@ WRECK = (0.0, 0.0, 22.0)
 START = (0.0, 0.0, -14.0)
 GOAL = (0.0, 0.0, 50.0)
 PARKED = (20.0, 0.0, 55.0)
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def _main_lane(x, z):
@@ -89,7 +95,7 @@ def _corridor_graph():
 
 
 def _direction_probe(position, yaw, speed=0.0, descriptor=None,
-                     maximum_distance=None):
+                     maximum_distance=None, *unused_args):
     distance = (12.0 if maximum_distance is None else
                 min(12.0, max(1.0, float(maximum_distance))))
     sine, cosine = math.sin(float(yaw)), math.cos(float(yaw))
@@ -102,7 +108,7 @@ def _direction_probe(position, yaw, speed=0.0, descriptor=None,
     return {'clear': True, 'collision': False, 'slope': 0.0}
 
 
-def _obstacle_probe(first, last, unused_width):
+def _obstacle_probe(first, last, unused_width, *unused):
     # The worker supplies both direction and segment probes. A refusal must
     # reach A* and smoothing as well as the driver, through the same scene.
     dx, dz = last[0] - first[0], last[2] - first[2]
@@ -136,7 +142,7 @@ class WreckRouteTests(unittest.TestCase):
 
     def _drive_to_goal(self, wreck_at, seconds=75.0):
         """Return ``(arrival_seconds, modes, furthest_east, runtime)``."""
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
             direction_probe=_direction_probe,
             ground_probe=lambda *unused: 0.0,
@@ -145,7 +151,7 @@ class WreckRouteTests(unittest.TestCase):
                 (START if slot == 0 else wreck_at), 0.0),
             baked_graph=_corridor_graph(),
             control_seconds=0.1,
-            visibility_probe=lambda *unused: False,
+            sees=lambda *unused: False,
             firing_lane_probe=lambda *unused: False,
             obstacle_probe=_obstacle_probe)
         runtime.battle_start({
@@ -161,6 +167,13 @@ class WreckRouteTests(unittest.TestCase):
                 },
             } for slot in range(2)],
         })
+        # The worker's native corridor oracle sees the same authored walls.
+        runtime.navigator.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+            lambda start, end, unused_slope:
+            (0, 0, 0) if _obstacle_probe(start, end, 2.15) else (1, 0, 0))
+        # Each search's result arrives one frame after it was requested,
+        # independently of worker-thread speed.
+        native_host.hold_navigation(self, runtime.navigator)
         runtime._apply_orders({
             'bot_order_revision': 1, 'bot_orders': [
                 {'id': 1, 'move_position': GOAL, 'face_position': GOAL,
@@ -194,6 +207,7 @@ class WreckRouteTests(unittest.TestCase):
         self.wreck_displacement = 0.0
         for frame in range(1, int(seconds * 30) + 1):
             runtime.update(1.0 / 30.0, frame / 30.0)
+            native_host.settle_navigation(runtime.navigator, frame / 30.0)
             # The server owns terminal health; keep the wreck destroyed while
             # the authority keeps simulating the round.
             wreck['health'] = 0

@@ -21,7 +21,7 @@ if _CLIENT_SCRIPT_ROOT not in sys.path:
 from gui.mods.offline_lan_0922 import bot_gunnery
 from gui.mods.offline_lan_0922 import spg_positions, bot_tactics
 from gui.mods.offline_lan_0922 import capture_orders
-from server_route_recovery import RouteRecoveryMixin, ROUTE_ATTEMPT_SECONDS, MIN_ROUTE_AFFINITY
+from server_route_recovery import RouteRecoveryMixin, MIN_ROUTE_AFFINITY
 from server_route_tasks import RouteTasksMixin
 from server_empty_ammo import EmptyAmmoMixin
 from gui.mods.offline_lan_0922 import empty_ammo
@@ -58,8 +58,6 @@ CLOSE_THREAT_DISTANCE = 50.0
 CLOSE_THREAT_SCORE_BONUS = 100.0
 CLOSE_THREAT_FOCUS_LIMIT = 4
 ROUTE_REBALANCE_SECONDS = 180.0
-WRECK_ROUTE_WAIT_SECONDS = ROUTE_ATTEMPT_SECONDS
-WRECK_ROUTE_AVOID_SECONDS = 120.0
 MAX_BASE_DEFENDERS = 3
 BASE_DEFENSE_RELEASE_SECONDS = 3.0
 MIN_ROUTE_CLASS_AFFINITY = MIN_ROUTE_AFFINITY
@@ -172,7 +170,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         self._route_recoveries = {}
         self._recovery_route_visits = {}
         self._wreck_route_progress = {}
-        self._wreck_route_avoid = {}
         self._route_assignments = {}
         self._route_assignment_receipts = {}
         self._route_balance_receipts = {}
@@ -213,7 +210,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         self._route_recoveries = {}
         self._recovery_route_visits = {}
         self._wreck_route_progress = {}
-        self._wreck_route_avoid = {}
         self._route_assignments = {}
         self._route_assignment_receipts = {}
         self._route_balance_receipts = {}
@@ -337,12 +333,11 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                     "pending_lane_by_bot_ids": self._bot_id_list(
                         raw.get("pending_lane_by_bot_ids")),
                 }
-                if "radio_recipients" in raw:
-                    self._contacts[observing_team][contact_key]["radio_bot_until"] = {
-                        _integer(row.get("id")): _number(now) + max(
-                            0.0, min(10.0, _number(row.get("time_left"))))
-                        for row in raw["radio_recipients"]
-                        if isinstance(row, dict) and row.get("kind") == "bot"}
+                self._contacts[observing_team][contact_key]["radio_bot_until"] = {
+                    _integer(row.get("id")): _number(now) + max(
+                        0.0, min(10.0, _number(row.get("time_left"))))
+                    for row in raw["radio_recipients"]
+                    if isinstance(row, dict) and row.get("kind") == "bot"}
                 accepted += 1
                 if accepted_visibility is not None:
                     accepted_contact = {
@@ -363,16 +358,14 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                     # Preserve the validated recipient schema even with the
                     # historical tactical policy. Do not turn radio leases
                     # back into a team-wide or self-spot-only presentation.
-                    if "radio_recipients" in raw:
-                        accepted_contact["radio_recipients"] = [
-                            dict(row) for row in raw["radio_recipients"]]
+                    accepted_contact["radio_recipients"] = [
+                        dict(row) for row in raw["radio_recipients"]]
                     accepted_visibility.append(accepted_contact)
             elif previous is not None:
                 previous["visible"] = False
                 previous["shootable_by_bot_ids"] = []
                 previous["pending_lane_by_bot_ids"] = []
-                if "radio_recipients" in raw or "radio_bot_until" in previous:
-                    previous["radio_bot_until"] = {}
+                previous["radio_bot_until"] = {}
                 accepted += 1
                 if accepted_visibility is not None:
                     accepted_visibility.append({
@@ -386,9 +379,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                         "visible_by_bot_ids": [],
                         "visible_by_player_ids": [],
                         "shootable_by_bot_ids": [],
+                        "radio_recipients": [],
                     })
-                    if "radio_recipients" in raw:
-                        accepted_visibility[-1]["radio_recipients"] = []
         return accepted
 
     @staticmethod
@@ -870,7 +862,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             if owner is None or departed or (changed and not claim.get('departing')):
                 self._wait_claims.pop(key, None)
         for states in (self._route_recoveries, self._recovery_route_visits,
-                       self._wreck_route_progress, self._wreck_route_avoid):
+                       self._wreck_route_progress):
             for bot_id in list(states):
                 if bot_id not in live_bots:
                     del states[bot_id]
@@ -939,9 +931,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
 
     @staticmethod
     def _contact_known_to(contact, bot_id, now=None):
-        """Missing metadata is legacy input; an explicit empty lease is not."""
-        if "radio_bot_until" not in contact:
-            return True
+        """Only an unexpired radio lease makes a contact known to a Bot."""
         until = contact["radio_bot_until"].get(bot_id)
         return until is not None and (now is None or until > _number(now))
 
@@ -959,13 +949,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 if target is None or not target.get("alive") or _number(now) - contact["last_seen"] > CONTACT_TTL_SECONDS:
                     stale.append(target_key)
                 else:
-                    if "radio_bot_until" in contact:
-                        contact["radio_bot_until"] = {
-                            identity: until for identity, until in
-                            contact["radio_bot_until"].items() if until > _number(now)}
-                        contact["shootable_by_bot_ids"] = [identity for identity in
-                            contact.get("shootable_by_bot_ids", ())
-                            if identity in contact["radio_bot_until"]]
+                    contact["radio_bot_until"] = {
+                        identity: until for identity, until in
+                        contact["radio_bot_until"].items() if until > _number(now)}
+                    contact["shootable_by_bot_ids"] = [identity for identity in
+                        contact.get("shootable_by_bot_ids", ())
+                        if identity in contact["radio_bot_until"]]
                     result[team].append(dict(contact))
             for target_key in stale:
                 del self._contacts[team][target_key]
@@ -1505,8 +1494,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 bot.get("route"), dict) else {}
         waypoints = route.get("waypoints")
         if not isinstance(waypoints, list) or not waypoints:
-            # Legacy manifests without a usable corridor retain the direct
-            # capture behaviour instead of leaving the vehicle stranded.
+            # Only a tank whose team has no usable route has no corridor to
+            # complete; it captures the base directly.
             return True
         if target is not None:
             if self._inside_base(bot, target):return True
@@ -2067,7 +2056,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                     visible=bool(contact.get('visible')),
                     local_lane=bot['id'] in contact.get('shootable_by_bot_ids', ()),
                     last_seen=contact.get('last_seen'),
-                    radio_until=(contact.get('radio_bot_until') or {}).get(bot['id']),
+                    radio_until=contact['radio_bot_until'].get(bot['id']),
                     position=dict(contact.get('position') or {}),
                     known=id(contact) in known, reason='not_known_to_bot')
                 observation['candidates'].append(row)
@@ -2526,7 +2515,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             route=self._nearest_route(contact, catalog),
             health=contact.get('health'), max_health=contact.get('max_health'),
             visible=contact.get('visible'),
-            radio_bot_until=dict(contact.get('radio_bot_until') or {}),
+            radio_bot_until=dict(contact['radio_bot_until']),
             known_by=[bot['id'] for bot in bots
                       if self._contact_known_to(contact, bot['id'], now)])
             for contact in contacts]
@@ -2641,251 +2630,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 candidates=candidate_checks, selected_bot=donor['id']))
         destination=self._task_class_route(catalog[target_route],donor,catalog)
         self._task_begin(donor, 'pressure', target_route=destination, now=now)
-
-    def _reroute_automatic_goal(self, order, bot, manifest, now):
-        """Bound each blocked gate attempt; skip once before changing lanes."""
-        bot_id = bot['id']
-        state = bot['state']
-        route_id = str(order.get('route_id') or '')
-        if (order.get('combat_mode') not in ('route', 'advance', 'parking_approach', 'base_capture',
-                                            'withdraw') or
-                order.get('team_command') or
-                (order.get('throttle_override') is not None and
-                 _number(order.get('throttle_override')) <= 0.0) or
-                not self._route_donor_eligible(bot)):
-            self._wreck_route_progress.pop(bot_id, None)
-            return
-        # Normal advance carries a positive travel override. It is still the
-        # same authored gate attempt, with the original retry/skip budget.
-        point = _point(state)
-        goal = _point(order.get('move_position') or {})
-        physical_block = bool(state.get('route_wreck_blocked'))
-        distance = math.hypot(goal['x'] - point['x'], goal['z'] - point['z'])
-        route = (self._route_assignments.get(bot_id) or {}).get('route') or bot.get('route') or {}
-        waypoints = route.get('waypoints') or []
-        # A one-point automatic objective has no next macro gate. A local
-        # connector eleven metres away cannot consume that destination.
-        arrival = max(1.5 if len(waypoints) <= 1 else ROUTE_ARRIVAL_RADIUS,
-                      _number(order.get('arrival_radius')))
-        trace = dict(route_id=route_id, route_index=order.get('route_index'),
-                     distance=round(distance, 3), arrival=arrival,
-                     physical_block=physical_block, action='attempt', elapsed=0.)
-        order['route_attempt'] = trace
-        # Completed arrivals, intentional holds and unowned poses are not
-        # failed travel. Native geometry refusal need not be a wreck receipt.
-        if not physical_block and (not state.get('world_pose') or
-                distance <= arrival):
-            trace['action'] = 'arrived_or_unowned'
-            self._wreck_route_progress.pop(bot_id, None)
-            return
-        key = (route_id, order.get('route_index'))
-        progress = self._wreck_route_progress.get(bot_id)
-        if progress is None or progress['key'] != key:
-            progress = None
-        if progress is None:
-            self._wreck_route_progress[bot_id] = {
-                'key': key, 'goal': goal, 'since': _number(now),
-                'best_distance': distance,
-                'origin': dict(point), 'physical_block': physical_block}
-            trace.update(attempt_started_at=_number(now), reset_reason='new_gate')
-            return
-        # A receipt describes the current blocker, not a new gate attempt.
-        # Contact flicker must not renew an unmoved tank's twenty-second lease.
-        previous_block = progress.get('physical_block')
-        progress['physical_block'] = physical_block
-        trace['previous_physical_block'] = previous_block
-        trace['blocker_changed'] = previous_block != physical_block
-        paused_at = progress.pop('paused_at', None)
-        if paused_at is not None:
-            progress['since'] += max(0., _number(now) - paused_at)
-            trace['resumed_after_pause'] = max(0., _number(now) - paused_at)
-        trace.update(attempt_started_at=progress['since'],
-            attempt_origin=dict(progress.get('origin', point)))
-        # A movable corpse may remain in the corridor throughout a successful
-        # push. Keep the same half-metre progress quantum as the local motor;
-        # do not classify continuing contact as twenty seconds of no progress.
-        # The high-water mark belongs to the gate, so reversing and returning
-        # to the same place cannot buy another attempt.
-        best_distance = progress.setdefault('best_distance', math.hypot(
-            goal['x'] - progress['origin']['x'],
-            goal['z'] - progress['origin']['z']))
-        progress_goal = progress['goal']
-        progress_distance = math.hypot(progress_goal['x'] - point['x'],
-                                       progress_goal['z'] - point['z'])
-        improvement = best_distance - progress_distance
-        trace.update(best_distance=round(best_distance, 3),
-                     improvement=round(improvement, 3),
-                     progress_goal=dict(progress_goal),
-                     progress_distance=round(progress_distance, 3))
-        if physical_block and improvement >= 0.5:
-            progress.update(since=_number(now), origin=dict(point),
-                            best_distance=progress_distance)
-            trace.update(action='physical_progress_renewed', elapsed=0.,
-                         attempt_started_at=_number(now), attempt_origin=dict(point))
-            return
-        if not physical_block:
-            origin = progress.get('origin', point)
-            net = math.hypot(point['x'] - origin['x'], point['z'] - origin['z'])
-            toward = math.hypot(goal['x'] - origin['x'], goal['z'] - origin['z']) - distance
-            if net >= 6.0 and toward >= 4.0:
-                progress.update(since=_number(now), origin=dict(point), goal=goal,
-                                best_distance=min(best_distance, distance))
-                return
-        # A moving recovery orbit still has a finite attempt budget. Only
-        # consuming the gate or clearing the physical blocker ends this attempt.
-        trace['elapsed'] = round(_number(now) - progress['since'], 3)
-        if _number(now) - progress['since'] < WRECK_ROUTE_WAIT_SECONDS:
-            return
-        route_state = self._route_states.get(bot_id) or {}
-        index = _integer(order.get('route_index'))
-        if order.get('combat_mode') == 'parking_approach':
-            # The small parking place is optional. Decline it first and use
-            # its ordinary parent gate, including when it is the last gate.
-            route_state.setdefault('parking_completed', set()).add(index)
-            route_state.setdefault('parking_skipped', set()).add(index)
-            route_state.pop('parking_phase', None)
-            route_state.pop('parking_slot', None)
-            for claim_key, claim in list(self._wait_claims.items()):
-                if claim['bot_id'] == bot_id and claim_key[:3] == (bot['team'], route_id, index):
-                    self._wait_claims.pop(claim_key, None)
-            self._route_states[bot_id] = route_state
-            new_id, new_index, move, anchor, join = self._route(bot, now)
-            order.update(route_id=new_id, route_index=new_index,
-                         combat_mode='route', parking_phase=None,
-                         parking_slot=None, arrival_radius=None,
-                         move_position=move, face_position=dict(move),
-                         route_anchor=anchor, route_join=join,
-                         parking_skip_reason='blocked_approach_timeout')
-            self._apply_authored_route_order(order, bot, move, now)
-            trace.update(action='skip_parking', next_route=new_id, next_index=new_index)
-            self._wreck_route_progress[bot_id] = {
-                'key': (new_id, new_index), 'goal': _point(move),
-                'since': _number(now), 'origin': dict(point),
-                'physical_block': physical_block}
-            return
-        if route_state.get('blocked_skip_to') != index and index + 1 < len(waypoints):
-            next_index = index + 1
-            route_state.update(index=next_index, blocked_skip_to=next_index,
-                               join_index=next_index, join_anchor=dict(point))
-            # Abandon the blocked gate's parking lease as well as its geometry.
-            route_state.setdefault('parking_completed', set()).add(index)
-            route_state.pop('parking_phase', None)
-            route_state.pop('parking_slot', None)
-            for claim_key, claim in list(self._wait_claims.items()):
-                if claim['bot_id'] == bot_id and claim_key[:3] == (bot['team'], route_id, index):
-                    self._wait_claims.pop(claim_key, None)
-            self._route_states[bot_id] = route_state
-            new_id, new_index, move, anchor, join = self._route(bot, now)
-            order.update(route_id=new_id, route_index=new_index,
-                         combat_mode='route', parking_phase=None,
-                         parking_slot=None, arrival_radius=None,
-                         move_position=move, face_position=dict(move),
-                         route_anchor=anchor, route_join=join,
-                         route_point_skip_reason='blocked_timeout',
-                         previous_route_index=index)
-            self._apply_authored_route_order(order, bot, move, now)
-            trace.update(action='skip_gate', next_route=new_id, next_index=new_index)
-            self._wreck_route_progress[bot_id] = {
-                'key': (new_id, new_index), 'goal': _point(move),
-                'since': _number(now), 'origin': dict(point),
-                'physical_block': physical_block}
-            return
-        avoided = self._wreck_route_avoid.setdefault(bot_id, {})
-        avoided[route_id] = _number(now) + WRECK_ROUTE_AVOID_SECONDS
-        catalog = self._route_catalog([
-            raw for raw in manifest or ()
-            if _integer(raw.get('team')) == bot['team']])
-        candidates = []
-        retry_candidates = []
-        entry_receipts = []
-        class_tag = str(bot.get('profile', {}).get('class_tag') or '')
-        for candidate_id, route in sorted(catalog.items()):
-            entry_receipt = dict(route=candidate_id, outcome='eligible')
-            entry_receipts.append(entry_receipt)
-            if candidate_id == route_id:
-                entry_receipt['outcome'] = 'current_route'
-                continue
-            config = bot_tactics.route_config(
-                self.tactics, self.tactics_map, candidate_id, bot['team'])
-            if config is not None and not bot_tactics.matches(config, bot):
-                entry_receipt['outcome'] = 'class_mismatch'
-                continue
-            affinity = _number((route.get('class_weights') or {}).get(
-                class_tag), 0.5)
-            if affinity < MIN_ROUTE_CLASS_AFFINITY:
-                entry_receipt.update(outcome='class_affinity', affinity=affinity)
-                continue
-            points = route['waypoints']
-            entry = min(range(len(points)), key=lambda i: math.hypot(
-                _number(points[i].get('x')) - point['x'],
-                _number(points[i].get('z')) - point['z']))
-            while entry < len(points) - 1 and math.hypot(
-                    _number(points[entry].get('x')) - point['x'],
-                    _number(points[entry].get('z')) - point['z']) < 30.0:
-                entry += 1
-            # Different route names may share the same failed next gate.
-            # Do not call that an alternative exit.
-            if math.hypot(_number(points[entry].get('x')) - goal['x'],
-                          _number(points[entry].get('z')) - goal['z']) < 16.0:
-                entry_receipt.update(outcome='same_failed_gate', entry=entry,
-                                     point=_point(points[entry]))
-                continue
-            nearest = min(math.hypot(
-                _number(p.get('x')) - point['x'],
-                _number(p.get('z')) - point['z'])
-                for p in route['waypoints'])
-            candidate = (-affinity, nearest, candidate_id, route, entry)
-            entry_receipt.update(entry=entry,
-                point=_point(points[entry]), affinity=affinity,
-                nearest_distance=nearest,
-                entry_distance=math.hypot(_number(points[entry].get('x')) - point['x'],
-                                          _number(points[entry].get('z')) - point['z']),
-                retry_after=_number(avoided.get(candidate_id)))
-            if _number(avoided.get(candidate_id)) > _number(now):
-                retry_candidates.append((_number(avoided[candidate_id]), candidate))
-            else:
-                candidates.append(candidate)
-        # Changing route names does not clear the physical pocket. Respect
-        # failed-route leases even when every alternative has been tried;
-        # local checked recovery continues while the earliest lease expires.
-        trace['entry_selection'] = dict(sampled_at=_number(now), origin=dict(point),
-            policy='existing_affinity_then_nearest_route_point', candidates=entry_receipts)
-        if not candidates and retry_candidates:
-            trace['retry_after'] = min(value[0] for value in retry_candidates)
-        if not candidates:
-            trace['action'] = 'no_alternative'
-            # No suitable alternative: keep the physical hold, never force
-            # through a wreck or repeat a route-switch storm each tick.
-            progress['since'] = _number(now)
-            return
-        chosen = min(candidates, key=lambda value: value[:3])
-        route, entry = chosen[3:]
-        self._record_route_assignment(bot, now, route_id, route.get('id'), 'wreck_stall')
-        self._route_assignment_receipts[bot_id]['entry_selection'] = dict(
-            sampled_at=_number(now), origin=dict(point),
-            policy='existing_affinity_then_nearest_route_point',
-            candidates=entry_receipts, selected_route=str(route.get('id')),
-            selected_index=entry, selected_point=_point(route['waypoints'][entry]))
-        self._route_assignments[bot_id] = {'route': route}
-        # Join the evaluated entry from the current hull position, rather than
-        # restoring a stale failed cursor from an earlier visit to this lane.
-        saved = self._route_history.get(bot_id, {}).get(str(route.get('id'))) or {}
-        self._route_states[bot_id] = dict(
-            route_id=str(route.get('id')), index=entry, join_index=entry,
-            join_anchor=dict(point),
-            parking_completed=set(saved.get('parking_completed', ())),
-            parking_skipped=set(saved.get('parking_skipped', ())))
-        self._wreck_route_progress.pop(bot_id, None)
-        new_id, index, move, anchor, join = self._route(bot, now)
-        order.update(route_id=new_id, route_index=index,
-                     combat_mode='route', parking_phase=None,
-                     parking_slot=None, arrival_radius=None,
-                     move_position=move, face_position=dict(move),
-                     route_anchor=anchor, route_join=join,
-                     route_switch_reason='wreck_stall' if physical_block else 'no_route_progress',
-                     previous_route_id=route_id)
-        trace.update(action='switch_route', next_route=new_id, next_index=index)
-        self._apply_authored_route_order(order, bot, move, now)
 
     def _route(self, bot, now):
         if bot['id'] in self._travel_tasks:

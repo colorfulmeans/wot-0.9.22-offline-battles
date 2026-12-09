@@ -1,8 +1,6 @@
 """Own one round's persistent native simulation inside the hidden worker."""
 from __future__ import print_function
 
-import sys
-
 from gui.mods.offline_lan_0922 import native_math
 
 
@@ -44,12 +42,8 @@ class NativeSimulation(object):
     def create(cls, runtime, generation):
         backend = native_math._load()
         if backend is None or not hasattr(backend, 'sim_open'):
-            # Engine-free reference tests deliberately run the Python laws.
-            # The supported Windows package includes the matching extension;
-            # an older/missing binary is an installation failure, not another
-            # live simulation authority.
-            if sys.platform != 'win32':
-                return None
+            # The package ships the matching extension; a missing or older
+            # binary is an installation fault. Bots have no other simulation.
             raise RuntimeError('The matching native simulation is unavailable')
         return cls(runtime, backend, generation)
 

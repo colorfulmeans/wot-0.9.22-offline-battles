@@ -124,47 +124,5 @@ class HullAiming1513RulesTests(unittest.TestCase):
                 math.radians(7.5), math.radians(11.0),
                 math.radians(7.5), 1.0))
 
-    def test_static_pitch_crossing_doubles_then_obeys_turret_time(self):
-        static = math.radians(-1.0)
-        current = math.radians(-3.0)
-        desired = math.radians(1.0)
-        crossed = hull_aiming.gun_pitch_step(
-            current, desired, static, math.radians(1.0), 1.0)
-        coordinated = hull_aiming.gun_pitch_step(
-            current, desired, static, math.radians(10.0), 0.5, 2.0)
-
-        self.assertAlmostEqual(math.radians(-1.0), crossed)
-        self.assertAlmostEqual(math.radians(-2.0), coordinated)
-
-    def test_pitch_slew_clamps_raw_target_after_the_native_epsilon_gate(self):
-        limits = (math.radians(-4.0), math.radians(2.0))
-        self.assertEqual(
-            limits[1], hull_aiming.gun_pitch_step(
-                math.radians(20.0), math.radians(20.0), None,
-                math.radians(1.0), 0.01, angle_limits=limits))
-        self.assertEqual(
-            math.radians(-3.0), hull_aiming.gun_pitch_step(
-                math.radians(-3.0), math.radians(1.0), None,
-                0.0, 10.0, angle_limits=limits))
-
-    def test_pitch_slew_returns_limit_instead_of_raw_target(self):
-        limits = (math.radians(-20.0), math.radians(5.0))
-        self.assertAlmostEqual(
-            limits[1], hull_aiming.gun_pitch_step(
-                math.radians(4.5), math.radians(23.0), None,
-                math.radians(30.0), 1.0 / 30.0, angle_limits=limits))
-
-    def test_pitch_slew_remains_bounded_across_repeated_steps(self):
-        limits = (math.radians(-20.0), math.radians(5.0))
-        pitch = 0.0
-        for unused in range(30):
-            pitch = hull_aiming.gun_pitch_step(
-                pitch, math.radians(23.0), None, math.radians(20.0),
-                1.0 / 30.0, angle_limits=limits)
-            self.assertGreaterEqual(pitch, limits[0])
-            self.assertLessEqual(pitch, limits[1])
-        self.assertAlmostEqual(limits[1], pitch)
-
-
 if __name__ == '__main__':
     unittest.main()

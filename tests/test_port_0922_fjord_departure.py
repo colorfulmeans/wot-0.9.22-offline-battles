@@ -10,10 +10,17 @@ import test_port_0922_bot_runtime as runtime_fixtures
 from effective_params_fixture import bot_default_crew_factors
 from server_bot_ai import BotPlanner
 import bot_descriptor_resolvers
+import test_port_0922_spg_initial_positions as spgs
+import native_host
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT_ROOT = ROOT
+
+
+def setUpModule():
+    native_host.install_module()
+    native_host.install_module(module=spgs.positions.native_math)
 
 
 ROLES = {
@@ -142,7 +149,7 @@ class SpawnDepartureTests(unittest.TestCase):
 
                 def baked_direction(
                         position, yaw, speed, unused_descriptor,
-                        maximum_distance):
+                        maximum_distance, *unused_args):
                     distance = 20.0 if abs(float(speed)) > 5.0 else 15.0
                     if maximum_distance is not None:
                         distance = min(distance, float(maximum_distance))
@@ -175,7 +182,7 @@ class SpawnDepartureTests(unittest.TestCase):
                         'direction': -1 if float(speed) < 0.0 else 1,
                     }
 
-                runtime = module.BotRuntime(
+                runtime = native_host.bot_runtime(self, module.BotRuntime,
                     1,
                     **bot_descriptor_resolvers.resolvers(runtime_fixtures._class_descriptor),
                     direction_probe=baked_direction,
@@ -185,11 +192,15 @@ class SpawnDepartureTests(unittest.TestCase):
                     # as planner ranking; the bake is not a native receipt.
                     motion_resolver=lambda *a, **k: 'clear',
                     rotation_resolver=lambda *a, **k: True,
+                    # The navigator's native obstacle probe sees the same
+                    # empty world. Without one, a hull that has entered an
+                    # eroded no-height cell can never prove its way out.
+                    obstacle_probe=lambda *unused: False,
                     spawn_resolver=spawn,
                     ground_probe=flat_ground,
                     physics_ground_probe=flat_ground,
                     baked_graph=graph,
-                    visibility_probe=lambda *unused: False,
+                    sees=lambda *unused: False,
                     firing_lane_probe=lambda *unused: False)
                 runtime_box['runtime'] = runtime
                 # Production chooses fresh entropy; keep the CI traffic scene
@@ -203,6 +214,9 @@ class SpawnDepartureTests(unittest.TestCase):
                         'bot_authority_id': 1,
                         'bots': bots,
                     })
+                # Each search's result arrives one frame after it was
+                # requested, independently of worker-thread speed.
+                native_host.hold_navigation(self, runtime.navigator)
                 starts = dict(
                     (bot_id, (state['x'], state['z']))
                     for bot_id, state in runtime.states.items())
@@ -282,6 +296,7 @@ class SpawnDepartureTests(unittest.TestCase):
                         runtime._apply_orders(dict(bot_order_revision=orders['revision'],
                                                    bot_orders=orders['orders']))
                     runtime.update(1.0 / float(fps), now[0])
+                    native_host.settle_navigation(runtime.navigator, now[0])
                     for bid in non_spg_ids:
                         st = runtime.states[bid]
                         if any(row.get('reason') == 'friendly_or_wreck_rotation'

@@ -82,64 +82,14 @@ _DEVICE_HP_SPEC = {
     'surveyingDeviceHealth': ('turret', 'surveyingDeviceHealth', None),
 }
 
-# Fallback saving throws if a material lacks chanceToHitByProjectile.
-# EXACT 0.8.2 values (vehicle.xml materials), used only when the live material
-# object is unavailable (e.g. the synthetic-hit fallback path).
-_FALLBACK_CHANCE = {
-    'ammoBayHealth': 0.27,
-    'engineHealth': 0.45,
-    'fuelTankHealth': 0.45,
-    'radioHealth': 0.45,
-    'turretRotatorHealth': 0.45,
-    'surveyingDeviceHealth': 0.45,
-    'gunHealth': 0.33,
-    'leftTrackHealth': 1.0,
-    'rightTrackHealth': 1.0,
-    'commanderHealth': 0.33,
-    'driverHealth': 0.33,
-    'gunner1Health': 0.33,
-    'gunner2Health': 0.33,
-    'loader1Health': 0.33,
-    'loader2Health': 0.33,
-    'radioman1Health': 0.33,
-    'radioman2Health': 0.33,
-}
-
-# Devices whose destruction does NOT subtract hull HP (vehicleDamageFactor 0.0).
-CRIT_ONLY_DEVICES = frozenset([
-    'gunHealth', 'surveyingDeviceHealth', 'leftTrackHealth', 'rightTrackHealth',
-    'commanderHealth', 'driverHealth', 'gunner1Health', 'gunner2Health',
-    'loader1Health', 'loader2Health', 'radioman1Health', 'radioman2Health',
-])
-
 # --- Crew injuries -----------------------------------------------------------
 # Crew "device" materials (vehicle.xml): crit-only, one successful saving throw
-# knocks the crewman out (binary; med kit revives). chanceToHit 0.33 projectile /
-# 0.15 explosion (already in _FALLBACK_CHANCE above).
+# knocks the crewman out (binary; med kit revives). The saving throw is the
+# live material's chanceToHitByProjectile / chanceToHitByExplosion.
 CREW_HEALTH_NAMES = frozenset([
     'commanderHealth', 'driverHealth', 'gunner1Health', 'gunner2Health',
     'loader1Health', 'loader2Health', 'radioman1Health', 'radioman2Health',
 ])
-
-
-# Crew is the ONLY group whose two chances differ (0.33 projectile / 0.15
-# explosion in common/vehicle.xml); every device uses the same value for both.
-# Kept separate so a synthesized hit cannot silently use the projectile number
-# for a blast. NB: an adopted third-party table gives 0.10 here - the shipped
-# data says 0.15.
-_FALLBACK_CHANCE_EXPLOSION = {
-    'commanderHealth': 0.15, 'driverHealth': 0.15,
-    'gunner1Health': 0.15, 'gunner2Health': 0.15,
-    'loader1Health': 0.15, 'loader2Health': 0.15,
-    'radioman1Health': 0.15, 'radioman2Health': 0.15,
-}
-
-
-def fallback_chance(name, by_explosion=False):
-    """Era saving throw for a device or crewman with no live material object."""
-    if by_explosion and name in _FALLBACK_CHANCE_EXPLOSION:
-        return _FALLBACK_CHANCE_EXPLOSION[name]
-    return _FALLBACK_CHANCE.get(name, 0.33)
 
 
 def crew_role_base(ui_name):
@@ -427,22 +377,20 @@ def module_damage_roll(shell, index=1):
     return random.uniform(lo, hi)
 
 
-def saving_throw(h_mat, name, by_explosion=False):
+def saving_throw(h_mat, by_explosion=False):
     """Chance the device is actually critted when the shell enters its hitbox.
-    Prefers the live material value; falls back to the EXACT era table."""
+
+    The value is the live material's chanceToHitByExplosion for HE splash and
+    chanceToHitByProjectile otherwise. None means the material carries no
+    usable chance; the caller then makes no critical roll for that device."""
     attr = 'chanceToHitByExplosion' if by_explosion else 'chanceToHitByProjectile'
     val = getattr(h_mat, attr, None) if h_mat is not None else None
     if val is None:
-        val = fallback_chance(name, by_explosion)
+        return None
     try:
         return float(val)
     except (TypeError, ValueError):
-        return fallback_chance(name, by_explosion)
-
-
-def is_crit_only(name):
-    """True if destroying this device does not also subtract hull HP."""
-    return name in CRIT_ONLY_DEVICES
+        return None
 
 
 def crew_repair_speed(repair_skill_pct):
@@ -576,170 +524,3 @@ def device_state(current_hp, max_hp):
             float(max_hp) * CRITICAL_HP_FRACTION):
         return 'critical'
     return 'normal'
-
-
-# --- Desktop self-test -------------------------------------------------------
-if __name__ == '__main__':
-    class _Td(object):
-        # Minimal stand-in for a real VehicleDescr (IS heavy, sample values).
-        engine = {'maxHealth': 105, 'maxRegenHealth': 52}
-        hull = {'ammoBayHealth': {'maxHealth': 180, 'maxRegenHealth': 120}}
-        fuelTank = {'maxHealth': 100, 'maxRegenHealth': 40}
-        radio = {'maxHealth': 60, 'maxRegenHealth': 30}
-        chassis = {'maxHealth': 170, 'maxRegenHealth': 130}
-        gun = {'maxHealth': 54, 'maxRegenHealth': 27}
-        turret = {'turretRotatorHealth': {'maxHealth': 140, 'maxRegenHealth': 70},
-                  'surveyingDeviceHealth': {'maxHealth': 90, 'maxRegenHealth': 45}}
-        miscAttrs = {'repairSpeedFactor': 1.0, 'ammoBayHealthFactor': 1.0,
-                     'engineHealthFactor': 1.0, 'fuelTankHealthFactor': 1.0,
-                     'chassisHealthFactor': 1.0}
-
-    class _Mat(object):
-        def __init__(self, p, e):
-            self.chanceToHitByProjectile = p
-            self.chanceToHitByExplosion = e
-
-    td = _Td()
-    checks = 0
-    fails = 0
-
-    def check(label, cond):
-        global checks, fails
-        checks += 1
-        if not cond:
-            fails += 1
-            print('FAIL: ' + label)
-
-    # HP lookups
-    check('engine max hp', device_max_hp(td, 'engineHealth') == 105)
-    check('ammo max hp', device_max_hp(td, 'ammoBayHealth') == 180)
-    check('track max hp', device_max_hp(td, 'leftTrackHealth') == 170)
-    check('turret ring hp', device_max_hp(td, 'turretRotatorHealth') == 140)
-    check('optics hp', device_max_hp(td, 'surveyingDeviceHealth') == 90)
-    check('gun hp', device_max_hp(td, 'gunHealth') == 54)
-    check('unknown device -> None', device_max_hp(td, 'nopeHealth') is None)
-    check('ammo regen ~120', device_regen_hp(td, 'ammoBayHealth') == 120)
-
-    # Health-factor scaling (wet rack 1.5)
-    td.miscAttrs['ammoBayHealthFactor'] = 1.5
-    check('wet rack scales hp', device_max_hp(td, 'ammoBayHealth') == 270)
-    td.miscAttrs['ammoBayHealthFactor'] = 1.0
-
-    # Damage roll from the correct field, +/-25% band
-    shell = {'damage': (390, 165), 'name': '_122mm_UBR-471'}
-    rolls = [module_damage_roll(shell) for _ in range(2000)]
-    check('module dmg uses devices field, not armor',
-          abs(sum(rolls) / len(rolls) - 165.0) < 8.0)
-    check('module dmg low bound', min(rolls) >= 165 * 0.75 - 0.01)
-    check('module dmg high bound', max(rolls) <= 165 * 1.25 + 0.01)
-
-    # Saving throws: live material wins, fallback otherwise
-    check('live material chance', abs(saving_throw(_Mat(0.27, 0.27), 'ammoBayHealth') - 0.27) < 1e-9)
-    check('fallback engine chance', abs(saving_throw(None, 'engineHealth') - 0.45) < 1e-9)
-    check('fallback track chance', abs(saving_throw(None, 'leftTrackHealth') - 1.0) < 1e-9)
-    check('HE splash crew chance', abs(saving_throw(_Mat(0.33, 0.15), 'commanderHealth', by_explosion=True) - 0.15) < 1e-9)
-    check('fallback crew blast chance is 0.15, not the shell value',
-          abs(fallback_chance('commanderHealth', True) - 0.15) < 1e-9 and
-          abs(fallback_chance('commanderHealth', False) - 0.33) < 1e-9)
-    check('devices use one value for both',
-          fallback_chance('engineHealth', True) == fallback_chance('engineHealth', False) == 0.45)
-
-    # Repair: base is at 0% Repair skill; skill/toolbox/kit only speed it up.
-    check('crew factor 0%% == 1.0', abs(crew_repair_factor(0.0) - 1.0) < 1e-9)
-    check('crew factor 100%% == 1/0.57', abs(crew_repair_factor(100.0) - 1.0 / 0.57) < 1e-9)
-    check('untrained client factor == base time',
-          abs(repair_seconds('leftTrackHealth', td, repair_factor=0.57) - 12.0) < 1e-6)
-    check('track base repair == 12s', abs(repair_seconds('leftTrackHealth', td) - 12.0) < 1e-6)
-    check('module base repair == 21.6s', abs(repair_seconds('engineHealth', td) - 21.6) < 1e-6)
-    check('100%% repair divides by 1/0.57',
-          abs(repair_seconds('leftTrackHealth', td, repair_skill_pct=100.0) - 12.0 * 0.57) < 1e-6)
-    check('both repair inputs agree at 100%%',
-          abs(repair_seconds('leftTrackHealth', td, repair_skill_pct=100.0) -
-              repair_seconds('leftTrackHealth', td, repair_factor=1.0)) < 1e-9)
-    td.miscAttrs['repairSpeedFactor'] = 1.25
-    check('toolbox speeds repair', abs(repair_seconds('leftTrackHealth', td) - 9.6) < 1e-6)
-    td.miscAttrs['repairSpeedFactor'] = 1.0
-    check('unused big kit speeds repair',
-          abs(repair_seconds('engineHealth', td,
-                             repair_factor=CREW_FACTOR_BASE * 1.10) -
-              21.6 / 1.10) < 1e-6)
-    check('trained crew speeds repair', repair_seconds('engineHealth', td, repair_skill_pct=50.0) < 21.6)
-
-    # Repair step reaches the regen cap (destroyed track -> ~130 over ~12s at 100% crew)
-    hp = 0.0
-    for _ in range(600):
-        hp = repair_step_hp(hp, 'leftTrackHealth', td, 0.02)
-    check('destroyed track repairs to regen cap', abs(hp - 130) < 1.0)
-    check('never over-repairs past cap', repair_step_hp(130, 'leftTrackHealth', td, 5.0) == 130)
-
-    # States
-    check('state destroyed', device_state(0, 180) == 'destroyed')
-    check('state critical', device_state(50, 180) == 'critical')
-    check('state hidden damage above half', device_state(100, 180) == 'normal')
-    check('state normal', device_state(180, 180) == 'normal')
-
-    # Crit-only classification
-    check('track is crit-only', is_crit_only('leftTrackHealth'))
-    check('ammo is not crit-only', not is_crit_only('ammoBayHealth'))
-
-    # Crew injuries
-    check('crew role base gunner1', crew_role_base('gunner1') == 'gunner')
-    check('crew role base commander', crew_role_base('commander') == 'commander')
-    check('impaired roles', crew_impaired_roles(['gunner1', 'commander']) == set(['gunner', 'commander']))
-    check('gunner KO worsens dispersion', abs(
-        crew_stat_factor(['gunner1'], 'dispersion') -
-        CREW_KO_TIME_FACTOR) < 1e-9)
-    check('loader KO slows reload', abs(
-        crew_stat_factor(['loader1'], 'reload') -
-        CREW_KO_TIME_FACTOR) < 1e-9)
-    check('driver KO reduces mobility', abs(
-        crew_stat_factor(['driver'], 'mobility') -
-        CREW_KO_MOBILITY_FACTOR) < 1e-9)
-    check('commander KO cuts vision', crew_stat_factor(['commander'], 'vision') <= 0.75 + 1e-9)
-    check('healthy crew = no penalty', crew_stat_factor([], 'reload') == 1.0)
-    check('crew health names', 'gunner1Health' in CREW_HEALTH_NAMES and 'engineHealth' not in CREW_HEALTH_NAMES)
-
-    # Damaged-module penalties
-    dh = {'engineHealth': 105, 'gunHealth': 54, 'leftTrackHealth': 170,
-          'turretRotatorHealth': 140, 'surveyingDeviceHealth': 90, 'radioHealth': 60,
-          'ammoBayHealth': 180}
-    check('healthy tank has no module penalty',
-          module_stat_factor(dh, set(), td, 'mobility') == 1.0 and
-          module_stat_factor(dh, set(), td, 'reload') == 1.0)
-    dmg = dict(dh)
-    dmg['engineHealth'] = 50
-    check('damaged engine halves throttle',
-          abs(module_stat_factor(dmg, set(), td, 'mobility') - 0.5) < 1e-9)
-    check('destroyed engine is hard-gated, not scaled',
-          module_stat_factor(dmg, set(['engineHealth']), td, 'mobility') == 0.0)
-    dmg2 = dict(dh)
-    dmg2['ammoBayHealth'] = 90
-    check('damaged ammo bay doubles the reload',
-          abs(module_stat_factor(dmg2, set(), td, 'reload') - 2.0) < 1e-9)
-    dmg3 = dict(dh)
-    dmg3['gunHealth'] = 20
-    check('damaged gun doubles dispersion and aim time',
-          abs(module_stat_factor(dmg3, set(), td, 'dispersion') - 2.0) < 1e-9 and
-          abs(module_stat_factor(dmg3, set(), td, 'aim_time') - 2.0) < 1e-9)
-    check('destroyed gun does not scale dispersion (cannot fire at all)',
-          module_stat_factor(dmg3, set(['gunHealth']), td, 'dispersion') == 1.0)
-    dmg4 = dict(dh)
-    dmg4['surveyingDeviceHealth'] = 40
-    check('damaged optics halve view range',
-          abs(module_stat_factor(dmg4, set(), td, 'vision') - 0.5) < 1e-9)
-    check('destroyed optics are worse but not blind',
-          abs(module_stat_factor(dmg4, set(['surveyingDeviceHealth']), td, 'vision') - 0.25) < 1e-9)
-    dmg5 = dict(dh)
-    dmg5['leftTrackHealth'] = 100
-    check('a damaged track does not reduce traverse',
-          module_stat_factor(dmg5, set(), td, 'traverse') == 1.0)
-    check('unknown stat -> 1.0', module_stat_factor(dh, set(), td, 'nope') == 1.0)
-    check('vision malus is floored, never blinding',
-          abs(clamp_vision_factor(0.75 * 0.75 * 0.25) - MIN_VISION_FACTOR) < 1e-9)
-    check('a mild vision malus passes through',
-          abs(clamp_vision_factor(0.75) - 0.75) < 1e-9)
-    check('healthy vision stays 1.0', clamp_vision_factor(1.0) == 1.0)
-    check('garbage vision factor -> 1.0', clamp_vision_factor(None) == 1.0)
-
-    print('%d checks, %d failures' % (checks, fails))
-    raise SystemExit(1 if fails else 0)

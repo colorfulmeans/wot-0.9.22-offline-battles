@@ -6,6 +6,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 from test_port_0922_server_bot_ai import BotPlanner, _bot, _route, _state
 import test_port_0922_navigation_handoff_140346 as transfer_fixture
 import test_port_0922_wreck_contact_recovery as push_fixture
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PhysicalGateProgressTests(unittest.TestCase):

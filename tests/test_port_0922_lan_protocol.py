@@ -281,11 +281,11 @@ class LanProtocolTests(unittest.TestCase):
         self.assertTrue(self.client.select_vehicle('ussr:R11_MS-1', 90))
         self.assertEqual([], self.sent)
         self.assertTrue(self.client.select_vehicle(
-            'germany:G01_PzI', 150,
+            'germany:G53_PzI', 150,
             vehicle_compact_descr='cHpp'))
 
         self.assertEqual({'type': 'select_vehicle',
-                          'vehicle': 'germany:G01_PzI',
+                          'vehicle': 'germany:G53_PzI',
                           'max_health': 150,
                           'vehicle_compact_descr': 'cHpp',
                           'effective_params': effective_params(),
@@ -303,13 +303,13 @@ class LanProtocolTests(unittest.TestCase):
             'players': [dict(
                 _player_equipment_contract(), id=1,
                 team=1, slot=0,
-                vehicle='germany:G01_PzI', max_health=150,
+                vehicle='germany:G53_PzI', max_health=150,
                 vehicle_compact_descr='cHpp',
                 effective_params=effective_params())]})
 
-        self.assertEqual('germany:G01_PzI', self.client.vehicle)
+        self.assertEqual('germany:G53_PzI', self.client.vehicle)
         self.assertEqual(150, self.client.max_health)
-        self.assertTrue(self.client.select_vehicle('germany:G01_PzI', 150))
+        self.assertTrue(self.client.select_vehicle('germany:G53_PzI', 150))
 
     def _marks_hello(self, **changes):
         hello = {
@@ -332,7 +332,7 @@ class LanProtocolTests(unittest.TestCase):
         blocks, but a replica still needs its owner's mark count, so the
         single integer rides every row.
         """
-        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         player, error = state.add_player(
             _Socket(), ('127.0.0.1', 1),
@@ -350,7 +350,7 @@ class LanProtocolTests(unittest.TestCase):
         for name, value in (('float', 2.0), ('bool', True), ('string', '2'),
                             ('negative', -1), ('overflow', 4)):
             with self.subTest(name=name):
-                state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+                state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
                 state.client_build = CLIENT_BUILD_0922
                 player, error = state.add_player(
                     _Socket(), ('127.0.0.1', 1),
@@ -358,6 +358,31 @@ class LanProtocolTests(unittest.TestCase):
 
                 self.assertIsNone(player)
                 self.assertEqual('invalid_marks_on_gun', error)
+
+    def test_join_rejects_a_vehicle_the_pinned_tier_table_does_not_list(self):
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state.client_build = CLIENT_BUILD_0922
+        player, error = state.add_player(
+            _Socket(), ('127.0.0.1', 1),
+            self._marks_hello(vehicle='germany:G01_PzI'))
+
+        self.assertIsNone(player)
+        self.assertEqual('invalid_vehicle', error)
+
+    def test_join_rejects_a_hello_without_a_vehicle(self):
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state.client_build = CLIENT_BUILD_0922
+        for vehicle in (None, ''):
+            with self.subTest(vehicle=vehicle):
+                hello = self._marks_hello(vehicle=vehicle)
+                if vehicle is None:
+                    del hello['vehicle']
+                player, error = state.add_player(
+                    _Socket(), ('127.0.0.1', 1), hello)
+
+                self.assertIsNone(player)
+                self.assertEqual('invalid_vehicle', error)
+        self.assertEqual({}, state.players)
 
     def test_a_new_gun_mark_alone_republishes_the_same_vehicle(self):
         """A battle can earn a mark on the tank the player keeps driving."""
@@ -389,6 +414,11 @@ class LanProtocolTests(unittest.TestCase):
                            marks_on_gun=99)
         self.assertEqual(3, client.marks_on_gun)
 
+    def test_client_without_a_vehicle_does_not_invent_one(self):
+        client = LANClient('127.0.0.1', 28782, 'Nobody', None,
+                           effective_params=effective_params())
+        self.assertEqual('', client._hello_payload()['vehicle'])
+
     def test_modern_vehicle_change_rejects_non_exact_health_atomically(self):
         invalid_values = (
             ('missing', None), ('bool', True), ('float', 150.0),
@@ -400,7 +430,7 @@ class LanProtocolTests(unittest.TestCase):
                 state = self._room_with_one_player()
                 player = state.players[1]
                 message = {
-                    'vehicle': 'germany:G01_PzI',
+                    'vehicle': 'germany:G53_PzI',
                     'vehicle_compact_descr': 'cHpp',
                     'effective_params': effective_params(),
                 }
@@ -423,7 +453,7 @@ class LanProtocolTests(unittest.TestCase):
     def test_vehicle_selection_is_refused_outside_the_waiting_room(self):
         self.client.phase = 'battle'
 
-        self.assertFalse(self.client.select_vehicle('germany:G01_PzI', 150))
+        self.assertFalse(self.client.select_vehicle('germany:G53_PzI', 150))
         self.assertEqual([], self.sent)
 
     def test_host_can_set_each_team_size_during_the_waiting_room(self):
@@ -470,7 +500,7 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual(['team_size_denied'], events)
 
     def _room_with_one_player(self):
-        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.players[1] = Player(
             1, _Socket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1',
@@ -525,31 +555,59 @@ class LanProtocolTests(unittest.TestCase):
         state = self._room_with_one_player()
 
         self.assertTrue(state.select_vehicle(1, {
-            'vehicle': 'germany:G01_PzI', 'max_health': 150,
+            'vehicle': 'germany:G53_PzI', 'max_health': 150,
             'outfits': {}, 'vehicle_compact_descr': 'cHpp',
             'effective_params': effective_params(), 'marks_on_gun': 0}))
 
         player = state.players[1]
-        self.assertEqual('germany:G01_PzI', player.vehicle)
+        self.assertEqual('germany:G53_PzI', player.vehicle)
         self.assertEqual(150, player.max_health)
         self.assertEqual(150, player.health)
+        self.assertFalse(state.select_vehicle(1, {
+            'vehicle': 'germany:G53_PzI', 'max_health': 150,
+            'outfits': {}, 'vehicle_compact_descr': 'cHpp',
+            'effective_params': effective_params(), 'marks_on_gun': 0}))
+
+    def test_server_refuses_a_vehicle_the_pinned_tier_table_does_not_list(self):
+        state = self._room_with_one_player()
+
         self.assertFalse(state.select_vehicle(1, {
             'vehicle': 'germany:G01_PzI', 'max_health': 150,
             'outfits': {}, 'vehicle_compact_descr': 'cHpp',
             'effective_params': effective_params(), 'marks_on_gun': 0}))
+        self.assertEqual('ussr:R11_MS-1', state.players[1].vehicle)
+        self.assertEqual(90, state.players[1].max_health)
+
+    def test_server_refuses_a_vehicle_change_without_a_vehicle(self):
+        for name, value in (('missing', None), ('none', None),
+                            ('empty', ''), ('symbols only', '!!!')):
+            with self.subTest(name=name):
+                state = self._room_with_one_player()
+                message = {
+                    'max_health': 150, 'outfits': {},
+                    'vehicle_compact_descr': 'cHpp',
+                    'effective_params': effective_params(),
+                    'marks_on_gun': 0}
+                if name != 'missing':
+                    message['vehicle'] = value
+
+                self.assertFalse(state.select_vehicle(1, message))
+
+                self.assertEqual('ussr:R11_MS-1', state.players[1].vehicle)
+                self.assertEqual(90, state.players[1].max_health)
 
     def test_server_keeps_the_round_vehicle_once_the_battle_started(self):
         state = self._room_with_one_player()
         state.phase = 'battle'
 
         self.assertFalse(state.select_vehicle(1, {
-            'vehicle': 'germany:G01_PzI', 'max_health': 150}))
+            'vehicle': 'germany:G53_PzI', 'max_health': 150}))
         self.assertEqual('ussr:R11_MS-1', state.players[1].vehicle)
         self.assertEqual(90, state.players[1].max_health)
 
     def test_bot_combat_log_fields_explain_friendly_ram(self):
         players = {
-            1: Player(1, None, ('127.0.0.1', 1), team=1, slot=0),
+            1: Player(1, None, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0),
         }
         bots = {
             3: {'id': 3, 'team': 1},
@@ -576,7 +634,7 @@ class LanProtocolTests(unittest.TestCase):
 
     def test_server_event_log_omits_routine_simulation_noise(self):
         players = {
-            1: Player(1, None, ('127.0.0.1', 1), team=1, slot=0),
+            1: Player(1, None, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0),
         }
         bots = {
             3: {'id': 3, 'team': 1},
@@ -661,11 +719,11 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual([], self.sent)
 
     def test_assist_event_and_result_statistics_are_json_safe(self):
-        state = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         for player_id, team in ((1, 1), (2, 2), (3, 1)):
             state.players[player_id] = Player(
-                player_id, _Socket(), ('127.0.0.1', player_id), team=team)
+                player_id, _Socket(), ('127.0.0.1', player_id), vehicle='ussr:R11_MS-1', team=team)
         tracked = {
             'devices': [{'name': 'rightTrackHealth', 'hp': 0.0,
                          'max_hp': 100.0, 'state': 'destroyed'}],
@@ -1442,12 +1500,12 @@ class ShippingClientInputContractTests(unittest.TestCase):
         self.sent = []
         self.client._send = lambda message, **unused: (
             self.sent.append(message) or True)
-        self.state = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        self.state = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.state.client_build = CLIENT_BUILD_0922
         self.state.phase = 'battle'
         self.state.tick = int(round(PREBATTLE_SECONDS * TICK_HZ))
         self.player = Player(
-            1, _Socket(), ('127.0.0.1', 1), team=1, slot=0,
+            1, _Socket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0,
             client_position=True,
             capabilities=self.client.capabilities,
             effective_params=effective_params())
@@ -1628,6 +1686,7 @@ class ShippingClientInputContractTests(unittest.TestCase):
                    (-8.02788, -9.28007, 3.55465),
                    (-14.687445, -15.797617, 9.398418))
         identity = dict(id=29, team=2, slot=29, name='M41', max_health=1500,
+                        vehicle='ussr:R11_MS-1',
                         fitting=bot_descriptor_resolvers.wire('ussr:R11_MS-1'))
         for alive in (True, False):
             self.client.last_snapshot = {'bots': [dict(id=29, y=0.5641)]}

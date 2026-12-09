@@ -120,17 +120,6 @@ class _WorkerRuntime(object):
             },
             'frame_performance': {},
             'bot_diagnostics': {
-                'visibility_queue_depth': 0,
-                'visibility_queue_max_depth': 0,
-                'visibility_oldest_stale_age_ms': 0,
-                'visibility_oldest_stale_max_age_ms': 0,
-                'visibility_admitted': 0,
-                'visibility_completed': 0,
-                'visibility_deferred': 0,
-                'visibility_selected_services': 0,
-                'visibility_fire_services': 0,
-                'visibility_new_services': 0,
-                'visibility_ordinary_services': 0,
                 'shot_lane_pending_pairs': 0,
                 'shot_lane_pending_max_pairs': 0,
                 'shot_lane_oldest_due_age_ms': 0,
@@ -1881,17 +1870,6 @@ class AuthorityWorkerClientTests(unittest.TestCase):
                                 'p99': 120.0, 'max': 150.0},
                         },
                         'bot_diagnostics': {
-                            'visibility_queue_depth': 11,
-                            'visibility_queue_max_depth': 17,
-                            'visibility_oldest_stale_age_ms': 500,
-                            'visibility_oldest_stale_max_age_ms': 900,
-                            'visibility_admitted': 20,
-                            'visibility_completed': 18,
-                            'visibility_deferred': 7,
-                            'visibility_selected_services': 8,
-                            'visibility_fire_services': 4,
-                            'visibility_new_services': 5,
-                            'visibility_ordinary_services': 3,
                             'shot_lane_pending_pairs': 31,
                             'shot_lane_pending_max_pairs': 404,
                             'shot_lane_oldest_due_age_ms': 200,
@@ -1944,15 +1922,7 @@ class AuthorityWorkerClientTests(unittest.TestCase):
             120.0,
             value['runtime']['frame_performance'][
                 'frame_interval_ms']['p99'])
-        self.assertEqual(
-            11, value['runtime']['bot_diagnostics'][
-                'visibility_queue_depth'])
-        self.assertEqual(
-            20, value['runtime']['visibility_counter_delta'][
-                'visibility_admitted'])
-        self.assertEqual(
-            10.0, value['runtime']['visibility_counter_hz'][
-                'visibility_admitted'])
+        self.assertNotIn('visibility_counter_delta', value['runtime'])
         self.assertEqual(
             31, value['runtime']['bot_diagnostics'][
                 'shot_lane_pending_pairs'])

@@ -11,6 +11,11 @@ from gui.mods.offline_lan_0922.ai import driver
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922 import tank_collision
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class CaptureReloadTests(unittest.TestCase):
@@ -110,11 +115,11 @@ class TortoiseHandoffTests(unittest.TestCase):
     def test_real_runtime_contact_receipt_survives_contact_response_and_releases_laying(self):
         h=runtime_fixture
         descriptor=h._combat_descriptor(turret_yaw_limits=(-.349,.349),turret_speed=1.)
-        rt=self.f.module.BotRuntime(1,**bot_descriptor_resolvers.resolvers(lambda unused:descriptor),
+        rt=native_host.bot_runtime(self, self.f.module.BotRuntime, 1,**bot_descriptor_resolvers.resolvers(lambda unused:descriptor),
             direction_probe=lambda *args:dict(clear=True,slope=0.),
             ground_probe=lambda *args:0.,physics_ground_probe=lambda *args:0.,
             rotation_resolver=lambda *args:True,spawn_resolver=lambda *args:((0.,0.,0.),0.),
-            visibility_probe=lambda *args:True,firing_lane_probe=lambda *args:True,
+            firing_lane_probe=lambda *args:True,
             baked_graph=h._flat_open_graph())
         rt.battle_start(self.f.start)
         point=(10.,0.,-100.)
@@ -124,15 +129,20 @@ class TortoiseHandoffTests(unittest.TestCase):
             fire_range=500.,fire_allowed=False,throttle_override=0.)]))
         player=h._admit_player(dict(id=2,team=1,alive=True,x=10.,y=0.,z=-100.))
         with mock.patch.object(rt,'_rotation_fraction_for',return_value=0.):
-            rt.update(.05,.05,players=[player])
+            # The native sight frontier answers the pair in a later frame.
+            times=[]
+            def update(attempt):
+                times.append((attempt+1)*.05)
+                rt.update(.05,times[-1],players=[player])
+            native_host.until_seen(rt.sight_owner,update,[(11,2)])
             state=rt.states[11]
             self.assertIn('_rear_aim_episode',state)
             self.assertIn('_rear_contact_refusal',state)
             # Contact processing consumes this independent traffic flag.
             state.pop('_rotation_contact_blocked',None)
             released=False
-            for frame in range(2,81):
-                rt.update(.05,frame*.05,players=[player])
+            for frame in range(1,80):
+                rt.update(.05,times[-1]+frame*.05,players=[player])
                 if '_rear_aim_episode' not in state:
                     released=True
                 if released:
@@ -143,7 +153,7 @@ class TortoiseHandoffTests(unittest.TestCase):
             self.assertEqual(0,state['fire_seq'])
 
     def test_stationary_contact_expiry_cannot_recreate_rear_episode_and_relocates(self):
-        rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        rt=native_host.bot_runtime(self, self.f.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         state=dict(id=23,slot=1,team=2,x=-3.158,y=-7.225,z=41.474,yaw=2.057431014,
             pitch=0.,roll=0.,speed=0.,fire_seq=8,half_length=4.,profile={'class_tag':'AT-SPG'},
             _rear_aim_episode=dict(identity=('bot',8),target_id=8,fire_seq=8,start=1.),
@@ -161,9 +171,6 @@ class TortoiseHandoffTests(unittest.TestCase):
                 self.assertEqual((0.,0.,False),driver.combat_hull_aim(state['yaw'],bearing,-.349,.349,
                     0.,0.,'arrived',True,combat_mode='cover_hold',movement_intent=False,allow_rear_start=False))
                 native.assert_not_called()
-                self.assertEqual((0.,0.,False),driver._reference_combat_hull_aim(
-                    state['yaw'],bearing,-.349,.349,0.,0.,'arrived',True,
-                    combat_mode='cover_hold',movement_intent=False,allow_rear_start=False))
         rt._gun_angle_order(state,out,{8:target},2.,lambda *args:True)
         moved=rt._gun_angle_order(state,out,{8:target},4.,lambda *args:True)
         self.assertIn(moved['combat_mode'],('gun_angle_adjust','withdraw'))
@@ -180,7 +187,7 @@ class TortoiseHandoffTests(unittest.TestCase):
     def test_pivot_handoff_cleans_up_on_completion_failure_target_and_priority_change(self):
         for terminal in ('arrived','stalled','blocked','new_target','front_arc','base_defense'):
             with self.subTest(terminal=terminal):
-                rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+                rt=native_host.bot_runtime(self, self.f.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
                 state=dict(id=23,x=0.,y=0.,z=0.,yaw=0.,speed=0.,
                     profile={'class_tag':'AT-SPG'},_gun_angle_pivot_refusal=('bot',8))
                 target=dict(kind='bot',id=8,alive=True,position=(10.,0.,-100.))
@@ -222,7 +229,8 @@ class SpgFrozenPivotTests(unittest.TestCase):
             ready,receipt=controller.request_launch(source,target,installed,shell,seq,origin,yaw,pitch,flight,now)
             keys.append(controller._launch_keys[source['id']]);origins.append(origin)
             return receipt
-        rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),artillery_launch_probe=launch,artillery_launch_cancel=controller.cancel_launch)
+        rt=native_host.bot_runtime(self, self.f.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(),artillery_launch_probe=launch,artillery_launch_cancel=controller.cancel_launch)
+        native_host.open_simulation(self, rt)
         rt.round_id=7
         state=dict(id=30,x=0.,y=-4.334611415863037,z=0.,yaw=0.,pitch=0.,roll=0.,turret_yaw=0.,
             aim_yaw=0.,gun_pitch=-.1,gun_aligned=True,speed=0.,fire_seq=0,critical={},profile={'class_tag':'SPG'})
@@ -242,10 +250,13 @@ class SpgFrozenPivotTests(unittest.TestCase):
         self.assertEqual(1,len(set(keys)))
         self.assertEqual(1,len(set(origins)))
         self.assertEqual(origins[0],receipt['origin'])
+        # Install the weapon state in the native store, as the round start does.
+        rt.states[30]=state
+        rt._gun_states[30]=gun
         rt._ammo_states[30]=self.f.module._BotAmmoState(descriptor,state['profile'])
-        rt._ammo_states[30].stage(0,True)
         rt._burst_states[30]=self.f.module.burst_mechanics.BurstClock()
-        self.assertTrue(rt._fire(state,gun,1.,descriptor,launch_receipt=receipt))
+        rt._native_simulation.weapons.install(30,gun,rt._ammo_states[30],rt._burst_states[30],state)
+        self.assertTrue(rt._fire(state,rt._gun_states[30],1.,descriptor,launch_receipt=receipt))
         self.assertEqual(1,state['fire_seq'])
         self.assertEqual(receipt['origin'],state['shot_origin'])
         self.assertIsNone(rt._active_artillery_intent(state,target,descriptor,0,now))
@@ -253,7 +264,8 @@ class SpgFrozenPivotTests(unittest.TestCase):
     def test_real_motion_and_turret_change_cancel_frozen_intent(self):
         descriptor=bot_descriptor_resolvers.fitted(runtime_fixture._combat_descriptor())
         for field,delta in (('x',.06),('yaw',.002),('turret_yaw',.002),('gun_pitch',.002)):
-            rt=self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),artillery_launch_probe=lambda *args:None)
+            rt=native_host.bot_runtime(self, self.f.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(),artillery_launch_probe=lambda *args:None)
+            native_host.open_simulation(self, rt)
             state=dict(id=30,x=0.,y=0.,z=0.,yaw=0.,turret_yaw=0.,gun_pitch=-.1,aim_yaw=0.,gun_aligned=True,fire_seq=0)
             target=dict(kind='bot',id=8,alive=True,position=(0.,0.,100.))
             solution=dict(yaw=0.,pitch=-.1,flight_time=.5,aim_position=(0.,1.,100.))

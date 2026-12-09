@@ -31,7 +31,7 @@ def _player(player_id, team, x, z, world_pose=True):
         'name': 'leftTrackHealth', 'max_hp': 100.0, 'regen_hp': 70.0,
     }]
     return Player(
-        player_id, _Socket(), ('127.0.0.1', player_id),
+        player_id, _Socket(), ('127.0.0.1', player_id), vehicle='ussr:R11_MS-1',
         team=team, slot=max(0, player_id - 1), x=x, z=z,
         client_position=world_pose, health=1000, max_health=1000,
         effective_params=params,
@@ -40,7 +40,7 @@ def _player(player_id, team, x, z, world_pose=True):
 
 class ServerCaptureTests(unittest.TestCase):
     def _state(self):
-        state = BattleState(map_name='13_erlenberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='13_erlenberg', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.capture_bases = {1: ((0.0, 0.0),),
@@ -380,6 +380,9 @@ class ServerCaptureTests(unittest.TestCase):
         state = self._state()
         player = _player(2, 2, 0.0, 0.0)
         state.players[2] = player
+        # The shooter of _apply_canonical_critical.
+        state.bot_states[11] = {'id': 11, 'team': 1, 'alive': True,
+                                'vehicle': 'ussr:R11_MS-1'}
         for offset in range(3):
             self._capture_tick(state, offset)
         self.assertEqual(3, state.rules_state['bases']['1']['points'])

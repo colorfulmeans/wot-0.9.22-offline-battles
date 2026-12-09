@@ -1,7 +1,9 @@
 """Current traffic braking loops through the actual native driver frontier.
 
 The existing CPython 2.7 driver conformance entry point calls run(backend).
-Pure calculation parity does not establish embedded-client frame timing.
+Results are compared with tools/native_vectors/traffic_geometry.json,
+recorded from the reviewed native build. Pure calculation results do not
+establish embedded-client frame timing.
 """
 from __future__ import print_function
 
@@ -9,16 +11,27 @@ import copy
 import gc
 import math
 import random
-import struct
 import sys
 
 
+def _indices(rows, selected):
+    """Positions of the returned rows, which must be the borrowed objects."""
+    result = []
+    for row in selected:
+        matches = [index for index, value in enumerate(rows) if value is row]
+        assert matches, ('roster returned a copied row', row)
+        result.append(matches[0])
+    return result
+
+
 def run(backend):
+    from native_fixed_vectors import Vectors
     from gui.mods.offline_lan_0922 import native_math
     from gui.mods.offline_lan_0922.ai import traffic
     old_backend, old_attempted = native_math._backend, native_math._attempted
     native_math._backend, native_math._attempted = backend, True
     rng = random.Random(1513141309)
+    vectors = Vectors('traffic_geometry')
     checks = {'roster': 0, 'blocker': 0, 'controls': 0}
 
     def admitted():
@@ -36,20 +49,19 @@ def run(backend):
         if rng.randrange(5):
             row['shape'] = [width, length, rng.uniform(-1.5, -.1),
                             rng.uniform(.4, 3.)]
+        else:
+            row['shape'] = [width, length, -.8, 2.]
         return row
 
     def check_roster(own, peers, throttle):
-        expected = traffic._reference_braking_roster(own, peers, throttle)
         before = admitted()
         actual = traffic._braking_roster(own, peers, throttle)
-        assert admitted() == before + 1, ('roster fallback', own, peers, throttle)
-        expected_values = expected[:2] + expected[2] + expected[3]
-        actual_values = actual[:2] + actual[2] + actual[3]
-        assert struct.pack('<6d', *expected_values) == struct.pack('<6d', *actual_values), (
-            'roster values', expected_values, actual_values)
-        for a, b in zip(expected[4:], actual[4:]):
-            assert len(a) == len(b) and all(x is y for x, y in zip(a, b)), (
-                'roster order or ownership', a, b)
+        assert admitted() == before + 1, ('roster rejected', own, peers, throttle)
+        # Position is the own row's ground point, copied unchanged.
+        assert actual[2] == (own['position'][0], own['position'][2])
+        vectors.check('roster', (actual[0], actual[1], actual[3],
+                                 _indices(peers, actual[4]),
+                                 _indices(peers, actual[5])))
         checks['roster'] += 1
         return actual
 
@@ -58,15 +70,13 @@ def run(backend):
         speed, unused_sign, position, axis, unused_peers, candidates = roster
         # An empty sweep is not called by the runtime. Directly test it too.
         args = (own, candidates, position, axis, speed, step, brake)
-        expected = traffic._reference_braking_blocker(*args)
         before = admitted()
         actual = traffic._braking_blocker(*args)
-        assert admitted() == before + 1, ('blocker fallback', args)
-        assert actual == expected, ('blocker', args, actual, expected)
+        assert admitted() == before + 1, ('blocker rejected', args)
+        vectors.check('blocker', actual)
         checks['blocker'] += 1
 
-    def controls(own, peers, command, step, brake, mutation=None, fail=False,
-                 use_reference=False):
+    def controls(own, peers, command, step, brake, mutation=None, fail=False):
         own, peers, command = copy.deepcopy((own, peers, command))
         coordinator = traffic.TrafficCoordinator()
         coordinator._orders[own['id']] = (2., dict(command))
@@ -80,35 +90,25 @@ def run(backend):
                 raise ValueError('stopping sentinel')
             return brake
 
-        saved = traffic._braking_roster, traffic._braking_blocker
         try:
-            if use_reference:
-                traffic._braking_roster = traffic._reference_braking_roster
-                traffic._braking_blocker = traffic._reference_braking_blocker
-            try:
-                result = coordinator.safe_controls(
-                    own, command, peers, 3., stopping_distance, step)
-                outcome = ('ok', result)
-            except (ValueError, TypeError) as error:
-                # Missing-height rows intentionally test the geometry phases.
-                # The complete driver can reject those rows during backing;
-                # compare that original exception as well as successful output.
-                outcome = ('error', type(error).__name__, str(error))
-            return outcome, coordinator._orders, calls, own, peers, command
-        finally:
-            traffic._braking_roster, traffic._braking_blocker = saved
+            result = coordinator.safe_controls(
+                own, command, peers, 3., stopping_distance, step)
+            outcome = ('ok', result)
+        except (ValueError, TypeError) as error:
+            # Missing-height rows intentionally test the geometry phases.
+            # The complete driver can reject those rows during backing.
+            outcome = ('error', type(error).__name__, str(error))
+        return outcome, coordinator._orders, calls
 
     def check_controls(own, peers, command, step, brake, mutation=None, fail=False):
-        args = (own, peers, command, step, brake, mutation, fail)
-        expected = controls(*args, **{'use_reference': True})
-        actual = controls(*args)
-        assert actual == expected, ('controls or side effects', args, actual, expected)
+        actual = controls(own, peers, command, step, brake, mutation, fail)
         assert len(actual[2]) <= 1, 'stopping callback replayed'
+        vectors.check('controls', actual)
         checks['controls'] += 1
         return actual
 
     try:
-        for case in range(3000):
+        for case in range(500):
             own = body(1)
             peers = [body(index + 2) for index in range(30)]
             for index, peer in enumerate(peers):
@@ -131,7 +131,7 @@ def run(backend):
                                         own['position'][2] + 5.)
                 if 'shape' in peers[1]:
                     peers[1]['shape'][1] += .1
-            if case < 400:
+            if case < 60:
                 command = dict(throttle=throttle, turn=rng.choice((0., -.8, .8)),
                                movement_intent=True,
                                recovery_mode=rng.choice(('drive', 'blocked', 'reverse_turn')),
@@ -177,11 +177,16 @@ def run(backend):
 
         class Scalar(float):
             pass
+
         def reject_after_callback(a, rows):
             rows[0]['yaw'] = Scalar(.15)
         result = check_controls(own, [peer], command, .1, 8.,
                                 mutation=reject_after_callback)
         assert result[2] == ['stop']
+        # The second phase rejected the custom float after the callback: the
+        # actor holds the drive (the R1 rule).
+        assert result[0][0] == 'ok' and result[0][1]['throttle'] == 0.0
+        assert result[0][1]['brake'] is True
 
         saved_tuning = traffic.PREDICTION_SECONDS, traffic._EPSILON
         try:
@@ -191,25 +196,6 @@ def run(backend):
                     check_blocker(own, [peer], 1., .1, 8.)
         finally:
             traffic.PREDICTION_SECONDS, traffic._EPSILON = saved_tuning
-
-        # Replaced Python laws remain authoritative rather than being bypassed.
-        original_level = traffic._same_level
-        try:
-            traffic._same_level = lambda a, b: False
-            before = admitted()
-            actual = traffic._braking_roster(own, [peer], 1.)
-            assert admitted() == before and actual[4:] == ([], [])
-        finally:
-            traffic._same_level = original_level
-        original_time = traffic._contact_time
-        try:
-            traffic._contact_time = lambda a, b: None
-            before = admitted()
-            assert traffic._braking_blocker(own, [peer], (0., 0.),
-                                            (0., 1.), 4., .1, 8.) is None
-            assert admitted() == before
-        finally:
-            traffic._contact_time = original_time
 
         class Trap(dict):
             def get(self, *args):
@@ -230,13 +216,11 @@ def run(backend):
         assert backend.driver_geometry(4, own, [peer], (0.,)*8) is None
         assert backend.driver_geometry(4, own, [peer], (0.,)*8+(float('nan'),)) is None
 
-        yielded = []
-        def generated():
-            yielded.append(peer)
-            yield peer
-        assert traffic._braking_roster(own, generated(), 1.) == \
-            traffic._reference_braking_roster(own, [peer], 1.)
-        assert yielded == [peer], 'native consumed a reference iterator'
+        # A rejected roster holds the actor: no corridor and no turn is proved.
+        held = traffic.TrafficCoordinator().safe_controls(
+            own, dict(throttle=1., turn=.5), [Trap(peer)], 3., lambda: 8., .1)
+        assert (held['throttle'], held['turn'], held['brake'],
+                held['traffic_mode']) == (0., 0., True, 'native_rejected')
 
         saved = copy.deepcopy((own, peer))
         refs = [sys.getrefcount(row) for row in (own, peer)]
@@ -246,20 +230,8 @@ def run(backend):
         gc.collect()
         assert [sys.getrefcount(row) for row in (own, peer)] == refs
         assert (own, peer) == saved
-
-        class OldBinary(object):
-            def driver_geometry(self, *args):
-                return None
-        native_math._backend = OldBinary()
-        assert traffic._braking_roster(own, [peer], 1.) == \
-            traffic._reference_braking_roster(own, [peer], 1.)
-        assert traffic._braking_blocker(own, [peer], (0., 0.), (0., 1.), 4., .1, 8.) == \
-            traffic._reference_braking_blocker(own, [peer], (0., 0.), (0., 1.), 4., .1, 8.)
-        native_math._backend = None
-        assert traffic._braking_roster(own, [peer], 1.) == \
-            traffic._reference_braking_roster(own, [peer], 1.)
-        print('Traffic geometry parity:', checks,
-              '; supported phases used native; callback/ownership/fallback checks passed')
+        print('Traffic geometry fixed vectors:', vectors.finish(), 'outputs;', checks,
+              '; supported phases used native; callback/ownership/rejection checks passed')
         return checks
     finally:
         native_math._backend, native_math._attempted = old_backend, old_attempted

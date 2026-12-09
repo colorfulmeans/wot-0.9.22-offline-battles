@@ -102,7 +102,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
             types.SimpleNamespace(
                 name='medkit', id=(15, 2), compactDescr=763,
                 cooldownSeconds=90.0, reuseCount=1, repairAll=False))]
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello(params))
         self.assertIsNone(error)
@@ -141,7 +141,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
             cooldownSeconds=90.0, reuseCount=1))
         params = effective_params()
         params['equipment'] = [equipment]
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello(params))
         self.assertIsNone(error)
@@ -204,7 +204,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
         client = LANClient('127.0.0.1', 28782, 'Player', 'ussr:R11_MS-1',
                            max_health=90, effective_params=params,
                            vehicle_compact_descr='dGVzdA==')
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello(params))
         self.assertIsNone(error)
@@ -280,7 +280,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
                     name=name, id=(15, equipment_id),
                     compactDescr=compact_descr, autoactivate=automatic,
                     cooldownSeconds=90.0, reuseCount=1))]
-            state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             player, error = state.add_player(
                 _Connection(), ('127.0.0.1', 2000), _hello(params))
             self.assertIsNone(error)
@@ -415,9 +415,14 @@ class EffectiveParamsContractTests(unittest.TestCase):
             name='ration', id=(0, 9), compactDescr=1009,
             reuseCount=-1, cooldownSeconds=0.0,
             crewLevelIncrease=10.0)
+        limiter = types.SimpleNamespace(
+            name='removedRpmLimiter', id=(11, 12), compactDescr=3083,
+            tags=('trigger',), reuseCount=0, cooldownSeconds=0.0,
+            enginePowerFactor=1.1, engineHpLossPerSecond=1.5)
         consumables = types.SimpleNamespace(
             getInstalledItems=lambda: (
-                types.SimpleNamespace(intCD=1009),))
+                types.SimpleNamespace(intCD=1009),
+                types.SimpleNamespace(intCD=3083)))
         directive = types.SimpleNamespace(
             compactDescr=11003, skillName='commander_sixthSense', delay=2.0,
             updateVehicleAttrFactors=lambda *args: None)
@@ -434,12 +439,19 @@ class EffectiveParamsContractTests(unittest.TestCase):
             getBonusCamo=lambda: types.SimpleNamespace(id=7))
         current_vehicle = types.ModuleType('CurrentVehicle')
         current_vehicle.g_currentVehicle = types.SimpleNamespace(item=item)
-        factors = {'exact': True}
+        factors = {
+            'crewLevelIncrease': 10.0,
+            'gun/reloadTime': 0.879507,
+            'engine/power': 1.05,
+            'vehicle/rotationSpeed': 1.1,
+            'chassis/terrainResistance': (0.9, 0.95, 1.0),
+            'circularVisionRadius': 1.1,
+        }
 
         items_module = types.ModuleType('items')
         items_module.vehicles = types.SimpleNamespace(
-            getItemByCompactDescr=mock.Mock(
-                return_value=equipment_descriptor))
+            getItemByCompactDescr=mock.Mock(side_effect={
+                1009: equipment_descriptor, 3083: limiter}.get))
 
         with mock.patch.dict(sys.modules, {
                 'CurrentVehicle': current_vehicle, 'items': items_module}), \
@@ -464,9 +476,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
                 mock.patch(
                     'gui.mods.offline_lan_0922.loadout.spotting_profile',
                     return_value=expected['spotting']), \
-                mock.patch(
-                    'gui.mods.offline_lan_0922.loadout.crew_level_increase',
-                    return_value=0.0), \
+\
                 mock.patch(
                     'gui.mods.offline_lan_0922.loadout.ramming_bonus',
                     return_value=0.15), \
@@ -487,6 +497,11 @@ class EffectiveParamsContractTests(unittest.TestCase):
         self.assertEqual(33, attribute_factors.call_count)
         self.assertTrue(all(call.args[2] == (equipment_descriptor, directive)
                             for call in attribute_factors.call_args_list))
+        # The trigger-only limiter stays mounted but never feeds the passive
+        # factors.
+        self.assertEqual(
+            ['ration', 'removedRpmLimiter'],
+            [entry['name'] for entry in result['equipment']])
         self.assertEqual({'compact_descr': 11003,
                           'skill_overrides': {'sixth_sense_delay': 2.0}},
                          result['battle_booster'])
@@ -504,6 +519,13 @@ class EffectiveParamsContractTests(unittest.TestCase):
         self.assertFalse(dynamic_calls[0].kwargs['is_fire'])
         self.assertTrue(dynamic_calls[-1].kwargs['is_fire'])
         derive_params.assert_called_once_with(descriptor, factors)
+        self.assertEqual({
+            'crewLevelIncrease': 10.0,
+            'gun/reloadTime': 0.879507,
+            'engine/power': 1.05,
+            'vehicle/rotationSpeed': 1.1,
+            'chassis/terrainResistance': [0.9, 0.95, 1.0],
+        }, result['factors'])
         self.assertEqual(33, descriptor.computeBaseInvisibility.call_count)
         descriptor.computeBaseInvisibility.assert_any_call(0.57, 7)
         self.assertEqual([[1, 20], [2, 10]], result['ammo'])
@@ -780,6 +802,39 @@ class EffectiveParamsContractTests(unittest.TestCase):
         mismatched_crew_roster['critical']['crew_roster'] = ['driver']
         self.assertIsNone(contract.canonical(mismatched_crew_roster))
 
+    def test_schema_requires_bounded_raw_attribute_factors(self):
+        self.assertEqual(
+            effective_params()['factors'],
+            contract.canonical(effective_params())['factors'])
+
+        missing = effective_params()
+        del missing['factors']
+        self.assertIsNone(contract.canonical(missing))
+
+        for name in contract.FACTOR_NAMES:
+            with self.subTest(missing=name):
+                partial = effective_params()
+                del partial['factors'][name]
+                self.assertIsNone(contract.canonical(partial))
+
+        extra = effective_params()
+        extra['factors']['circularVisionRadius'] = 1.0
+        self.assertIsNone(contract.canonical(extra))
+
+        for name, value in (
+                ('crewLevelIncrease', -1.0),
+                ('crewLevelIncrease', 101.0),
+                ('gun/reloadTime', 0.0),
+                ('gun/reloadTime', True),
+                ('engine/power', math.nan),
+                ('vehicle/rotationSpeed', math.inf),
+                ('chassis/terrainResistance', [1.0, 1.0]),
+                ('chassis/terrainResistance', [1.0, 0.0, 1.0])):
+            with self.subTest(name=name, value=value):
+                invalid = effective_params()
+                invalid['factors'][name] = value
+                self.assertIsNone(contract.canonical(invalid))
+
     def test_critical_and_equipment_projection_rejects_forged_identity(self):
         unknown = effective_params()
         unknown['critical']['devices'][0]['name'] = 'inventedHealth'
@@ -831,7 +886,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
             invalid._hello_payload()
 
     def test_server_stores_updates_and_omits_snapshot_only_on_lean_rows(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello())
         self.assertIsNone(error)
@@ -856,7 +911,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
                          player.effective_params['loadout']['reload_factor'])
 
     def test_server_rejects_invalid_snapshot_without_storing_player(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         invalid = effective_params()
         invalid['camouflage']['shot_factor'] = math.inf
 
@@ -867,8 +922,34 @@ class EffectiveParamsContractTests(unittest.TestCase):
         self.assertEqual('invalid_effective_params', error)
         self.assertEqual({}, state.players)
 
+    def test_server_refuses_a_row_without_raw_attribute_factors(self):
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        missing = effective_params()
+        del missing['factors']
+
+        player, error = state.add_player(
+            _Connection(), ('127.0.0.1', 2000), _hello(missing))
+
+        self.assertIsNone(player)
+        self.assertEqual('invalid_effective_params', error)
+        self.assertEqual({}, state.players)
+
+        player, error = state.add_player(
+            _Connection(), ('127.0.0.1', 2000), _hello())
+        self.assertIsNone(error)
+        self.assertFalse(state.select_vehicle(player.player_id, {
+            'vehicle': 'ussr:R11_MS-1',
+            'max_health': 90,
+            'outfits': {},
+            'vehicle_compact_descr': 'dGVzdA==',
+            'effective_params': missing,
+            'marks_on_gun': 0,
+        }))
+        self.assertEqual(
+            effective_params()['factors'], player.effective_params['factors'])
+
     def test_start_gate_rechecks_canonical_snapshot(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello())
         self.assertIsNone(error)
@@ -882,7 +963,7 @@ class EffectiveParamsContractTests(unittest.TestCase):
         self.assertEqual('invalid_effective_params', error)
 
     def test_battle_phase_rejects_mid_round_critical_projection_change(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             _Connection(), ('127.0.0.1', 2000), _hello())
         self.assertIsNone(error)

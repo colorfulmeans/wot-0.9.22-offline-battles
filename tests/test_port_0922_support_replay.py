@@ -1,14 +1,17 @@
 """Final-pose support ownership and reproducible full-support diagnostics."""
 import contextlib
-import copy
 import io
-import json
 import unittest
 from unittest import mock
 
 import test_port_0922_contact_support_navigation as fixtures
 import test_port_0922_vehicle_physics as physics_fixture
 from gui.mods.offline_lan_0922 import vehicle_physics as vp
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class SupportReplayTests(unittest.TestCase):
@@ -79,41 +82,6 @@ class SupportReplayTests(unittest.TestCase):
             self.assertTrue(runtime._release_detailed_support(state))
         self.assertFalse(state.get('_edge_support_active',False))
         self.assertEqual(expected,{k:state[k] for k in expected})
-
-    def test_full_numeric_replay_survives_json_and_separates_force_from_projection(self):
-        params=vp.derive_suspension_params(physics_fixture.VehiclePhysicsSuspensionTrialTests._exact_client_descriptor())
-        before=physics_fixture.VehiclePhysicsSuspensionTrialTests._state(height=-.2,pitch=.2,roll=-.4,vertical_velocity=-2.)
-        ground,pseudo=physics_fixture.VehiclePhysicsSuspensionTrialTests._plane_samples(params)
-        actual=vp._reference_damper_suspension_step(params,before,ground,.04,pseudo)
-        snapshot=copy.deepcopy((params,before,ground,pseudo,actual))
-        with mock.patch.object(vp,'_native_suspension_step',
-                side_effect=AssertionError('diagnostic native query')):
-            receipt=vp.suspension_replay_receipt(params,before,ground,.04,pseudo,0.,actual)
-        self.assertTrue(receipt['terminal_matches'])
-        self.assertTrue(receipt['stages'])
-        restored=json.loads(json.dumps(receipt))
-        inp=restored['input']
-        replay=vp._reference_damper_suspension_step(inp['params'],inp['state'],
-            inp['ground'],inp['dt'],inp['pseudo_ground'],inp['support_vertical_speed'])
-        self.assertEqual(actual,replay)
-        for row in receipt['stages']:
-            for key in vp._SUSPENSION_RESULT_KEYS[:6]:
-                self.assertAlmostEqual(row['projected'][key]-row['free'][key],
-                                       row['projection_delta'][key])
-        self.assertEqual(snapshot,(params,before,ground,pseudo,actual))
-
-    def test_diagnostic_replay_disagreement_is_visible_and_never_replaces_actual(self):
-        params=vp.derive_suspension_params(physics_fixture.VehiclePhysicsSuspensionTrialTests._exact_client_descriptor())
-        before=physics_fixture.VehiclePhysicsSuspensionTrialTests._state();g,p=physics_fixture.VehiclePhysicsSuspensionTrialTests._plane_samples(params)
-        actual=vp._reference_damper_suspension_step(params,before,g,.02,p)
-        actual['height']+=1.
-        receipt=vp.suspension_replay_receipt(params,before,g,.02,p,0.,actual)
-        self.assertFalse(receipt['terminal_matches'])
-        self.assertEqual(1.,receipt['terminal_delta']['height'])
-        with mock.patch.object(vp,'_reference_damper_suspension_step',side_effect=ValueError('trace')):
-            failed=vp.suspension_replay_receipt(params,before,g,.02,p,0.,actual)
-        self.assertIn('ValueError',failed['replay_error'])
-        self.assertEqual(actual,receipt['actual'])
 
     def test_abnormal_admission_is_diagnostic_and_includes_large_projection(self):
         before=physics_fixture.VehiclePhysicsSuspensionTrialTests._state()

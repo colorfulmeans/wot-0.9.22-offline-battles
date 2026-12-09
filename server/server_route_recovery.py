@@ -144,6 +144,32 @@ class RouteRecoveryMixin:
         order.update(previous_route_id=previous, route_switch_reason='recovery_at_start')
         return 'switch_at_start'
 
+    def _decline_stalled_parking(self, order, bot, route_id, index, pose, physical, now):
+        """Give up a stalled optional parking place and travel its parent gate.
+
+        The small place is optional, including at the last gate. The parent
+        gate starts a fresh attempt from the current pose; no lane changes.
+        """
+        bot_id = bot['id']
+        state = self._route_states.get(bot_id) or {}
+        state.setdefault('parking_completed', set()).add(index)
+        state.setdefault('parking_skipped', set()).add(index)
+        state.pop('parking_phase', None)
+        state.pop('parking_slot', None)
+        for key, claim in list(self._wait_claims.items()):
+            if claim['bot_id'] == bot_id and key[:3] == (bot['team'], route_id, index):
+                self._wait_claims.pop(key, None)
+        self._route_states[bot_id] = state
+        new_id, new_index, move, anchor, join = self._route(bot, now)
+        order.update(route_id=new_id, route_index=new_index, combat_mode='route',
+            parking_phase=None, parking_slot=None, arrival_radius=None,
+            move_position=move, face_position=dict(move), route_anchor=anchor,
+            route_join=join, parking_skip_reason='blocked_approach_timeout')
+        self._apply_authored_route_order(order, bot, move, now)
+        self._wreck_route_progress[bot_id] = dict(key=(new_id, new_index), goal=_point(move),
+            since=now, origin=dict(pose), physical_block=physical)
+        return new_id, new_index
+
     def _reroute_wreck_stall(self, order, bot, manifest, now):
         """Forward C, try D, return via B/A, retry C or start another lane."""
         bot_id = bot['id']
@@ -170,11 +196,10 @@ class RouteRecoveryMixin:
                     elapsed=round(progress['paused_at']-progress['since'], 3),
                     phase=recovery['phase'] if recovery else None)
             return
-        # A singleton automatic objective has no ordered return corridor. Keep
-        # its existing precise arrival and fallback owner separate from lanes.
-        if len(points) <= 1 and recovery is None:
-            return self._reroute_automatic_goal(order, bot, manifest, now)
-        if not points:
+        # A 0/1-point goal has no gate to skip and no return corridor. Its
+        # attempt clock only restarts; it never enters the lane cycle below.
+        singleton = len(points) <= 1 and recovery is None
+        if not points and not order.get('move_position'):
             return
         pose = _point(bot['state'])
         if recovery is not None:
@@ -249,7 +274,8 @@ class RouteRecoveryMixin:
             progress = dict(key=key, goal=goal, since=now, origin=dict(pose),
                 best_distance=distance, physical_block=physical)
             self._wreck_route_progress[bot_id] = progress
-        if (recovery is None and physical and order.get('combat_mode') in ('route', 'advance')):
+        if (recovery is None and not singleton and physical and
+                order.get('combat_mode') in ('route', 'advance')):
             recovery = dict(route_id=key[0], phase='forward', index=index,
                 failed=index, anchor=_point(order.get('route_anchor') or pose), round=0)
             self._route_recoveries[bot_id] = recovery
@@ -272,9 +298,16 @@ class RouteRecoveryMixin:
             trace.update(action='travel_progress_renewed', elapsed=0., attempt_started_at=now)
         elif elapsed >= ROUTE_ATTEMPT_SECONDS:
             if order.get('combat_mode') == 'parking_approach' and recovery is None:
-                # Preserve the established small-place refusal before changing
-                # a macro point. The legacy helper performs no lane switch here.
-                return self._reroute_automatic_goal(order, bot, manifest, now)
+                # Refuse the small place before changing any macro point.
+                next_route, next_index = self._decline_stalled_parking(
+                    order, bot, key[0], index, pose, physical, now)
+                trace.update(action='skip_parking', next_route=next_route, next_index=next_index)
+                return
+            if singleton:
+                # Keep the order; only the attempt clock restarts.
+                progress['since'] = now
+                trace['action'] = 'no_alternative'
+                return
             if recovery is None:
                 recovery = dict(route_id=key[0], phase='forward', index=index,
                     failed=index, anchor=dict(pose), round=0)

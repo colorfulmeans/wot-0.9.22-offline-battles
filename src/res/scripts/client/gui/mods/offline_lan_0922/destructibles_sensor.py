@@ -26,9 +26,6 @@ _DESTRUCTIBLE_ORIGIN_RADIUS = 8.0
 _DESTRUCTIBLE_CHUNK_METRES_1513 = 100.0
 _SOLID_CONTACT_RADIUS_1513 = 0.5
 _SOLID_CONTACT_NORMAL_DOT_1513 = 0.5
-_TREE_SWEEP_ANGLE_STEP_1513 = 3.141592653589793 / 36.0
-_TREE_SWEEP_TRANSLATION_STEP_1513 = 8.0
-_TREE_SWEEP_MAX_SEGMENTS_1513 = 128
 _TREE_CONTACT_TOKEN_LIMIT_1513 = 64
 _CATALOG_POINT_EPSILON = 0.075
 _SHOT_RAY_EPSILON = 1.0e-4
@@ -131,10 +128,6 @@ def _normalized_filename(filename):
 	if not isinstance(filename, _STRING_TYPES):
 		return None
 	return filename.replace('\\', '/').strip().lower()
-
-
-# Pinned only for native chunk-preparation truth-value projection.
-_NATIVE_FILENAME_LAW = (_normalized_filename, _STRING_TYPES)
 
 
 def is_excluded_1513(chunk_id, item_index):
@@ -1774,19 +1767,17 @@ def _bump_spatial_revision_1513(bin_keys=None, chunk_ids=None):
 
 
 def _spatial_cell_signature_1513(rectangles):
-	"""Return local generations for the union of exact 8 m rectangles."""
+	"""Return local generations for the union of exact 8 m rectangles.
+
+	A union the extension does not answer has no signature. The fresh token
+	equals no stored receipt, so nothing is reused for that query.
+	"""
 	cell_generations = globals().get(
 		'g_offh_destr_spatial_cell_generations', {})
 	keys = _native_geometry.spatial_cells(rectangles)
 	if keys is None:
-		keys = set()
-		for rectangle in rectangles:
-			for bin_x in xrange(int(rectangle[0]), int(rectangle[1]) + 1):
-				for bin_z in xrange(int(rectangle[2]), int(rectangle[3]) + 1):
-					keys.add((bin_x, bin_z))
-		keys = sorted(keys)
-	else:
-		combat_count('destructible_spatial_cells_native')
+		return object()
+	combat_count('destructible_spatial_cells_native')
 	return (int(globals().get(
 		'g_offh_destr_spatial_global_generation', 0)), tuple(
 			(key, int(cell_generations.get(key, 0)))
@@ -1932,25 +1923,6 @@ def _empty_proximity_receipt_valid_1513(
 	_receipt_stat_1513('proximity_hits' if valid else 'proximity_misses')
 	return bool(valid)
 
-
-def _nearby_destructibles(registry, pos, vehicle_box=None):
-	"""Yield origin items and catalog-footprint items near the hull."""
-	origin_bounds = (float(pos.x) - _DESTRUCTIBLE_ORIGIN_RADIUS,
-		float(pos.x) + _DESTRUCTIBLE_ORIGIN_RADIUS,
-		float(pos.z) - _DESTRUCTIBLE_ORIGIN_RADIUS,
-		float(pos.z) + _DESTRUCTIBLE_ORIGIN_RADIUS)
-	extended_bounds = (_box_xz_bounds(vehicle_box) if vehicle_box is not None
-		else origin_bounds)
-	seen = set()
-	for bins, bounds in ((registry['bins'], origin_bounds),
-			(registry['extended_bins'], extended_bounds)):
-		for bin_key in _bin_keys_for_bounds(*bounds):
-			for item in bins.get(bin_key, ()):
-				if item[0] in seen:
-					continue
-				seen.add(item[0])
-				combat_count('destructible_nearby_items')
-				yield item
 
 def _symmetric_quantize(value, scale):
 	import math
@@ -2104,12 +2076,6 @@ def _catalog_instance_for_matrix_1513(matrix, chunk_translation,
 	return signature, None
 
 
-def _box_face_axes(half_axes):
-	return (_vector_cross(half_axes[1], half_axes[2]),
-		_vector_cross(half_axes[2], half_axes[0]),
-		_vector_cross(half_axes[0], half_axes[1]))
-
-
 def _boxes_intersect(left, right):
 	left_center = left[0]
 	right_center = right[0]
@@ -2150,67 +2116,26 @@ def _boxes_intersect(left, right):
 
 
 def _point_in_world_box(point, world_box):
+	"""Return whether a point lies in one transformed OBB.
+
+	A probe the extension does not answer proves no containment, so the
+	surface stays unidentified and solid.
+	"""
 	rows = _native_geometry.box_probe(_native_sensor, (world_box,), point,
 		padding=_CATALOG_POINT_EPSILON, flags=1)
-	if rows is not None:
-		return bool(rows[0][0])
-	center, half_axes = world_box[:2]
-	delta = (point.x - center[0], point.y - center[1],
-		point.z - center[2])
-	for axis in _box_face_axes(half_axes):
-		length = _vector_dot(axis, axis) ** 0.5
-		if length <= 1.0e-8:
-			return False
-		radius = sum(abs(_vector_dot(axis, half_axis))
-			for half_axis in half_axes)
-		if abs(_vector_dot(delta, axis)) > (
-				radius + _CATALOG_POINT_EPSILON * length):
-			return False
-	return True
+	return rows is not None and bool(rows[0][0])
 
 
 def _segment_world_box_interval(start, end, world_box, padding=None):
-	"""Return the exact normalized ray interval inside one transformed OBB."""
+	"""Return the exact normalized ray interval inside one transformed OBB.
+
+	None when the ray misses the box or the extension gives no answer.
+	"""
 	if padding is None:
 		padding = _CATALOG_POINT_EPSILON
 	rows = _native_geometry.box_probe(_native_sensor, (world_box,),
 		start=start, end=end, padding=padding, flags=2)
-	if rows is not None:
-		return rows[0][1]
-	center, half_axes = world_box[:2]
-	start_delta = (start.x - center[0], start.y - center[1],
-		start.z - center[2])
-	end_delta = (end.x - center[0], end.y - center[1],
-		end.z - center[2])
-	entry = 0.0
-	exit = 1.0
-	for index, axis in enumerate(_box_face_axes(half_axes)):
-		denominator = _vector_dot(axis, half_axes[index])
-		axis_length = _vector_dot(axis, axis) ** 0.5
-		if abs(denominator) <= 1.0e-12 or axis_length <= 1.0e-12:
-			return None
-		bound = 1.0 + float(padding) * axis_length / abs(denominator)
-		start_value = _vector_dot(start_delta, axis) / denominator
-		end_value = _vector_dot(end_delta, axis) / denominator
-		delta = end_value - start_value
-		if abs(delta) <= 1.0e-12:
-			if abs(start_value) > bound:
-				return None
-			continue
-		near = (-bound - start_value) / delta
-		far = (bound - start_value) / delta
-		if near > far:
-			near, far = far, near
-		entry = max(entry, near)
-		exit = min(exit, far)
-		if entry > exit:
-			return None
-	return entry, exit
-
-
-_BOX_LAWS_1513 = (_box_face_axes, _vector_dot, _vector_cross)
-_DEFAULT_POINT_BOX_PROBE_1513 = _point_in_world_box
-_DEFAULT_SEGMENT_BOX_PROBE_1513 = _segment_world_box_interval
+	return None if rows is None else rows[0][1]
 
 
 def _instance_descriptor_filename_1513(instance):
@@ -2727,8 +2652,10 @@ def _confirmed_unresolved_obstacle_1513(spaceID, identity, vehicle_box=None):
 		logged = globals().get('g_offh_destr_unresolved_logs', ())
 		if key in logged or len(logged) >= _ISOLATION_LOG_TYPE_LIMIT:
 			return
-		if vehicle_box is not None and any(
-				_catalog_intersections(baked['boxes'], vehicle_box)):
+		if vehicle_box is None:
+			return
+		# An unanswered intersection names no contact, so nothing is logged.
+		if _catalog_intersections(baked['boxes'], vehicle_box):
 			_log_unresolved_obstacle_1513(
 				chunk_id, item_index, baked, reason=reason)
 	cache = globals().setdefault('g_offh_destr_unresolved_obstacles', {})
@@ -2843,25 +2770,24 @@ def _stream_baked_motion_instances_1513(spaceID, vehicle_box):
 	registration could not identify.  Those models are solid in the engine but
 	invisible to the registered-candidate path, and three hull lanes at three
 	fixed heights can pass straight through an open frame such as #1513's
-	girder flatcar, so the caller must still stop the hull on them.
+	girder flatcar, so the caller must still stop the hull on them.  When the
+	native index gives no answer it names no wire, so nothing is returned and
+	the native world collision alone keeps those models solid.
 	"""
 	catalog = _destructible_catalog or {}
 	if not catalog.get('has_instance_index'):
 		return ()
 	identities = _native_geometry.baked_candidates(_native_sensor, vehicle_box)
 	if identities is None:
-		identities = set()
-		for bin_key in _baked_bin_keys_for_bounds_1513(
-				*_box_xz_bounds(vehicle_box)):
-			identities.update(
-				catalog.get('baked_shot_bins', {}).get(bin_key, ()))
+		return ()
 	instances = globals().get('g_offh_destr_instances', {})
 	unresolved = []
 	cache = globals().get('g_offh_destr_unresolved_obstacles')
 	def contact_priority(identity):
 		baked = catalog.get('baked_instances', {}).get(identity)
-		contact = baked is not None and any(_catalog_intersections(
-			baked['boxes'], vehicle_box))
+		# An unanswered intersection proves no contact.
+		contact = baked is not None and bool(
+			_catalog_intersections(baked['boxes'], vehicle_box))
 		return (0 if contact else 1, identity)
 	# The four close-contact name proofs must serve the hull touching a prop
 	# before distant models which merely share its broad-phase spatial bin.
@@ -2884,29 +2810,6 @@ def _stream_baked_motion_instances_1513(spaceID, vehicle_box):
 	return tuple(unresolved)
 
 
-def _vehicle_pose_axes(yaw, pitch=0.0, roll=0.0):
-	"""Return #1513's collision-lane right/up/forward generators.
-
-	The native horizontal collision lanes keep their full yaw-only X/Z hull
-	footprint and apply pitch/roll only to occupied height.  Mirror that shear
-	here: a full 3-D rotation would shorten the catalog footprint by roughly
-	half a metre at the allowed pitch limit and could let a native hard contact
-	escape catalog revalidation.  Keeping the body level, on the other hand,
-	misses a raised nose/side and lets a tank enter below a live upper module.
-	"""
-	import math
-	cos_yaw = math.cos(float(yaw))
-	sin_yaw = math.sin(float(yaw))
-	cos_pitch = math.cos(float(pitch))
-	sin_pitch = math.sin(float(pitch))
-	cos_roll = math.cos(float(roll))
-	sin_roll = math.sin(float(roll))
-	return (
-		(cos_yaw, sin_roll * cos_pitch, -sin_yaw),
-		(0.0, cos_roll * cos_pitch, 0.0),
-		(sin_yaw, -sin_pitch, cos_yaw))
-
-
 def _vehicle_swept_box(pos, yaw, vel, bbox, travel_reach=None,
 		motion_yaw=None, pitch=0.0, roll=0.0):
 	"""Use the real body and supplied frame displacement without padding."""
@@ -2914,47 +2817,6 @@ def _vehicle_swept_box(pos, yaw, vel, bbox, travel_reach=None,
 	return _vehicle_contact_box(
 		pos, yaw, bbox, travel=(-reach if vel < 0.0 else reach),
 		motion_yaw=motion_yaw, pitch=pitch, roll=roll)
-
-
-def _tree_trig_interval_1513(cosine_factor, sine_factor, start, end):
-	"""Return exact extrema of ``a*cos(yaw) + b*sin(yaw)``."""
-	import math
-	start = float(start)
-	end = float(end)
-	if end < start:
-		start, end = end, start
-	values = (
-		cosine_factor * math.cos(start) + sine_factor * math.sin(start),
-		cosine_factor * math.cos(end) + sine_factor * math.sin(end))
-	result = [values[0], values[1]]
-	stationary = math.atan2(sine_factor, cosine_factor)
-	first = int(math.ceil((start - stationary) / math.pi))
-	last = int(math.floor((end - stationary) / math.pi))
-	for offset in range(first, last + 1):
-		angle = stationary + offset * math.pi
-		result.append(
-			cosine_factor * math.cos(angle) +
-			sine_factor * math.sin(angle))
-	return min(result), max(result)
-
-
-def _tree_rotation_interval_bbox_1513(bbox, half_angle, pivot_offset=0.0):
-	"""Enclose the native hull over one bounded yaw interval."""
-	minimum, maximum = bbox[:2]
-	half_angle = abs(float(half_angle))
-	x_values = []
-	z_values = []
-	for local_x in (float(minimum[0]), float(maximum[0])):
-		for local_z in (float(minimum[2]), float(maximum[2])):
-			low, high = _tree_trig_interval_1513(
-				local_x - pivot_offset, local_z, -half_angle, half_angle)
-			x_values.extend((low + pivot_offset, high + pivot_offset))
-			low, high = _tree_trig_interval_1513(
-				local_z, pivot_offset - local_x, -half_angle, half_angle)
-			z_values.extend((low, high))
-	return (
-		(min(x_values), float(minimum[1]), min(z_values)),
-		(max(x_values), float(maximum[1]), max(z_values)), None)
 
 
 def _finite_tree_motion_value_1513(value):
@@ -2974,9 +2836,10 @@ def _tree_pose_sweep_boxes_1513(
 
 	Each slice analytically encloses every intermediate hull orientation, then
 	adds the exact linear translation as a fourth generator.  The union is a
-	continuous swept-hull cover; no finite set of contact rays is used.
+	continuous swept-hull cover; no finite set of contact rays is used.  Empty
+	when the pose or hull box is invalid; None when the native index gives no
+	answer, which includes a sweep beyond its segment bound.
 	"""
-	import math
 	try:
 		start_xyz = (start_pos.x, start_pos.y, start_pos.z)
 		end_xyz = (end_pos.x, end_pos.y, end_pos.z)
@@ -2986,7 +2849,7 @@ def _tree_pose_sweep_boxes_1513(
 	values = tuple(_finite_tree_motion_value_1513(value) for value in
 		start_xyz + (start_yaw,) + end_xyz + (end_yaw,))
 	if any(value is None for value in values):
-		return None
+		return ()
 	(sx, sy, sz, start_yaw, ex, ey, ez, end_yaw) = values
 	try:
 		minimum, maximum = bbox[:2]
@@ -2998,69 +2861,13 @@ def _tree_pose_sweep_boxes_1513(
 		maximum = tuple(_finite_tree_motion_value_1513(maximum[index])
 			for index in range(3))
 	except (AttributeError, KeyError, TypeError, IndexError):
-		return None
+		return ()
 	if (any(value is None for value in minimum + maximum) or
 			any(minimum[index] > maximum[index] for index in range(3))):
-		return None
-	_native = _native_geometry.tree_sweep(
+		return ()
+	return _native_geometry.tree_sweep(
 		_native_sensor, (sx, sy, sz), start_yaw, (ex, ey, ez), end_yaw,
 		minimum, maximum, float(pivot_offset))
-	if _native is not None:
-		return _native
-	dx = ex - sx
-	dy = ey - sy
-	dz = ez - sz
-	distance = (dx * dx + dz * dz) ** 0.5
-	yaw_delta = ((end_yaw - start_yaw + math.pi) %
-		(2.0 * math.pi)) - math.pi
-	steps = max(1,
-		int(math.ceil(distance / _TREE_SWEEP_TRANSLATION_STEP_1513)),
-		int(math.ceil(abs(yaw_delta) / _TREE_SWEEP_ANGLE_STEP_1513)))
-	if steps > _TREE_SWEEP_MAX_SEGMENTS_1513:
-		return None
-	boxes = []
-	for index in range(steps):
-		t0 = float(index) / float(steps)
-		t1 = float(index + 1) / float(steps)
-		p0 = (sx + dx * t0, sy + dy * t0, sz + dz * t0)
-		p1 = (sx + dx * t1, sy + dy * t1, sz + dz * t1)
-		yaw0 = start_yaw + yaw_delta * t0
-		yaw1 = start_yaw + yaw_delta * t1
-		mid_yaw = (yaw0 + yaw1) * 0.5
-		interval_bbox = _tree_rotation_interval_bbox_1513(
-			(minimum, maximum, None), (yaw1 - yaw0) * 0.5, pivot_offset)
-		if pivot_offset:
-			from gui.mods.offline_lan_0922 import vehicle_physics
-			p0 = vehicle_physics.track_pivot_position(
-				(sx, sy, sz), start_yaw, mid_yaw, pivot_offset)
-			p1 = p0
-		interval_minimum, interval_maximum = interval_bbox[:2]
-		local_center_x = (
-			interval_minimum[0] + interval_maximum[0]) * 0.5
-		local_center_y = (
-			interval_minimum[1] + interval_maximum[1]) * 0.5
-		local_center_z = (
-			interval_minimum[2] + interval_maximum[2]) * 0.5
-		half_x = (interval_maximum[0] - interval_minimum[0]) * 0.5
-		half_y = (interval_maximum[1] - interval_minimum[1]) * 0.5
-		half_z = (interval_maximum[2] - interval_minimum[2]) * 0.5
-		cos_y = math.cos(mid_yaw)
-		sin_y = math.sin(mid_yaw)
-		travel = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])
-		center = (
-			p0[0] + cos_y * local_center_x +
-				sin_y * local_center_z + travel[0] * 0.5,
-			p0[1] + local_center_y + travel[1] * 0.5,
-			p0[2] - sin_y * local_center_x +
-				cos_y * local_center_z + travel[2] * 0.5)
-		half_axes = (
-			(cos_y * half_x, 0.0, -sin_y * half_x),
-			(0.0, half_y, 0.0),
-			(sin_y * half_z, 0.0, cos_y * half_z),
-			(travel[0] * 0.5, travel[1] * 0.5,
-				travel[2] * 0.5))
-		boxes.append((center, half_axes))
-	return tuple(boxes)
 
 
 def _tree_xz_zonotope_hull_1513(sweep_box):
@@ -3097,152 +2904,34 @@ def _tree_xz_zonotope_hull_1513(sweep_box):
 	return tuple(lower[:-1] + upper[:-1])
 
 
-def _point_near_tree_hull_1513(x, z, hull,
-		contact_radius=_SOLID_CONTACT_RADIUS_1513):
-	"""Test a tree origin against a prepared sweep polygon and circular skin."""
-	if not hull:
-		return False
-	point = (float(x), float(z))
-	if len(hull) == 1:
-		dx = point[0] - hull[0][0]
-		dz = point[1] - hull[0][1]
-		return dx * dx + dz * dz <= contact_radius * contact_radius
-	inside = True
-	minimum_distance_squared = None
-	for index, start in enumerate(hull):
-		end = hull[(index + 1) % len(hull)]
-		edge_x = end[0] - start[0]
-		edge_z = end[1] - start[1]
-		if edge_x * (point[1] - start[1]) - edge_z * (
-				point[0] - start[0]) < -1.0e-8:
-			inside = False
-		length_squared = edge_x * edge_x + edge_z * edge_z
-		if length_squared <= 1.0e-16:
-			fraction = 0.0
-		else:
-			fraction = ((point[0] - start[0]) * edge_x +
-				(point[1] - start[1]) * edge_z) / length_squared
-			fraction = max(0.0, min(1.0, fraction))
-		nearest_x = start[0] + edge_x * fraction
-		nearest_z = start[1] + edge_z * fraction
-		distance_squared = ((point[0] - nearest_x) ** 2 +
-			(point[1] - nearest_z) ** 2)
-		if (minimum_distance_squared is None or
-				distance_squared < minimum_distance_squared):
-			minimum_distance_squared = distance_squared
-	if inside:
-		return True
-	return (minimum_distance_squared is not None and
-		minimum_distance_squared <=
-		contact_radius * contact_radius + 1.0e-8)
-
-
 @observed('destructible.tree_candidates')
 def _tree_candidates_for_sweeps_1513(
-		chunk_id, registry, sweep_boxes, tree_type, sweep_hulls,
+		chunk_id, registry, sweep_boxes, tree_type,
 		contact_radius=_SOLID_CONTACT_RADIUS_1513):
-	"""Find exact tree contacts, sharing polygons within this motion query."""
-	_native = _native_geometry.trees(_native_sensor, chunk_id, registry,
+	"""Find exact tree contacts; None when the native index gives no answer."""
+	return _native_geometry.trees(_native_sensor, chunk_id, registry,
 		sweep_boxes, tree_type, contact_radius)
-	if _native is not None:
-		return _native
-	candidates = {}
-	isolated_hits = set()
-	seen = set()
-	for sweep_index, sweep_box in enumerate(sweep_boxes):
-		minimum_x, maximum_x, minimum_z, maximum_z = (
-			_box_xz_bounds(sweep_box))
-		minimum_x -= contact_radius
-		maximum_x += contact_radius
-		minimum_z -= contact_radius
-		maximum_z += contact_radius
-		for bin_key in _bin_keys_for_bounds(
-				minimum_x, maximum_x, minimum_z, maximum_z):
-			for item in registry.get('bins', {}).get(bin_key, ()):
-				item_index = int(item[0])
-				identity = (int(chunk_id), item_index, None)
-				if identity in seen:
-					continue
-				if (item[4] != tree_type or
-						not _normalized_filename(item[5])):
-					continue
-				# The polygon depends only on this immutable sweep slice, not
-				# the tree or chunk. Build it only when a candidate needs it;
-				# empty bins must not pay for an unused convex hull.
-				hull = sweep_hulls.get(sweep_index)
-				if hull is None:
-					hull = _tree_xz_zonotope_hull_1513(sweep_box)
-					sweep_hulls[sweep_index] = hull
-				if not _point_near_tree_hull_1513(
-						item[1], item[3], hull, contact_radius):
-					continue
-				seen.add(identity)
-				if _destructible_isolated_1513(chunk_id, item_index):
-					isolated_hits.add(identity)
-					continue
-				candidates[identity] = item
-	return candidates, isolated_hits
 
 
 def _vehicle_contact_box(pos, yaw, bbox, travel=0.0,
 		motion_yaw=None, pitch=0.0, roll=0.0):
-	"""Return the complete current hull plus only this frame's real travel."""
-	_native = _native_geometry.vehicle_box(_native_sensor, pos, yaw, bbox,
+	"""Return the complete current hull plus only this frame's real travel.
+
+	None when the native index gives no answer; the caller then identifies
+	nothing in this sweep.
+	"""
+	return _native_geometry.vehicle_box(_native_sensor, pos, yaw, bbox,
 		travel, motion_yaw, pitch, roll)
-	if _native is not None:
-		return _native
-	import math
-	minimum, maximum = bbox[:2]
-	travel = float(travel)
-	minimum_x = float(minimum[0])
-	maximum_x = float(maximum[0])
-	minimum_forward = float(minimum[2])
-	maximum_forward = float(maximum[2])
-	center_x = (minimum_x + maximum_x) * 0.5
-	body_half_width = (
-		float(maximum[0]) - float(minimum[0])) * 0.5
-	center_forward = (minimum_forward + maximum_forward) * 0.5
-	body_half_forward = (
-		float(maximum[2]) - float(minimum[2])) * 0.5
-	if motion_yaw is None:
-		travel_yaw = float(yaw) if travel >= 0.0 else float(yaw) + math.pi
-	else:
-		travel_yaw = float(motion_yaw)
-	travel_distance = abs(travel)
-	travel_x = math.sin(travel_yaw) * travel_distance
-	travel_z = math.cos(travel_yaw) * travel_distance
-	right, up, forward_axis = _vehicle_pose_axes(yaw, pitch, roll)
-	center_up = (float(minimum[1]) + float(maximum[1])) * 0.5
-	body_half_y = (float(maximum[1]) - float(minimum[1])) * 0.5
-	center = (
-		pos.x + right[0] * center_x + up[0] * center_up +
-		forward_axis[0] * center_forward + travel_x * 0.5,
-		pos.y + right[1] * center_x + up[1] * center_up +
-		forward_axis[1] * center_forward,
-		pos.z + right[2] * center_x + up[2] * center_up +
-		forward_axis[2] * center_forward + travel_z * 0.5)
-	half_axes = (
-		# Keep the three physical body axes and frame translation independent.
-		tuple(value * body_half_width for value in right),
-		tuple(value * body_half_y for value in up),
-		tuple(value * body_half_forward for value in forward_axis))
-	if travel_distance:
-		half_axes += ((travel_x * 0.5, 0.0, travel_z * 0.5),)
-	return center, half_axes
 
 
 @observed('destructible.intersections')
 def _catalog_intersections(world_boxes, vehicle_box):
-	_native = _native_geometry.intersections(
+	"""Return the world boxes one vehicle sweep intersects.
+
+	None when the native index gives no answer: no box is placed in the sweep.
+	"""
+	return _native_geometry.intersections(
 		_native_sensor, world_boxes, vehicle_box)
-	if _native is not None:
-		return _native
-	result = []
-	for world_box in world_boxes:
-		if not _boxes_intersect(vehicle_box, world_box):
-			continue
-		result.append(world_box)
-	return result
 
 
 def _fragile_may_retain_native_collision_1513(chunkID, itemIndex):
@@ -3485,62 +3174,31 @@ def clear_local_prediction(token):
 
 @observed('destructible.contact_candidates')
 def _catalog_contact_candidates(vehicle_box, contact_box=None, grouped=False):
+	"""Return the registered catalog boxes one hull sweep reaches.
+
+	None when the native index gives no answer: nothing in the sweep is
+	identified.
+	"""
 	diagnostic = current_combat()
 	if diagnostic is not None:
 		diagnostic.geometry('destructible_contact_box', vehicle_box)
-	instances = globals().get('g_offh_destr_instances', {})
-	contact_bins = globals().get('g_offh_destr_contact_bins', {})
 	bounds = _box_xz_bounds(vehicle_box)
 	receipt_key = _bin_rectangle_signature_1513(bounds)
 	if _empty_contact_receipt_valid_1513(receipt_key):
 		return ([], {}) if grouped else []
 	_native = _native_geometry.catalog(_native_sensor, vehicle_box, contact_box)
-	if _native is not None:
-		candidates, groups, members, duplicates, had_members = _native
-		combat_count('destructible_contact_bin_items', members)
-		combat_count('destructible_contact_duplicate_bin_item', duplicates)
-		if not had_members:
-			_receipt_cache_put_1513(
-				'g_offh_destr_empty_contact_receipts', receipt_key,
-				{'cell_signature': _spatial_cell_signature_1513((receipt_key,))},
-				_EMPTY_CONTACT_RECEIPT_LIMIT)
-		combat_count('destructible_contact_candidates', len(candidates))
-		return (candidates, groups) if grouped else candidates
-	candidates = []
-	seen = set()
-	had_members = False
-	for bin_key in _bin_keys_for_bounds(*bounds):
-		members = contact_bins.get(bin_key, ())
-		if members:
-			had_members = True
-		for chunk_id, item_index in sorted(members):
-			combat_count('destructible_contact_bin_items')
-			identity = (int(chunk_id), int(item_index))
-			if _destructible_isolated_1513(*identity):
-				continue
-			if identity in seen:
-				combat_count('destructible_contact_duplicate_bin_item')
-				continue
-			seen.add(identity)
-			instance = instances.get(identity)
-			if instance is None:
-				continue
-			for world_box in _catalog_intersections(
-					instance['boxes'], vehicle_box):
-				mat_kind = (world_box[2]
-					if instance['kind'] == 'structure' else None)
-				candidate = identity + (mat_kind,
-					_instance_descriptor_filename_1513(instance),
-					instance['kind'], instance['item_scale'], world_box[0])
-				if candidate not in candidates:
-					candidates.append(candidate)
+	if _native is None:
+		return None
+	candidates, groups, members, duplicates, had_members = _native
+	combat_count('destructible_contact_bin_items', members)
+	combat_count('destructible_contact_duplicate_bin_item', duplicates)
 	if not had_members:
 		_receipt_cache_put_1513(
 			'g_offh_destr_empty_contact_receipts', receipt_key,
 			{'cell_signature': _spatial_cell_signature_1513((receipt_key,))},
 			_EMPTY_CONTACT_RECEIPT_LIMIT)
 	combat_count('destructible_contact_candidates', len(candidates))
-	return (candidates, None) if grouped else candidates
+	return (candidates, groups) if grouped else candidates
 
 
 def _synthetic_mat_info(candidate, math_module):
@@ -3713,7 +3371,7 @@ def prepare_navigation_collision_filter(start, end):
 	introduced. Material-only filtering cannot distinguish a train from a fence.
 	"""
 	def keep_surface(*surface):
-		if (len(surface) != 4 or
+		if (len(surface) != 4 or not _native_geometry.available() or
 				not all(type(value) in _INTEGER_TYPES for value in surface)):
 			return True
 		if _DESTRUCTIBLE_MAT_KIND_MIN_1513 <= surface[0] < _STRUCTURE_MAT_KIND_MAX_1513:
@@ -3755,7 +3413,7 @@ def _planning_clear_destructible_surfaces_1513(spaceID, segment_start,
 def _soft_static_original_filter_1513(excluded_keys):
 	"""Skip only the named original materials, never replacement or backing BSP."""
 	def keep_original(*surface):
-		if (len(surface) != 4 or
+		if (len(surface) != 4 or not _native_geometry.available() or
 				not all(type(value) in _INTEGER_TYPES for value in surface) or
 				not 71 <= surface[0] <= 86):
 			return True
@@ -3783,6 +3441,13 @@ def _catalog_soft_static_path(spaceID, segment_start, segment_end,
 	native recast budget instead returns ``'deferred'`` so the caller can avoid
 	caching a false hard wall.
 	"""
+	if not _native_geometry.available():
+		# The disabled index identifies and crushes nothing; every surface on
+		# this ray stays solid.
+		if trace is not None:
+			trace.update(classification='hard',
+				reason='destructible_index_unavailable')
+		return False
 	if ignore_destructibles and not require_pending_first:
 		remaining = _planning_clear_destructible_surfaces_1513(
 			spaceID, segment_start, segment_end, collision, recast_budget, trace)
@@ -3934,17 +3599,13 @@ def _broken_collision_filter(members, accepted_trees=()):
 	broken = set()
 	if member_ids:
 		authority = _get_destr_authority()
-		# The production authority always exposes its accepted-key ledger.  Keep
-		# injected compatibility/test seams fail-closed instead of guessing from an
-		# ``is_destroyed`` result that cannot enumerate structure materials.
-		if callable(getattr(authority, 'destroyed_keys', None)):
-			for chunk_id, item_index in member_ids:
-				for mat_kind in _broken_item_materials_1513(
-						authority, chunk_id).get(int(item_index), ()):
-					broken.add((int(chunk_id), int(item_index), mat_kind))
-			broken.update(key for key in
-				globals().get('g_offh_destr_speculative', set())
-				if key[:2] in member_ids)
+		for chunk_id, item_index in member_ids:
+			for mat_kind in _broken_item_materials_1513(
+					authority, chunk_id).get(int(item_index), ()):
+				broken.add((int(chunk_id), int(item_index), mat_kind))
+		broken.update(key for key in
+			globals().get('g_offh_destr_speculative', set())
+			if key[:2] in member_ids)
 	accepted_trees = accepted_trees or ()
 	if not broken and not accepted_trees:
 		return None
@@ -3953,6 +3614,8 @@ def _broken_collision_filter(members, accepted_trees=()):
 		# #1513 passes (matKind, collFlags, itemIndex, chunkID).  Keeping
 		# every unrecognised surface means a backing wall is still returned by
 		# the same native query after the broken skin is skipped.
+		if not _native_geometry.available():
+			return True
 		try:
 			identity = (int(hit[3]), int(hit[2]))
 		except (IndexError, TypeError, ValueError, OverflowError):
@@ -3988,16 +3651,13 @@ def ground_collision_filter(x, z):
 	their exact native identity because their crowns have no catalog footprint.
 	"""
 	accepted_trees = _accepted_tree_collision_keys_1513()
-	if _destructible_catalog is None and not accepted_trees:
+	if ((_destructible_catalog is None and not accepted_trees) or
+			not _native_geometry.available()):
 		return None
 	contact_bins = globals().get('g_offh_destr_contact_bins')
 	members = (contact_bins.get(_destructible_bin_key(x, z))
 		if contact_bins else ())
 	return _broken_collision_filter(members, accepted_trees)
-
-
-_DEFAULT_CONTACT_BOUNDS = _bin_keys_for_bounds
-_DEFAULT_CONTACT_CELL = _destructible_bin_key
 
 
 @contextmanager
@@ -4012,18 +3672,15 @@ def collision_preparation_scope_1513():
 
 
 def _contact_members_for_bounds_1513(bounds):
-	batch = globals().get('g_offh_destr_spatial_mutation_batch', {})
-	if (not batch.get('global') and not batch.get('bin_keys') and
-			_bin_keys_for_bounds is _DEFAULT_CONTACT_BOUNDS and
-			_DESTRUCTIBLE_BIN_METRES == 8.0):
-		members = _native_geometry.contact_members(_native_sensor, bounds)
-		if members is not None:
-			combat_count('destructible_contact_members_native')
-			return members
-	members = set()
-	contact_bins = globals().get('g_offh_destr_contact_bins', {})
-	for key in _bin_keys_for_bounds(*bounds):
-		members.update(contact_bins.get(key, ()))
+	"""Return the registered identities whose broken skins a ray may skip.
+
+	The native index mirrors every registry mutation synchronously.  When it
+	gives no answer no skin is hidden, so every surface stays solid.
+	"""
+	members = _native_geometry.contact_members(_native_sensor, bounds)
+	if members is None:
+		return ()
+	combat_count('destructible_contact_members_native')
 	return members
 
 
@@ -4036,6 +3693,8 @@ def ground_filter_batch_1513():
 	cache = scope.setdefault('ground', {}) if isinstance(scope, dict) else {}
 	def query(x, z):
 		combat_count('destructible_ground_filter_queries')
+		if not _native_geometry.available():
+			return None
 		cell = _destructible_bin_key(x, z)
 		trees = _accepted_tree_collision_keys_1513()
 		key = (globals().get('g_offh_destr_runtime_space'),
@@ -4067,13 +3726,12 @@ def _live_broken_collision_filter_1513(members, accepted_trees=()):
 	if not members and not accepted_trees:
 		return None
 	authority = _get_destr_authority() if members else None
-	destroyed_keys = getattr(authority, 'destroyed_keys', None)
-	if members and not callable(destroyed_keys) and not accepted_trees:
-		return None
 	member_ids = frozenset((int(chunk_id), int(item_index))
 		for chunk_id, item_index in members)
 
 	def reject_broken_skin(*hit):
+		if not _native_geometry.available():
+			return True
 		try:
 			identity = (int(hit[3]), int(hit[2]))
 		except (IndexError, TypeError, ValueError, OverflowError):
@@ -4083,7 +3741,7 @@ def _live_broken_collision_filter_1513(members, accepted_trees=()):
 			return True
 		if identity in accepted_trees:
 			accepted = True
-		elif identity not in member_ids or not callable(destroyed_keys):
+		elif identity not in member_ids:
 			return True
 		else:
 			mat_kind = hit[0]
@@ -4118,7 +3776,8 @@ def prepare_horizontal_collision_filter(start, end):
 	"""
 	accepted_trees = _accepted_tree_collision_keys_1513()
 	combat_count('destructible_horizontal_filter_queries')
-	if _destructible_catalog is None and not accepted_trees:
+	if ((_destructible_catalog is None and not accepted_trees) or
+			not _native_geometry.available()):
 		return None
 	try:
 		bounds = (
@@ -4130,10 +3789,7 @@ def prepare_horizontal_collision_filter(start, end):
 		return None
 	scope = globals().get('g_offh_destr_collision_preparation_scope')
 	cache = None
-	if (isinstance(scope, dict) and
-			_bin_keys_for_bounds is _DEFAULT_CONTACT_BOUNDS and
-			_destructible_bin_key is _DEFAULT_CONTACT_CELL and
-			_get_destr_authority is _DEFAULT_DESTR_AUTHORITY):
+	if isinstance(scope, dict):
 		lower = _destructible_bin_key(bounds[0], bounds[2])
 		upper = _destructible_bin_key(bounds[1], bounds[3])
 		key = (globals().get('g_offh_destr_runtime_space'),
@@ -4174,6 +3830,7 @@ def _instance_motion_envelope_1513(instance):
 	The native merged BSP does not use the per-module damage box as its
 	geometry boundary. Keep the union in the authored basis, including shear,
 	and use it only to bound filtered native queries, never as a solid shape.
+	None for a degenerate basis or when the extension gives no answer.
 	"""
 	boxes = instance.get('boxes', ())
 	if not boxes:
@@ -4182,33 +3839,9 @@ def _instance_motion_envelope_1513(instance):
 	if cached is not None and cached[0] is boxes:
 		return cached[1]
 	native = _native_geometry.box_envelope(_native_sensor, boxes)
-	if native is not None:
-		if native[0] is None:
-			return None
-		envelope = tuple(native[0]) + (None,)
-		instance['_motion_envelope'] = (boxes, envelope)
-		return envelope
-	center, axes = boxes[0][:2]
-	normals = _box_face_axes(axes)
-	limits = []
-	for index, normal in enumerate(normals):
-		denominator = _vector_dot(normal, axes[index])
-		if abs(denominator) <= 1.0e-12:
-			return None
-		low, high = float('inf'), -float('inf')
-		for other_center, other_axes, unused_material in boxes:
-			delta = tuple(other_center[i] - center[i] for i in range(3))
-			mid = _vector_dot(normal, delta) / denominator
-			radius = sum(abs(_vector_dot(normal, axis) / denominator)
-				for axis in other_axes)
-			low, high = min(low, mid - radius), max(high, mid + radius)
-		limits.append((low, high))
-	new_center = tuple(center[i] + sum(axes[j][i] *
-		(limits[j][0] + limits[j][1]) * 0.5 for j in range(3))
-		for i in range(3))
-	new_axes = tuple(tuple(value * (high - low) * 0.5 for value in axis)
-		for axis, (low, high) in zip(axes, limits))
-	envelope = (new_center, new_axes, None)
+	if native is None or native[0] is None:
+		return None
+	envelope = tuple(native[0]) + (None,)
 	instance['_motion_envelope'] = (boxes, envelope)
 	return envelope
 
@@ -4216,7 +3849,7 @@ def _instance_motion_envelope_1513(instance):
 def _anonymous_original_surface_1513(surface):
 	# Compiled #1513 callbacks expose transient slots, not registered wires.
 	# Only material/flags survive a recast; never alias a real registered item.
-	if (len(surface) == 4 and
+	if (len(surface) == 4 and _native_geometry.available() and
 			all(type(value) in _INTEGER_TYPES for value in surface) and
 			71 <= surface[0] <= 86 and surface[1] & 0x80 and
 			(surface[3], surface[2]) not in
@@ -4229,79 +3862,18 @@ def _anonymous_original_surface_1513(surface):
 	return None
 
 
-def _projected_box_interval_1513(start, end, box):
-	"""Clip to the authored footprint, extruded along the model's own up axis."""
-	rows = _native_geometry.box_probe(_native_sensor, (box,),
-		start=start, end=end, flags=4)
-	if rows is not None:
-		return rows[0][2]
-	center, axes = box[:2]
-	entry, leave = 0.0, 1.0
-	normals = _box_face_axes(axes)
-	for index in (0, 2):
-		normal = normals[index]
-		radius = abs(_vector_dot(normal, axes[index]))
-		if radius <= 1.0e-12:
-			return None
-		value = _vector_dot(normal, (
-			start.x - center[0], start.y - center[1], start.z - center[2]))
-		delta = _vector_dot(normal, (
-			end.x - start.x, end.y - start.y, end.z - start.z))
-		if abs(delta) <= 1.0e-12:
-			if abs(value) > radius:
-				return None
-			continue
-		near, far = (-radius - value) / delta, (radius - value) / delta
-		entry, leave = max(entry, min(near, far)), min(leave, max(near, far))
-		if entry > leave:
-			return None
-	return entry, leave
-
-
-def _original_side_face_1513(normal, box):
-	"""A native original side is parallel to the model's authored up axis."""
-	if normal is None:
-		return False
-	up = box[1][1]
-	face = (normal.x, normal.y, normal.z)
-	length_squared = _vector_dot(up, up) * _vector_dot(face, face)
-	# The baked transform and native BSP normal round independently through
-	# float32. Reported parallel sides differ by up to 1.54e-6 after that
-	# round trip. This angular tolerance does not expand the owner footprint.
-	return (length_squared > 1.0e-12 and
-		_vector_dot(up, face) ** 2 <= 1.0e-10 * length_squared)
-
-
-_MOTION_SKIN_LAWS_1513 = (_point_in_world_box, _segment_world_box_interval,
-    _projected_box_interval_1513, _original_side_face_1513)
-
-
 class _MotionSkinWitnesses1513(object):
-    """Numeric witnesses owned by exactly one synchronous contact query."""
+    """Numeric witnesses owned by exactly one synchronous contact query.
+
+    A box without a native witness row proves nothing: it contains no point,
+    meets no ray and owns no side face, so its surface stays solid.
+    """
     def __init__(self, point, start, end, normal):
         self.point, self.start, self.end, self.normal = point, start, end, normal
         self.rows = {}
-        self.enabled = all(left is right for left, right in zip(
-            (_point_in_world_box, _segment_world_box_interval,
-             _projected_box_interval_1513, _original_side_face_1513),
-            _MOTION_SKIN_LAWS_1513))
 
     def prime(self, boxes):
-        if not self.enabled or type(boxes) not in (tuple, list):
-            return
-        missing = []
-        for box in boxes:
-            if id(box) in self.rows:
-                continue
-            # Cache only immutable numeric geometry. Mutable/custom protocols
-            # retain their evaluation order on the reference path.
-            if (type(box) is not tuple or len(box) < 2 or
-                    type(box[0]) is not tuple or type(box[1]) is not tuple or
-                    any(type(axis) is not tuple for axis in box[1]) or
-                    any(type(value) not in _INTEGER_TYPES + (float,)
-                        for vector in (box[0],) + box[1] for value in vector)):
-                return
-            missing.append(box)
+        missing = [box for box in boxes if id(box) not in self.rows]
         if not missing:
             return
         rows = _native_geometry.motion_witnesses(_native_sensor,
@@ -4312,23 +3884,23 @@ class _MotionSkinWitnesses1513(object):
 
     def inside(self, box):
         row = self.rows.get(id(box))
-        return bool(row[1][0]) if row is not None else _point_in_world_box(self.point, box)
+        return row is not None and bool(row[1][0])
 
     def interval(self, box):
         row = self.rows.get(id(box))
-        return row[1][1] if row is not None else _segment_world_box_interval(self.start, self.end, box)
+        return None if row is None else row[1][1]
 
     def footprint(self, box):
         row = self.rows.get(id(box))
-        return bool(row[1][3]) if row is not None else _projected_box_interval_1513(self.point, self.point, box) is not None
+        return row is not None and bool(row[1][3])
 
     def projected(self, box):
         row = self.rows.get(id(box))
-        return row[1][2] if row is not None else _projected_box_interval_1513(self.start, self.end, box)
+        return None if row is None else row[1][2]
 
     def side(self, box):
         row = self.rows.get(id(box))
-        return bool(row[1][4]) if row is not None else _original_side_face_1513(self.normal, box)
+        return row is not None and bool(row[1][4])
 
 
 def _owned_component_skin_1513(point, start, end, surfaces):
@@ -4361,14 +3933,12 @@ def _owned_component_skin_1513(point, start, end, surfaces):
 		boxes = instance['boxes']
 		if surface[0] not in set(box[2] for box in boxes):
 			continue
-		probes = None
-		if (_point_in_world_box is _DEFAULT_POINT_BOX_PROBE_1513 and
-				_segment_world_box_interval is _DEFAULT_SEGMENT_BOX_PROBE_1513):
-			probes = _native_geometry.box_probe(_native_sensor, boxes,
-				point, start, end, _CATALOG_POINT_EPSILON, 3)
-		containing = ([box for index, box in enumerate(boxes) if probes[index][0]]
-			if probes is not None else
-			[box for box in boxes if _point_in_world_box(point, box)])
+		probes = _native_geometry.box_probe(_native_sensor, boxes,
+			point, start, end, _CATALOG_POINT_EPSILON, 3)
+		if probes is None:
+			# Without a native containment proof this key stays solid.
+			continue
+		containing = [box for index, box in enumerate(boxes) if probes[index][0]]
 		if not containing:
 			continue
 		if authority is None:
@@ -4379,17 +3949,15 @@ def _owned_component_skin_1513(point, start, end, surfaces):
 		if (not containing or any(not broken(box) for box in containing) or
 				any(box[2] == surface[0] for box in containing)):
 			continue
-		intervals = ([probes[index][1] for index, box in enumerate(boxes)
-			if probes[index][0]] if probes is not None else
-			[_segment_world_box_interval(start, end, box) for box in containing])
+		intervals = [probes[index][1] for index, box in enumerate(boxes)
+			if probes[index][0]]
 		if any(interval is None for interval in intervals):
 			continue
 		local_limit = min(interval[1] for interval in intervals)
 		for index, box in enumerate(boxes):
 			if broken(box):
 				continue
-			interval = (probes[index][1] if probes is not None else
-				_segment_world_box_interval(start, end, box))
+			interval = probes[index][1]
 			if interval is not None and interval[1] * length >= (point - start).length:
 				local_limit = min(local_limit,
 					max(0.0, interval[0] - 2.0 * _SHOT_RAY_EPSILON / length))
@@ -4402,6 +3970,8 @@ def _owned_component_skin_1513(point, start, end, surfaces):
 
 def _compiled_motion_skin_1513(point, start, end, surfaces, normal=None):
 	"""Resolve anonymous original keys without conflating adjacent live owners."""
+	if not _native_geometry.available():
+		return None
 	component_skin = _owned_component_skin_1513(point, start, end, surfaces)
 	if component_skin is not None:
 		return component_skin
@@ -4664,7 +4234,8 @@ def sight_collision_filter():
 	hull filter.
 	"""
 	accepted_trees = _accepted_tree_collision_keys_1513()
-	if _destructible_catalog is None and not accepted_trees:
+	if ((_destructible_catalog is None and not accepted_trees) or
+			not _native_geometry.available()):
 		return None
 	reader = getattr(_get_destr_authority(), 'destroyed_identities', None)
 	members = set(reader()) if callable(reader) else set()
@@ -4698,10 +4269,14 @@ def take_ground_skip_count():
 
 
 def _unidentified_hull_contact_1513(unresolved, vehicle_box, authority):
-	"""Return whether an unidentified streamed model still fills the sweep."""
+	"""Return whether an unidentified streamed model still fills the sweep.
+
+	Only a native intersection places the model in this sweep. An unanswered
+	one names no contact; the native world collision keeps the model solid.
+	"""
 	for identity, boxes in unresolved:
 		chunk_id, item_index = identity
-		for world_box in _catalog_intersections(boxes, vehicle_box):
+		for world_box in _catalog_intersections(boxes, vehicle_box) or ():
 			if authority.is_destroyed(chunk_id, item_index, world_box[2]):
 				continue
 			return True
@@ -4711,13 +4286,19 @@ def _unidentified_hull_contact_1513(unresolved, vehicle_box, authority):
 @observed('destructible.hull_guard')
 def _catalog_hull_contact(pos, yaw, vel, td, dt=0.04,
 		motion_yaw=None, pitch=0.0, roll=0.0):
-	"""Cheap contact-bin guard for the copied player/Bot pose integrators."""
+	"""Cheap contact-bin guard for the copied player/Bot pose integrators.
+
+	A disabled index or an unanswered query identifies no contact; every
+	destructible then stays solid through the native world collision.
+	"""
 	bbox = _vehicle_body_bbox(td)
 	if _destructible_catalog is None or bbox is None:
 		return False
 	vehicle_box = _vehicle_swept_box(
 		pos, yaw, vel, bbox, _motion_travel_reach(vel, dt),
 		motion_yaw=motion_yaw, pitch=pitch, roll=roll)
+	if vehicle_box is None:
+		return False
 	if _catalog_contact_candidates(vehicle_box):
 		return True
 	# A receipt-reuse caller must not step past a model the full sweep already
@@ -4761,7 +4342,13 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 		dt=0.04, kinetic_speed=None, kinetic_commit=False, commit_enabled=True,
 		proposal_only=False, motion_yaw=None, pitch=0.0, roll=0.0,
 		travel_reach=None, spawn_overlap=False):
-	"""Resolve exact streamed OBB contact before committing local movement."""
+	"""Resolve exact streamed OBB contact before committing local movement.
+
+	A disabled index or an unanswered query identifies and crushes nothing:
+	the sweep is clear here and the native world collision alone keeps every
+	destructible solid.  Only a streamed model proved in the sweep whose
+	identity is unresolved still blocks.
+	"""
 	if spawn_overlap and (float(vel) != 0.0 or proposal_only):
 		raise ValueError('spawn overlap resolution is stationary and authority-only')
 	if proposal_only and not kinetic_commit:
@@ -4794,6 +4381,9 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 	vehicle_box = _vehicle_swept_box(
 		pos, yaw, vel, bbox, sweep_reach,
 		motion_yaw=motion_yaw, pitch=pitch, roll=roll)
+	if vehicle_box is None:
+		return _catalog_motion_result(
+			'clear', requires_commit=False if proposal_only else None)
 	# The visible player does not run the authority Bot scan that normally
 	# populates the live item registry.  Admit only checksum-pinned wires in the
 	# current hull bins through the same read-only native validation as shells.
@@ -4802,8 +4392,9 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 		pos, yaw, bbox, travel=float(vel) * max(0.0, float(dt)),
 		motion_yaw=motion_yaw, pitch=pitch, roll=roll)
 		if kinetic_speed is not None else None)
-	candidates, native_groups = _catalog_contact_candidates(
-		vehicle_box, contact_box, grouped=True)
+	contacts = (None if kinetic_speed is not None and contact_box is None else
+		_catalog_contact_candidates(vehicle_box, contact_box, grouped=True))
+	candidates, native_groups = ([], {}) if contacts is None else contacts
 	# An unidentified model is real geometry this sweep cannot name, destroy or
 	# publish.  #1513 keeps it solid, so the hull stops on it until a later tick
 	# resolves its identity and the ordinary crush law can decide.
@@ -4831,11 +4422,10 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 
 	for identity in sorted(grouped):
 		prepared = None
-		if native_groups is not None:
-			native_group = native_groups.get(identity)
-			if (native_group is not None and
-					instances.get(identity, {}).get('boxes') is native_group[1]):
-				prepared = native_group[0]
+		native_group = native_groups.get(identity)
+		if (native_group is not None and
+				instances.get(identity, {}).get('boxes') is native_group[1]):
+			prepared = native_group[0]
 		if prepared is None:
 			# A preceding descriptor/effect callback may invalidate a streamed
 			# instance. Re-read exactly that current geometry before admission.
@@ -4847,11 +4437,15 @@ def _catalog_motion_blocked(spaceID, pos, yaw, vel, td, now,
 					by_material, key=lambda value: -1 if value is None else value):
 				candidate = by_material[mat_kind]
 				kind = candidate[4]
+				# Only a native intersection proves exact hull contact; an
+				# unanswered query admits no directional-cap shortcut.
 				contact_candidate = (contact_box is not None and
 					kind in ('fragile', 'structure', 'falling') and
-					any(_boxes_intersect(contact_box, world_box)
-						for world_box in instances.get(identity, {}).get('boxes', ())
-						if (kind != 'structure' or world_box[2] == mat_kind)))
+					bool(_catalog_intersections(tuple(
+						world_box for world_box in
+						instances.get(identity, {}).get('boxes', ())
+						if kind != 'structure' or world_box[2] == mat_kind),
+						contact_box)))
 				prepared.append((candidate, contact_candidate))
 		active = []
 		for candidate, contact_candidate in prepared:
@@ -5578,9 +5172,6 @@ def _get_destr_authority():
 	return destructibles_authority
 
 
-_DEFAULT_DESTR_AUTHORITY = _get_destr_authority
-
-
 def set_event_sink(callback):
 	global _event_sink
 	if callback is not None and not callable(callback):
@@ -5949,79 +5540,15 @@ def _tree_motion_detail_1513(status, token=None, accepted_now=False,
 	}
 
 
-def _tree_motion_axis_samples_1513(minimum, maximum):
-	import math
-	minimum = float(minimum)
-	maximum = float(maximum)
-	span = maximum - minimum
-	segments = max(1, int(math.ceil(
-		span / (_DESTRUCTIBLE_CHUNK_METRES_1513 * 0.5))))
-	if segments > 32:
-		return None
-	return tuple(minimum + span * float(index) / float(segments)
-		for index in range(segments + 1))
-
-
-def _reference_tree_motion_required_chunks_1513(sweep_boxes):
-	"""Map only chunk cells intersected by the segmented sweep broadphase."""
-	import AreaDestructibles
-	import Math
-	mapper = getattr(AreaDestructibles, 'chunkIDFromPosition', None)
-	if not callable(mapper):
-		return 'hard', ()
-	chunk_ids = set()
-	for sweep_box in sweep_boxes:
-		minimum_x, maximum_x, minimum_z, maximum_z = _box_xz_bounds(
-			sweep_box)
-		minimum_x -= _SOLID_CONTACT_RADIUS_1513
-		maximum_x += _SOLID_CONTACT_RADIUS_1513
-		minimum_z -= _SOLID_CONTACT_RADIUS_1513
-		maximum_z += _SOLID_CONTACT_RADIUS_1513
-		x_values = _tree_motion_axis_samples_1513(minimum_x, maximum_x)
-		z_values = _tree_motion_axis_samples_1513(minimum_z, maximum_z)
-		if x_values is None or z_values is None:
-			return 'hard', ()
-		y = float(sweep_box[0][1])
-		for x in x_values:
-			for z in z_values:
-				try:
-					chunk_id = mapper(Math.Vector3(x, y, z))
-				except Exception:
-					return 'pending', ()
-				if chunk_id is None:
-					continue
-				if (isinstance(chunk_id, bool) or
-						not isinstance(chunk_id, _INTEGER_TYPES) or
-						int(chunk_id) < 0):
-					return 'hard', ()
-				chunk_ids.add(int(chunk_id))
-	if not chunk_ids:
-		return 'pending', ()
-	return 'ready', tuple(sorted(chunk_ids))
-
-
-
-_PINNED_TREE_CHUNK_LAWS_1513 = (_box_xz_bounds, _tree_motion_axis_samples_1513)
-
-
 def _tree_motion_required_chunks_1513(sweep_boxes):
-	"""Plan the same chunk set before the unchanged registry/effect owners."""
-	import AreaDestructibles
-	import Math
-	# There is no geometric computation for an empty builtin sweep. Avoid
-	# admission/FFI work while keeping the original mapper availability rule.
-	if type(sweep_boxes) in (tuple, list) and not sweep_boxes:
-		return ('pending' if callable(getattr(
-			AreaDestructibles, 'chunkIDFromPosition', None)) else 'hard'), ()
-	if ((_box_xz_bounds, _tree_motion_axis_samples_1513) ==
-			_PINNED_TREE_CHUNK_LAWS_1513):
-		result = _native_geometry.required_chunks(
-			_native_sensor, AreaDestructibles, Math, sweep_boxes)
-		if result is not None:
-			combat_count('destructible_required_chunks_native')
-			return result
-	combat_count('destructible_required_chunks_reference')
-	return _reference_tree_motion_required_chunks_1513(sweep_boxes)
+	"""Plan the chunk set one swept hull may touch before the registry owners.
+
+	None when the native plan gives no answer; it then names no chunk.
+	"""
+	result = _native_geometry.required_chunks(_native_sensor, sweep_boxes)
+	if result is not None:
+		combat_count('destructible_required_chunks_native')
+	return result
 
 
 def prewarm_tree_registry(spaceID, pos, yaw, td=None, now=None,
@@ -6064,10 +5591,17 @@ def _tree_motion_resolution_1513(
 		geometry_start, start_yaw, geometry_end, end_yaw)
 	sweep_boxes = _tree_pose_sweep_boxes_1513(
 		geometry_start, start_yaw, geometry_end, end_yaw, bbox, pivot_offset)
+	if sweep_boxes is None:
+		# An unanswered native sweep identifies no tree, so the native world
+		# collision alone decides this motion.  A commit names exact trees
+		# which can no longer be proved, so it stays a hard contact.
+		return ('hard' if requested_chunks else 'ready'), {}, set(), {}, set()
 	if not sweep_boxes:
 		return 'hard', {}, set(), {}, set()
+	required = _tree_motion_required_chunks_1513(sweep_boxes)
+	# An unanswered chunk plan names no chunk beyond those a commit names.
 	required_status, required_chunks = (
-		_tree_motion_required_chunks_1513(sweep_boxes))
+		('ready', ()) if required is None else required)
 	if required_status == 'hard':
 		return required_status, {}, set(), {}, set()
 	if required_status != 'ready':
@@ -6102,16 +5636,16 @@ def _tree_motion_resolution_1513(
 		return 'hard', {}, set(), chunk_status, set()
 	candidates = {}
 	isolated_hits = set()
-	# Geometry reuse ends with this query. A later proposal/commit, vehicle,
-	# pose or round always builds its own polygons and checks live tree state.
-	sweep_hulls = {}
 	for chunk_id in sorted(scan_chunks):
 		if chunk_status.get(chunk_id) != 'ready':
 			continue
-		chunk_candidates, chunk_isolated_hits = (
-			_tree_candidates_for_sweeps_1513(
-				chunk_id, state['chunks'][chunk_id], sweep_boxes, tree_type,
-				sweep_hulls))
+		chunk_result = _tree_candidates_for_sweeps_1513(
+			chunk_id, state['chunks'][chunk_id], sweep_boxes, tree_type)
+		if chunk_result is None:
+			# An unanswered tree query identifies no tree in this chunk; a
+			# commit naming one of its trees then fails as unproved.
+			continue
+		chunk_candidates, chunk_isolated_hits = chunk_result
 		candidates.update(chunk_candidates)
 		isolated_hits.update(chunk_isolated_hits)
 	if len(candidates) > _TREE_CONTACT_TOKEN_LIMIT_1513:
@@ -6564,6 +6098,10 @@ def _fell_trees_near(
 			if bbox is None:
 				bbox = ((-1.6, -1.0, -3.6), (1.6, 1.0, 3.6), None)
 			vehicle_box = _vehicle_swept_box(pos, yaw, vel, bbox)
+			if vehicle_box is None:
+				# Without a native hull box this scan proves no contact:
+				# nothing is felled and no empty receipt is stored.
+				return
 		_current_cid = AreaDestructibles.chunkIDFromPosition(
 			Math.Vector3(pos.x, pos.y, pos.z))
 		_receipt_key = None
@@ -6574,51 +6112,28 @@ def _fell_trees_near(
 			if _empty_proximity_receipt_valid_1513(
 					_receipt_key, mgr, _st['chunks']):
 				return
+		# #1513 chunks are 100 m squares.  Catalog instances can be non-uniformly
+		# scaled, so raw resource bounds cannot determine the origin reach.  Map
+		# the current chunk plus all eight neighbours through the native mapper.
+		# Registration-only tree prewarm deliberately uses the same neighbourhood:
+		# at 16 name probes per frame it starts the next chunk before contact rather
+		# than waiting 0.5-1 seconds after the vehicle crosses the boundary.
 		_native_neighbourhood = _native_geometry.neighbourhood(
-			_native_sensor, AreaDestructibles, pos, sin_y, cos_y, vel,
+			_native_sensor, pos, sin_y, cos_y, vel,
 			_destructible_catalog is not None or registration_only)
-		if _native_neighbourhood is not None:
-			_current_cid, _mapped_cid, _offset_rows = _native_neighbourhood
-			cids = set((_current_cid, _mapped_cid))
-			_prewarm_priority = {}
-			for _neighbour_cid, _forward, _lateral in _offset_rows:
-				cids.add(_neighbour_cid)
-				_prewarm_priority[_neighbour_cid] = max(
-					_prewarm_priority.get(_neighbour_cid,
-						(-float('inf'), -float('inf'))), (_forward, _lateral))
-			combat_count('destructible_neighbourhood_native')
-		else:
-			cids = set((_current_cid,))
-			_mapped_cid = AreaDestructibles.chunkIDFromPosition(
-				Math.Vector3(pos.x + sin_y * (6.0 if vel >= 0 else -6.0),
-					pos.y, pos.z + cos_y * (6.0 if vel >= 0 else -6.0)))
-			cids.add(_mapped_cid)
-			_prewarm_priority = {}
-			# #1513 chunks are 100 m squares.  Catalog instances can be non-uniformly
-			# scaled, so raw resource bounds cannot determine the origin reach.  Sample
-			# the current chunk plus all eight neighbours through the native mapper.
-			# Registration-only tree prewarm deliberately uses the same neighbourhood:
-			# at 16 name probes per frame it starts the next chunk before contact rather
-			# than waiting 0.5-1 seconds after the vehicle crosses the boundary.
-			if _destructible_catalog is not None or registration_only:
-				for _offset_x in (-_DESTRUCTIBLE_CHUNK_METRES_1513, 0.0,
-						_DESTRUCTIBLE_CHUNK_METRES_1513):
-					for _offset_z in (-_DESTRUCTIBLE_CHUNK_METRES_1513, 0.0,
-							_DESTRUCTIBLE_CHUNK_METRES_1513):
-						_neighbour_cid = AreaDestructibles.chunkIDFromPosition(
-							Math.Vector3(pos.x + _offset_x, pos.y,
-								pos.z + _offset_z))
-						cids.add(_neighbour_cid)
-						if _neighbour_cid is not None:
-							_forward_offset = (
-								_offset_x * sin_y + _offset_z * cos_y)
-							_lateral_offset = abs(
-								_offset_x * cos_y - _offset_z * sin_y)
-							_prewarm_priority[_neighbour_cid] = max(
-								_prewarm_priority.get(
-									_neighbour_cid,
-									(-float('inf'), -float('inf'))),
-								(_forward_offset, -_lateral_offset))
+		if _native_neighbourhood is None:
+			# Without the native chunk map nothing is registered or felled this
+			# scan; every destructible stays solid in the native world sweep.
+			return
+		_current_cid, _mapped_cid, _offset_rows = _native_neighbourhood
+		cids = set((_current_cid, _mapped_cid))
+		_prewarm_priority = {}
+		for _neighbour_cid, _forward, _lateral in _offset_rows:
+			cids.add(_neighbour_cid)
+			_prewarm_priority[_neighbour_cid] = max(
+				_prewarm_priority.get(_neighbour_cid,
+					(-float('inf'), -float('inf'))), (_forward, _lateral))
+		combat_count('destructible_neighbourhood_native')
 		cids.discard(None)
 		instances = globals().setdefault('g_offh_destr_instances', {})
 		contact_bins = globals().setdefault(
@@ -6643,9 +6158,7 @@ def _fell_trees_near(
 				1 if cid == _current_cid else 2,
 				-_prewarm_priority.get(cid, (0.0, 0.0))[0],
 				-_prewarm_priority.get(cid, (0.0, 0.0))[1], cid))
-		_tree_vehicle_box = None
 		_native_body_pose = None
-		_tree_sweep_hulls = {}
 		for cid in _cid_order:
 			combat_count('destructible_body_chunks')
 			if _destructible_isolated_1513(cid):
@@ -7016,8 +6529,8 @@ def _fell_trees_near(
 			if not registry['count']:
 				continue
 			if abs(vel) < 1.0 and not _st['publish_pending']:
-				# Both the reference law and Store::body require >= 1 m/s to
-				# fell a tree/pole. Keep streaming registration above, but avoid
+				# Store::body requires >= 1 m/s to fell a tree/pole. Keep
+				# streaming registration above, but avoid
 				# preparing/querying every ready chunk for an ineligible body.
 				# Do not mint an empty-space receipt: these items can become
 				# contacts immediately when the vehicle accelerates.
@@ -7029,81 +6542,29 @@ def _fell_trees_near(
 			# Accepted whole-item destruction is monotonic in this chunk
 			# lifetime. Retire it before native proximity accounting, not after
 			# it repeatedly defeats empty-cell receipts for every nearby Bot.
-			_authority = (_get_destr_authority()
-				if _get_destr_authority is _DEFAULT_DESTR_AUTHORITY else None)
-			_reader = getattr(_authority, 'destroyed_keys', None)
 			_retired = tuple(sorted(int(item) for item, material in
-				(_reader(cid) if callable(_reader) else ()) if material is None and
+				_get_destr_authority().destroyed_keys(cid) if material is None and
 				(cid, item) not in _st['publish_pending']))
 			_body_options = {'prepared_pose': _native_body_pose}
 			if _retired:
 				_body_options['retired'] = _retired
 			_native_body = _native_geometry.body(_native_sensor, cid, registry,
 				pos, yaw, vel, bbox, vehicle_box, **_body_options)
-			if _native_body is not None:
-				_nearby, _nearby_count, _has_nearby = _native_body
-				combat_count('destructible_nearby_items', _nearby_count)
-				_found_nearby = _found_nearby or _has_nearby
-			else:
-				if _tree_vehicle_box is None:
-					_tree_vehicle_box = vehicle_box
-				_tree_candidates, unused_tree_isolated_hits = (
-					_tree_candidates_for_sweeps_1513(
-						cid, registry, (_tree_vehicle_box,),
-						AreaDestructibles.DESTR_TYPE_TREE, _tree_sweep_hulls, 0.0))
-				_tree_candidate_keys = set(_tree_candidates)
-				_nearby = _nearby_destructibles(registry, pos, vehicle_box)
+			if _native_body is None:
+				# The native index did not answer for this chunk: fell nothing
+				# and store no empty receipt; its items stay solid.
+				_found_nearby = True
+				continue
+			_nearby, _nearby_count, _has_nearby = _native_body
+			combat_count('destructible_nearby_items', _nearby_count)
+			_found_nearby = _found_nearby or _has_nearby
 			for (_ti, _tx, _ty, _tz, _ttyp, _tfn, _thp, _tmass,
 					_world_boxes, _contact_radius) in _nearby:
 				if _ti in _retired:
 					continue
 				_mat_kind = None
-				if _native_body is not None:
-					if _destructible_isolated_1513(cid, _ti):
-						continue
-				else:
-					# Catalog boxes below never fell by proximity. They remain solid
-					# in the motion/contact seam, but cannot invalidate this scan's
-					# empty tree/pole receipt. Keep all potentially fallable items,
-					# including ones outside this pose or below the speed threshold.
-					if not (_world_boxes and _ttyp in (
-							AreaDestructibles.DESTR_TYPE_FRAGILE,
-							structure_type,
-							AreaDestructibles.DESTR_TYPE_FALLING_ATOM)):
-						_found_nearby = True
-					if _destructible_isolated_1513(cid, _ti):
-						continue
-					dx = _tx - pos.x; dz = _tz - pos.z
-					_origin_radius = (
-						_DESTRUCTIBLE_ORIGIN_RADIUS + _contact_radius)
-					if dx * dx + dz * dz > _origin_radius * _origin_radius:
-						continue
-					_mat_kind = None
-					if (_world_boxes and _ttyp in (
-							AreaDestructibles.DESTR_TYPE_FRAGILE,
-							structure_type,
-							AreaDestructibles.DESTR_TYPE_FALLING_ATOM)):
-						# Fragile/structure catalog boxes register exact native
-						# identities for the anchored material probe.  They are not a
-						# collision event and must never destroy or permit movement on
-						# proximity alone.  Stock WGVehiclePhysics (when available) or
-						# the native solid ray below remains the contact authority.
-						continue
-					elif _ttyp == AreaDestructibles.DESTR_TYPE_TREE:
-						if abs(vel) < 1.0:
-							continue
-						if (cid, _ti, None) not in _tree_candidate_keys:
-							continue
-					else:
-						if abs(vel) < 1.0:
-							continue
-						fwd = dx * sin_y + dz * cos_y
-						lat = dx * cos_y - dz * sin_y
-						# This scan has no integration interval; only the occupied
-						# body can prove contact, in either travel direction.
-						if not (bbox[0][0] <= lat <= bbox[1][0] and
-								bbox[0][2] <= fwd <= bbox[1][2]):
-							continue
+				if _destructible_isolated_1513(cid, _ti):
+					continue
 				_key = ((cid, _ti, _mat_kind) if _mat_kind is not None
 					else (cid, _ti))
 				if _key in _st['felled']:
@@ -7678,6 +7139,9 @@ def _try_destroy_solid_hit(spaceID, segment_start, hit_pt, surf_normal,
 	# direction. Both paths share a strict same-contact descriptor gate before
 	# native destruction is attempted.
 	import BigWorld
+	if not _native_geometry.available():
+		# The disabled index crushes nothing: the contact stays solid.
+		return False
 	try:
 		_normal = type(surf_normal)(
 			surf_normal.x, surf_normal.y, surf_normal.z)
@@ -8022,11 +7486,8 @@ def _recover_shot_material_1513(measured, bigworld, spaceID, start, end,
 
 
 def shot_world_distance(bigworld, spaceID, start_pos, end_pos, dir_vec,
-		shot=None, diagnostic=None):
+		shot, diagnostic=None):
 	"""Keep bounded actual ray/material/destruction evidence on typed results."""
-	if shot is None:
-		return _shot_world_distance_impl_1513(bigworld, spaceID, start_pos,
-			end_pos, dir_vec, shot, diagnostic)
 	evidence = []
 	def point(value):
 		return [float(value[index]) for index in (0, 1, 2)]
@@ -8077,17 +7538,15 @@ def shot_world_distance(bigworld, spaceID, start_pos, end_pos, dir_vec,
 			return value
 	result = _shot_world_distance_impl_1513(bigworld, spaceID, start_pos,
 		end_pos, dir_vec, shot, Observer())
-	if isinstance(result, dict):
-		result['collision_evidence'] = evidence
+	result['collision_evidence'] = evidence
 	return result
 
 
 def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_vec,
-		shot=None, diagnostic=None):
+		shot, diagnostic=None):
 	"""Resolve the first native or exact-catalog destructible on a shell ray.
 
-	Passing a shot opts into typed traversal metadata.  Omitting it preserves the
-	legacy float contract for diagnostics and old fixtures.
+	Every result carries the typed traversal metadata of this shot.
 	"""
 	import math
 	def measured(stage, function, *args):
@@ -8112,7 +7571,7 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 			spaceID, start_pos,
 			world_collision[0] + dir_vec.scale(0.3),
 			world_collision[0], lambda *unused: False)
-		if (_destructible_catalog is not None and shot is not None and
+		if (_destructible_catalog is not None and
 				_shot_kind_1513(shot) in ('HIGH_EXPLOSIVE', 'ARMOR_PIERCING_HE')):
 			mat_info = _recover_shot_material_1513(measured, bigworld, spaceID,
 				start_pos, end_pos, world_collision, mat_info, surface_filter, diagnostic)
@@ -8162,48 +7621,40 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 				spaceID, start_pos, end_pos, 128, surface_filter)
 			continue
 		if destruction_accepted:
-			if shot is not None:
-				desc = accepted_descriptor
-				item_scale = _registered_item_scale_1513(
-					decoded[2], decoded[3], decoded[5])
-				health = _scaled_shot_through_health_1513(
-					desc, decoded[4], item_scale)
-				can_continue = (_shot_kind_1513(shot) in _SHOT_AP_KINDS_1513 and
-					health is not None and health <= _SHOT_THROUGH_MAX_HP_1513)
-				if can_continue:
-					registered_exit = _registered_shot_exit_1513(
-						decoded[2], decoded[3], decoded[4], decoded[5],
-						start_pos, end_pos, decoded[0])
-					if registered_exit is None:
-						if _destructible_catalog is not None:
-							# The item is gone; only its exact exit is unknown.
-							# Prove the next surface instead of ending an
-							# admitted shot on debris.
-							continue_from = _shot_broken_surface_advance_1513(
-								measured, bigworld, spaceID, start_pos,
-								end_pos,
-								_broken_shot_surface_key_1513(
-									decoded[2], decoded[3], decoded[4]),
-								world_dist, ignored_surfaces, surface_filter)
-						else:
-							continue_from = world_dist + 0.6
+			desc = accepted_descriptor
+			item_scale = _registered_item_scale_1513(
+				decoded[2], decoded[3], decoded[5])
+			health = _scaled_shot_through_health_1513(
+				desc, decoded[4], item_scale)
+			can_continue = (_shot_kind_1513(shot) in _SHOT_AP_KINDS_1513 and
+				health is not None and health <= _SHOT_THROUGH_MAX_HP_1513)
+			if can_continue:
+				registered_exit = _registered_shot_exit_1513(
+					decoded[2], decoded[3], decoded[4], decoded[5],
+					start_pos, end_pos, decoded[0])
+				if registered_exit is None:
+					if _destructible_catalog is not None:
+						# The item is gone; only its exact exit is unknown.
+						# Prove the next surface instead of ending an
+						# admitted shot on debris.
+						continue_from = _shot_broken_surface_advance_1513(
+							measured, bigworld, spaceID, start_pos,
+							end_pos,
+							_broken_shot_surface_key_1513(
+								decoded[2], decoded[3], decoded[4]),
+							world_dist, ignored_surfaces, surface_filter)
 					else:
-						continue_from = (registered_exit +
-							_SHOT_RAY_EPSILON)
-					return _typed_shot_result_1513(
-						99999.0, piercing_loss=_SHOT_THROUGH_MIN_REDUCTION_1513,
-						continue_from=continue_from, loss_distance=world_dist)
+						continue_from = world_dist + 0.6
+				else:
+					continue_from = (registered_exit +
+						_SHOT_RAY_EPSILON)
 				return _typed_shot_result_1513(
-					world_dist, stop_distance=world_dist,
-					stopped_by_destructible=True,
-					stop_reason=_shot_through_refusal_1513(shot, health))
-			# Destructible broken by the shell: re-cast past the debris.
-			second = measured('native.projectile.world',
-				bigworld.wg_collideSegment,
-				spaceID, world_collision[0] + dir_vec.scale(0.6),
-				end_pos, 128)
-			return ((second[0] - start_pos).length
-				if second is not None else 99999.0)
+					99999.0, piercing_loss=_SHOT_THROUGH_MIN_REDUCTION_1513,
+					continue_from=continue_from, loss_distance=world_dist)
+			return _typed_shot_result_1513(
+				world_dist, stop_distance=world_dist,
+				stopped_by_destructible=True,
+				stop_reason=_shot_through_refusal_1513(shot, health))
 		break
 	if world_collision is None:
 		world_dist = 99999.0
@@ -8246,19 +7697,17 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 			spaceID, start_pos, end_pos,
 			world_dist if world_collision is not None else None, diagnostic=diagnostic)
 	if catalog_hit is None:
-		return (_typed_shot_result_1513(
+		return _typed_shot_result_1513(
 			world_dist, stop_distance=(world_dist
 				if world_collision is not None else None),
 			stop_reason=('catalog_miss'
 				if world_collision is not None else None))
-			if shot is not None else world_dist)
 	if catalog_hit['ambiguous']:
 		ambiguous_distance = float(catalog_hit['distance'])
-		return (_typed_shot_result_1513(
+		return _typed_shot_result_1513(
 			ambiguous_distance, stop_distance=ambiguous_distance,
 			stopped_by_destructible=True,
 			stop_reason='catalog_ambiguous')
-			if shot is not None else ambiguous_distance)
 
 	candidate = catalog_hit['candidate']
 	chunk_id, item_index, mat_kind, unused_filename, kind = candidate[:5]
@@ -8270,60 +7719,46 @@ def _shot_world_distance_impl_1513(bigworld, spaceID, start_pos, end_pos, dir_ve
 		candidate[3], item_index, chunk_id)
 	if not measured('native.projectile.destroy', _try_destroy_destructible,
 			spaceID, mat_info, shot_yaw, 12.0, True):
-		return (_typed_shot_result_1513(
+		return _typed_shot_result_1513(
 			world_dist, stop_distance=(world_dist
 				if world_collision is not None else None),
 			stop_reason=('native_reject'
 				if world_collision is not None else None))
-			if shot is not None else world_dist)
-	if shot is not None:
-		import AreaDestructibles
-		desc = _runtime_material_descriptor_1513(
-			AreaDestructibles, candidate[3], chunk_id, item_index)
-		if _shot_transparent_pole_1513(desc, candidate[3]):
-			# Advance only past the contact, not the whole conservative OBB.
-			# The authority now marks this exact prop broken; the next chord
-			# still tests walls/vehicles even if they overlap its bounding box.
-			return _typed_shot_result_1513(
-				99999.0, continue_from=(catalog_hit['distance'] +
-					_SHOT_RAY_EPSILON))
-		health = _scaled_shot_through_health_1513(
-			desc, mat_kind, candidate[5])
-		can_continue = (_shot_kind_1513(shot) in _SHOT_AP_KINDS_1513 and
-			health is not None and health <= _SHOT_THROUGH_MAX_HP_1513)
-		if can_continue:
-			if catalog_hit.get('exit_proved', True):
-				continue_from = (catalog_hit['exit_distance'] +
-					_SHOT_RAY_EPSILON)
-			else:
-				# Same law as the native material path: an item this shell
-				# just removed may not end the shot merely because its OBB
-				# exit was unavailable.
-				continue_from = _shot_broken_surface_advance_1513(
-					measured, bigworld, spaceID, start_pos, end_pos,
-					_broken_shot_surface_key_1513(
-						chunk_id, item_index, mat_kind),
-					catalog_hit['distance'], ignored_surfaces, surface_filter)
-			return _typed_shot_result_1513(
-				99999.0, piercing_loss=_SHOT_THROUGH_MIN_REDUCTION_1513,
-				continue_from=continue_from,
-				loss_distance=catalog_hit['distance'])
+	import AreaDestructibles
+	desc = _runtime_material_descriptor_1513(
+		AreaDestructibles, candidate[3], chunk_id, item_index)
+	if _shot_transparent_pole_1513(desc, candidate[3]):
+		# Advance only past the contact, not the whole conservative OBB.
+		# The authority now marks this exact prop broken; the next chord
+		# still tests walls/vehicles even if they overlap its bounding box.
 		return _typed_shot_result_1513(
-			catalog_hit['distance'], stop_distance=catalog_hit['distance'],
-			stopped_by_destructible=True,
-			stop_reason=_shot_through_refusal_1513(shot, health))
-	# Re-cast beyond the proved OBB just like the legacy material path.  This
-	# lets a shell continue after a dynamic-only prop while a surviving static
-	# backing remains authoritative for structures during native replacement.
-	if not catalog_hit.get('exit_proved', True):
-		return catalog_hit['distance']
-	recast_distance = catalog_hit['exit_distance'] + _SHOT_RAY_EPSILON
-	recast_start = start_pos + dir_vec.scale(recast_distance)
-	second = measured('native.projectile.world',
-		bigworld.wg_collideSegment,
-		spaceID, recast_start, end_pos, 128)
-	return ((second[0] - start_pos).length
-		if second is not None else 99999.0)
+			99999.0, continue_from=(catalog_hit['distance'] +
+				_SHOT_RAY_EPSILON))
+	health = _scaled_shot_through_health_1513(
+		desc, mat_kind, candidate[5])
+	can_continue = (_shot_kind_1513(shot) in _SHOT_AP_KINDS_1513 and
+		health is not None and health <= _SHOT_THROUGH_MAX_HP_1513)
+	if can_continue:
+		if catalog_hit.get('exit_proved', True):
+			continue_from = (catalog_hit['exit_distance'] +
+				_SHOT_RAY_EPSILON)
+		else:
+			# Same law as the native material path: an item this shell
+			# just removed may not end the shot merely because its OBB
+			# exit was unavailable.
+			continue_from = _shot_broken_surface_advance_1513(
+				measured, bigworld, spaceID, start_pos, end_pos,
+				_broken_shot_surface_key_1513(
+					chunk_id, item_index, mat_kind),
+				catalog_hit['distance'], ignored_surfaces, surface_filter)
+		return _typed_shot_result_1513(
+			99999.0, piercing_loss=_SHOT_THROUGH_MIN_REDUCTION_1513,
+			continue_from=continue_from,
+			loss_distance=catalog_hit['distance'])
+	return _typed_shot_result_1513(
+		catalog_hit['distance'], stop_distance=catalog_hit['distance'],
+		stopped_by_destructible=True,
+		stop_reason=_shot_through_refusal_1513(shot, health))
 
 
 def registry_counts():

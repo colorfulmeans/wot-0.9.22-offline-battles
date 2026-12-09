@@ -18,8 +18,9 @@ PyObject *contact_pair_result(const std::array<double,2> &value) {
 PyObject *WOT_CDECL contact_roster(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(contact_roster);
     try {
-        require_sequence(args,4,true);PyObject **input=items(args);
+        require_sequence(args,5,true);PyObject **input=items(args);
         require_sequence(input[0],0);require_sequence(input[1],0);require_sequence(input[3],0);
+        require_sequence(input[4],0);
         const double dt=finite_number(input[2]);
         std::vector<int64_t> owners;std::set<int64_t> owner_ids;
         owners.reserve(static_cast<size_t>(size(input[1])));
@@ -33,6 +34,15 @@ PyObject *WOT_CDECL contact_roster(PyObject *,PyObject *args) {
         for (Py_ssize_t index=0;index<size(input[3]);++index) {
             PyObject *value=items(input[3])[index];require_sequence(value,2,true);
             previous.emplace_back(identity(items(value)[0]),identity(items(value)[1]));
+        }
+        // Roof contacts proved by the caller: (low id, high id) pairs.
+        std::vector<offline_contact::IdPair> stacked;
+        stacked.reserve(static_cast<size_t>(size(input[4])));
+        for (Py_ssize_t index=0;index<size(input[4]);++index) {
+            PyObject *value=items(input[4])[index];require_sequence(value,2,true);
+            const auto low=identity(items(value)[0]),high=identity(items(value)[1]);
+            if (low>=high) throw Unsupported();
+            stacked.emplace_back(low,high);
         }
         std::vector<offline_contact::Body> bodies;bodies.reserve(static_cast<size_t>(size(input[0])));
         for (Py_ssize_t index=0;index<size(input[0]);++index) {
@@ -64,7 +74,7 @@ PyObject *WOT_CDECL contact_roster(PyObject *,PyObject *args) {
             }
             bodies.push_back(body);
         }
-        const auto rows=profile.run(offline_contact::resolve,bodies,owners,dt,previous);
+        const auto rows=profile.run(offline_contact::resolve,bodies,owners,dt,previous,stacked);
         OwnedTuple result(rows.size());
         for (size_t index=0;index<rows.size();++index) {
             const auto &value=rows[index];OwnedTuple row(8),retained(value.retained_contacts.size()),ram(value.ram_candidates.size());
@@ -86,5 +96,5 @@ PyObject *WOT_CDECL contact_roster(PyObject *,PyObject *args) {
             row.set(6,retained.release());row.set(7,ram.release());result.set(index,row.release());
         }
         return result.release();
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
+    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return rejected();}
 }

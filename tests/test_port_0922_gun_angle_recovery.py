@@ -5,13 +5,19 @@ import math
 import unittest
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class GunAngleRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
-        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        native_host.open_simulation(self, self.runtime)
         self.state = dict(id=11, slot=1, team=2, x=0., y=0., z=0., yaw=0.,
                           pitch=.45, roll=0., profile={'class_tag': 'mediumTank'},
                           route={'id': 'lane', 'waypoints': [(0., -40.), (0., 90.)]})
@@ -214,7 +220,8 @@ class GunAngleRecoveryTests(unittest.TestCase):
                 (10., True, ()) if include_sources else (10., True) for pair in pairs),
             'actors': {}, 'contact': lambda *unused: (10., True)})()
         key = (2, 'human', 2)
-        runtime._renew_team_spot(key, 1.)
+        # A ten-second team spot from 1 s, as the native control writes it.
+        runtime._spot_until[key] = 11.
         pose = dict(x=0., y=0., z=100., position=(0., 0., 100.), team=1)
         runtime._visible_target_poses[key] = pose
         aggregate = {key: (True, {11, 12}, dict(pose), set(), {11, 12})}
@@ -230,12 +237,12 @@ class GunAngleRecoveryTests(unittest.TestCase):
 
     def test_production_update_moves_off_unreachable_combat_hold(self):
         descriptor = harness._combat_descriptor()
-        runtime = self.fixture.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),
-            visibility_probe=lambda *unused: True, firing_lane_probe=lambda *unused: True,
+            firing_lane_probe=lambda *unused: True,
             baked_graph=harness._flat_open_graph())
         runtime.battle_start(self.fixture.start)
         state = runtime.states[11]

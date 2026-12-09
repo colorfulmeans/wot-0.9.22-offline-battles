@@ -3,6 +3,10 @@ import math
 from pathlib import Path
 import sys
 import unittest
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 ROOT = Path(__file__).resolve().parents[1]

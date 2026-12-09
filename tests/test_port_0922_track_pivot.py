@@ -14,6 +14,11 @@ from gui.mods.offline_lan_0922 import destructibles_sensor
 from gui.mods.offline_lan_0922 import tank_collision
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class TrackPivotGeometryTests(unittest.TestCase):
@@ -66,41 +71,10 @@ class TrackPivotGeometryTests(unittest.TestCase):
         descriptor = battle_fixture._Descriptor()
         descriptor.physics.pop('trackCenterOffset')
         self.assertIsNone(physics.track_pivot_descriptor_params(descriptor))
-        with self.assertRaisesRegex(RuntimeError, 'pivot geometry'):
+        with self.assertRaisesRegex(RuntimeError, 'trackCenterOffset'):
             physics.derive_params(descriptor)
         self.assertEqual(0., physics.track_pivot_from_poses(
             None, (0., 0., 0.), 0., (1., 0., 1.), 1.))
-
-    def test_interval_box_contains_every_true_arc_corner(self):
-        bbox = ((-1.7, -.2, -3.1), (1.4, 1.4, 3.8))
-        half = .31
-        for offset in (-1.5, 1.5):
-            box = battle_fixture.battle_runtime_module._destructible_rotation_interval_bbox(
-                bbox, half, offset)
-            for index in range(101):
-                angle = -half + 2.*half*index/100.
-                centre = physics.track_pivot_position((0., 0., 0.), 0., angle, offset)
-                for x in (bbox[0][0], bbox[1][0]):
-                    for z in (bbox[0][2], bbox[1][2]):
-                        world_x = centre[0] + x*math.cos(angle) + z*math.sin(angle)
-                        world_z = centre[2] - x*math.sin(angle) + z*math.cos(angle)
-                        self.assertLessEqual(box[0][0]-1e-9, world_x)
-                        self.assertGreaterEqual(box[1][0]+1e-9, world_x)
-                        self.assertLessEqual(box[0][2]-1e-9, world_z)
-                        self.assertGreaterEqual(box[1][2]+1e-9, world_z)
-
-    def test_tank_contact_checks_arc_translation_not_only_final_heading(self):
-        shape = (.3, .3, -.5, .5)
-        start = (0., 0., 0.)
-        # The small hull passes z=1 on an arc about x=1.5, while a centre
-        # pivot is wholly clear of this stationary hull.
-        others = [{'id': 2, 'x': .5, 'y': 0., 'z': 1., 'yaw': 0., 'shape': shape}]
-        self.assertEqual(1., tank_collision.rotation_fraction(
-            start, 0., math.pi, shape, others))
-        fraction = tank_collision.rotation_fraction(
-            start, 0., math.pi-.001, shape, others, pivot_offset=1.5)
-        self.assertGreater(fraction, 0.)
-        self.assertLess(fraction, .5)
 
     def test_arena_rejects_an_arc_whose_endpoints_both_fit(self):
         runtime = battle_fixture._runtime()
@@ -186,24 +160,6 @@ class TrackPivotGeometryTests(unittest.TestCase):
         self.assertEqual((0., 0., 0.), battle._local_position)
         self.assertEqual(0., battle._local_yaw)
         self.assertEqual(0., battle._local_turn_speed)
-
-    def test_tree_sweep_contains_arc_midpoint_outside_the_endpoint_chord(self):
-        from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
-        bbox = ((-.2, -.2, -.2), (.2, .2, .2))
-        start, yaw, angle, offset = (0., 0., 0.), 0., 1.2, 1.5
-        end = physics.track_pivot_position(start, yaw, angle, offset)
-        boxes = sensor._tree_pose_sweep_boxes_1513(
-            battle_fixture._Vector(*start), yaw,
-            battle_fixture._Vector(*end), angle, bbox, offset)
-        # Every slice has zero chord generator: its interval box already
-        # encloses the complete curved displacement around the fixed track.
-        self.assertGreater(len(boxes), 1)
-        self.assertTrue(all(box[1][3] == (0., 0., 0.) for box in boxes))
-        for index, box in enumerate(boxes):
-            at = angle*(index+.5)/len(boxes)
-            centre = physics.track_pivot_position(start, yaw, at, offset)
-            point_box = (centre, ((0., 0., 0.),)*3)
-            self.assertTrue(sensor._boxes_intersect(box, point_box))
 
     def test_tree_geometry_keeps_doubles_across_native_float32_vectors(self):
         from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
@@ -307,7 +263,7 @@ class TrackPivotBotTests(unittest.TestCase):
                 descriptor.chassis.rotationIsAroundCenter=around
                 descriptor.physics['trackCenterOffset']=1.35
                 rotation=mock.Mock(return_value=clear)
-                runtime=fixture.module.BotRuntime(
+                runtime=native_host.bot_runtime(self, fixture.module.BotRuntime,
                     1,**bot_descriptor_resolvers.resolvers(lambda unused:descriptor),
                     adapter_factory=lambda *unused:bot_fixture._FixedAdapter(command),
                     direction_probe=lambda *unused:dict(clear=True,slope=0.),

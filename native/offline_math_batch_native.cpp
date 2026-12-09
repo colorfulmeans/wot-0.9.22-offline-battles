@@ -1,10 +1,18 @@
 /* Exact-build CPython 2.7 bridge. Geometry borrows caller inputs; simulation
  * contexts own typed state and never retain Python objects. Reading holds
  * the GIL and cannot invoke user conversion/equality methods.
+ *
+ * A host build (WOT_HOST_PYTHON) compiles the same sources for the host's
+ * CPython: 2.7 for the CI conformance checks, or 3 for the client test suite
+ * (tools/build_native_test_extension.py). Only the shipping x86 2.7 build
+ * runs in the game.
  */
 #ifdef WOT_HOST_PYTHON
 #include <Python.h>
 #define WOT_CDECL
+#if PY_MAJOR_VERSION >= 3
+#define WOT_PYTHON3 1
+#endif
 #else
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -57,10 +65,18 @@ typedef int (WOT_CDECL *DictSetFn)(PyObject *, PyObject *, PyObject *);
 typedef PyObject *(WOT_CDECL *StringNewFn)(const char *);
 typedef PyObject *(WOT_CDECL *FloatNewFn)(double);
 typedef PyObject *(WOT_CDECL *TupleNewFn)(Py_ssize_t);
+#ifdef WOT_PYTHON3
+// Python 3 ints are read and built with 64 bits on every host, like the
+// 64-bit Linux CPython 2.7 host build.
+typedef PyObject *(WOT_CDECL *IntNewFn)(long long);
+#else
 typedef PyObject *(WOT_CDECL *IntNewFn)(long);
+#endif
 typedef PyObject *(WOT_CDECL *ObjectCallFn)(PyObject *, PyObject *, PyObject *);
+#ifndef WOT_PYTHON3
 typedef PyObject *(WOT_CDECL *ModuleNewFn)(
     const char *, PyMethodDef *, const char *, PyObject *, int);
+#endif
 typedef void (WOT_CDECL *DeallocFn)(PyObject *);
 
 DictGetFn dict_get = 0;
@@ -70,10 +86,12 @@ FloatNewFn float_new = 0;
 TupleNewFn tuple_new = 0;
 IntNewFn int_new = 0;
 ObjectCallFn object_call = 0;
+#ifndef WOT_PYTHON3
 ModuleNewFn module_new = 0;
+void *string_lookup = 0;
+#endif
 const void *dict_type = 0, *tuple_type = 0, *list_type = 0;
 const void *float_type = 0, *int_type = 0, *bool_type = 0, *unicode_type = 0;
-void *string_lookup = 0;
 PyObject *none_object = 0;
 
 using NativeCallback = offline_simulation::diagnostics::CallbackCode;
@@ -125,7 +143,7 @@ void decref(PyObject *object) {
 #endif
 }
 
-PyObject *fallback() {
+PyObject *rejected() {
     ++none_object->ob_refcnt;
     return none_object;
 }
@@ -160,6 +178,15 @@ void require_sequence(PyObject *object, Py_ssize_t minimum, bool exact = false) 
 
 bool plain_dict(PyObject *object) {
     if (!object || object->ob_type != dict_type) return false;
+#ifdef WOT_PYTHON3
+    // Python 3 has no string-only lookup slot: require exact str keys, whose
+    // comparison never calls a custom __eq__.
+    Py_ssize_t position = 0;
+    PyObject *key = 0, *value = 0;
+    while (PyDict_Next(object, &position, &key, &value))
+        if (!PyUnicode_CheckExact(key)) return false;
+    return true;
+#else
 #ifdef WOT_HOST_PYTHON
     constexpr size_t lookup_offset = offsetof(PyDictObject, ma_lookup);
 #else
@@ -167,19 +194,37 @@ bool plain_dict(PyObject *object) {
 #endif
     // The string-only lookup cannot call a custom key's __eq__ and mutate a
     // borrowed peer list during this synchronous read. General dictionaries
-    // retain their existing Python behavior through the local fallback.
+    // are rejected; the caller fails closed.
     return read<void *>(reinterpret_cast<const char *>(object) + lookup_offset) == string_lookup;
+#endif
 }
 
 PyObject *field(PyObject *object, Field key) { return dict_get(object, field_keys[key]); }
 bool absent(PyObject *object) { return !object || object == none_object; }
+
+#ifdef WOT_PYTHON3
+// An exact int or bool within 64 bits.
+long long host_integer(PyObject *object) {
+    int overflow = 0;
+    const long long value = PyLong_AsLongLongAndOverflow(object, &overflow);
+    if (overflow || (value == -1 && PyErr_Occurred())) {
+        PyErr_Clear();
+        throw Unsupported();
+    }
+    return value;
+}
+#endif
 
 double number(PyObject *object) {
     if (!object) throw Unsupported();
     const char *value = reinterpret_cast<const char *>(object) + sizeof(PyObject);
     if (object->ob_type == float_type) return read<double>(value);
     if (object->ob_type == int_type || object->ob_type == bool_type)
+#ifdef WOT_PYTHON3
+        return static_cast<double>(host_integer(object));
+#else
         return static_cast<double>(read<long>(value));
+#endif
     // Do not call __float__ or inspect an unknown extension object's memory.
     throw Unsupported();
 }
@@ -187,7 +232,11 @@ double number(PyObject *object) {
 int64_t identity(PyObject *object) {
     if (!object || (object->ob_type != int_type && object->ob_type != bool_type))
         throw Unsupported();
+#ifdef WOT_PYTHON3
+    return static_cast<int64_t>(host_integer(object));
+#else
     return static_cast<int64_t>(read<long>(reinterpret_cast<const char *>(object) + sizeof(PyObject)));
+#endif
 }
 
 double optional_number(PyObject *object, Field key, double default_value) {
@@ -260,7 +309,7 @@ std::vector<Body> peer_values(PyObject *object, bool rotation) {
 }
 
 PyObject *pair_result(Vec value) {
-    if (!std::isfinite(value.x) || !std::isfinite(value.z)) return fallback();
+    if (!std::isfinite(value.x) || !std::isfinite(value.z)) return rejected();
     PyObject *x = float_new(value.x);
     if (!x) return 0;
     PyObject *z = float_new(value.z);
@@ -275,7 +324,7 @@ PyObject *pair_result(Vec value) {
 }
 
 PyObject *fraction_result(double value) {
-    return std::isfinite(value) ? float_new(value) : fallback();
+    return std::isfinite(value) ? float_new(value) : rejected();
 }
 
 PyObject *WOT_CDECL translate(PyObject *, PyObject *args) {
@@ -288,14 +337,14 @@ PyObject *WOT_CDECL translate(PyObject *, PyObject *args) {
         const Body owner = body_values(values[0], false);
         const auto peers = peer_values(values[2], false);
         return fraction_result(profile.run(offline_math::translation, owner, move, peers));
-    } catch (...) { profile.fail(); return fallback(); }
+    } catch (...) { profile.fail(); return rejected(); }
 }
 
 PyObject *WOT_CDECL slide(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(slide);
     try {
         require_sequence(args, 3);
-        if (size(args) > 4) return fallback();
+        if (size(args) > 4) return rejected();
         PyObject **values = items(args);
         const Vec move = movement(values[1]);
         const bool has_first = size(args) == 4 && !absent(values[3]);
@@ -303,14 +352,14 @@ PyObject *WOT_CDECL slide(PyObject *, PyObject *args) {
         const Body owner = body_values(values[0], false);
         const auto peers = peer_values(values[2], false);
         return pair_result(profile.run(offline_math::slide, owner, move, peers, has_first, first));
-    } catch (...) { profile.fail(); return fallback(); }
+    } catch (...) { profile.fail(); return rejected(); }
 }
 
 PyObject *WOT_CDECL rotate(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(rotate);
     try {
         require_sequence(args, 5);
-        if (size(args) > 7) return fallback();
+        if (size(args) > 7) return rejected();
         PyObject **values = items(args);
         Body owner = {};
         position(owner, values[0]);
@@ -321,7 +370,7 @@ PyObject *WOT_CDECL rotate(PyObject *, PyObject *args) {
         const Vec move = size(args) == 7 ? movement(values[6]) : Vec{0., 0.};
         const auto peers = peer_values(values[4], true);
         return fraction_result(profile.run(offline_math::rotation, owner, candidate, pivot, move, peers));
-    } catch (...) { profile.fail(); return fallback(); }
+    } catch (...) { profile.fail(); return rejected(); }
 }
 
 PyObject *WOT_CDECL rotation_current(PyObject *,PyObject *args) {
@@ -345,7 +394,7 @@ PyObject *WOT_CDECL rotation_current(PyObject *,PyObject *args) {
             peers.push_back(body);
         }
         return fraction_result(profile.run(offline_math::rotation,owner,candidate,0.,Vec{0.,0.},peers));
-    }catch(...) {profile.fail();return fallback();}
+    }catch(...) {profile.fail();return rejected();}
 }
 
 #include "offline_navigation_python.inc"
@@ -383,7 +432,7 @@ PyObject *WOT_CDECL translate_contacts(PyObject *, PyObject *args) {
             row.set(1,float_new(hits[i].second));rows.set(i,row.release());
         }
         result.set(0,float_new(fraction));result.set(1,rows.release());return result.release();
-    } catch (...) {profile.fail();return fallback();}
+    } catch (...) {profile.fail();return rejected();}
 }
 
 PyMethodDef methods[] = {
@@ -417,10 +466,6 @@ PyMethodDef methods[] = {
     {"contact_roster", contact_roster, 0x0001, "Solve one complete roster contact stage over frozen bodies."},
     {"vis_open", vis_open, 0x0001, "Load immutable foliage for asynchronous visibility."},
     {"vis_update", vis_update, 0x0001, "Publish changed foliage rows to future jobs."},
-    {"vis_submit", vis_submit, 0x0001, "Prepare complete pair geometry and foliage on a worker."},
-    {"vis_poll", vis_poll, 0x0001, "Drain completed visibility rays without blocking."},
-    {"vis_reduce", vis_reduce, 0x0001, "Reduce the main-thread sight prefix and retire the job."},
-    {"vis_cancel", vis_cancel, 0x0001, "Cancel visibility jobs without blocking."},
     {"vis_close", vis_close, 0x0001, "Retire a visibility context without joining workers."},
     {"nav_open", nav_open, 0x0001, "Load an owned map for asynchronous navigation."},
     {"nav_submit", nav_submit, 0x0001, "Submit a complete baked navigation search."},
@@ -451,7 +496,22 @@ bool initialize_keys() {
     return true;
 }
 
-#ifdef WOT_HOST_PYTHON
+#ifdef WOT_PYTHON3
+bool initialize_api() {
+    dict_get = PyDict_GetItem;
+    dict_set = PyDict_SetItem;
+    string_new = PyUnicode_FromString;
+    float_new = PyFloat_FromDouble;
+    tuple_new = PyTuple_New;
+    int_new = PyLong_FromLongLong;
+    object_call = PyObject_Call;
+    dict_type = &PyDict_Type; tuple_type = &PyTuple_Type; list_type = &PyList_Type;
+    float_type = &PyFloat_Type; int_type = &PyLong_Type; bool_type = &PyBool_Type;
+    unicode_type = &PyUnicode_Type;
+    none_object = Py_None;
+    return true;
+}
+#elif defined(WOT_HOST_PYTHON)
 bool initialize_api() {
     dict_get = PyDict_GetItem;
     dict_set = PyDict_SetItem;
@@ -569,6 +629,22 @@ bool initialize_api() {
 #endif
 } // namespace
 
+#ifdef WOT_PYTHON3
+static PyModuleDef module_definition = {
+    PyModuleDef_HEAD_INIT, "offline_math_batch_native",
+    "Exact #1513 geometry and asynchronous navigation/visibility "
+    "(Python 3 host build for the client tests).", -1, methods,
+    0, 0, 0, 0};
+
+PyMODINIT_FUNC PyInit_offline_math_batch_native(void) {
+    if (!initialize_api() || !initialize_keys()) {
+        PyErr_SetString(PyExc_ImportError,
+                        "offline_math_batch_native could not initialize");
+        return 0;
+    }
+    return PyModule_Create(&module_definition);
+}
+#else
 #ifdef WOT_HOST_PYTHON
 extern "C" __attribute__((visibility("default"))) void initoffline_math_batch_native(void) {
 #else
@@ -578,3 +654,4 @@ extern "C" __declspec(dllexport) void __cdecl initoffline_math_batch_native(void
     module_new("offline_math_batch_native", methods,
                "Exact #1513 geometry and asynchronous navigation/visibility.", 0, 1013);
 }
+#endif

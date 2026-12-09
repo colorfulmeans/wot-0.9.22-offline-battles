@@ -68,20 +68,6 @@ Chord step(const Point &origin, const Point &velocity, const Point &gravity,
     return {start, end, constrained_time, distance_terminal};
 }
 
-struct MovingChord { Point first, last; };
-MovingChord moving_chord(const Point &first, const Point &last,
-                         const Point &previous, const Point &current,
-                         const double *fractions) {
-    const Point at_start = lerp(previous, current, fractions[0]);
-    const Point at_end = lerp(previous, current, fractions[1]);
-    Point new_start = {}, new_end = {};
-    for (int i = 0; i != 3; ++i) {
-        new_start[i] = first[i] + current[i] - at_start[i];
-        new_end[i] = last[i] + current[i] - at_end[i];
-    }
-    return {new_start, new_end};
-}
-
 bool finite(const Point &values) {
     return std::isfinite(values[0]) && std::isfinite(values[1]) &&
            std::isfinite(values[2]);
@@ -110,16 +96,6 @@ PyObject *chord_result(const Chord &chord) {
     if (!items(out)[3]) { decref(out); return 0; }
     return out;
 }
-
-PyObject *moving_result(const MovingChord &chord) {
-    PyObject *out = tuple_new(2);
-    if (!out) return 0;
-    items(out)[0] = point_result(chord.first);
-    if (!items(out)[0]) { decref(out); return 0; }
-    items(out)[1] = point_result(chord.last);
-    if (!items(out)[1]) { decref(out); return 0; }
-    return out;
-}
 }  // namespace projectile_math_law
 
 #include "offline_internal_mesh_cone_python.inc"
@@ -138,10 +114,6 @@ PyObject *WOT_CDECL projectile_math(PyObject *, PyObject *args) {
             return internal_mesh_volume_law::run(op, values[1], values[2], profile);
         if (op >= 32 && op <= 35)
             return projectile_cursor_law::run(op, values[1], values[2], profile);
-        if (op == 3)
-            return internal_mesh_query_law::line_call(values[1], values[2], profile);
-        if (op == 4)
-            return internal_mesh_query_law::distance_call(values[1], values[2], profile);
         if (op == 2)
             return internal_mesh_cone_law::run(values[1], values[2], profile);
         if (op == 0) {
@@ -162,29 +134,10 @@ PyObject *WOT_CDECL projectile_math(PyObject *, PyObject *args) {
                 !std::isfinite(result.absolute_end)) throw Unsupported();
             return projectile_math_law::chord_result(result);
         }
-        if (op == 1) {
-            require_sequence(values[1], 4, true);
-            require_sequence(values[2], 2, true);
-            PyObject **vectors = items(values[1]);
-            const auto first = projectile_math_law::point_values(vectors[0]);
-            const auto last = projectile_math_law::point_values(vectors[1]);
-            const auto previous = projectile_math_law::point_values(vectors[2]);
-            const auto current = projectile_math_law::point_values(vectors[3]);
-            double scalars[2];
-            for (int i = 0; i != 2; ++i)
-                scalars[i] = finite_number(items(values[2])[i]);
-            const auto result = profile.run([&] {
-                return projectile_math_law::moving_chord(
-                    first, last, previous, current, scalars);
-            });
-            if (!projectile_math_law::finite(result.first) ||
-                !projectile_math_law::finite(result.last)) throw Unsupported();
-            return projectile_math_law::moving_result(result);
-        }
         throw Unsupported();
     } catch (const PythonAllocationFailed &) {
         profile.fail(); return 0;
     } catch (...) {
-        profile.fail(); return fallback();
+        profile.fail(); return rejected();
     }
 }

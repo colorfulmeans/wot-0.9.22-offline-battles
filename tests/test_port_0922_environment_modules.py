@@ -8,6 +8,7 @@ import test_port_0922_critical_damage as fixtures
 import test_port_0922_server_projectiles as server_fixture
 import test_port_0922_lan_client_projectiles as wire_fixture
 import bot_descriptor_resolvers
+from effective_params_fixture import DEFAULT_CREW_FACTORS
 from gui.mods.offline_lan_0922 import environment_modules as em
 from gui.mods.offline_lan_0922 import critical_damage as cd
 from gui.mods.offline_lan_0922 import device_damage as dd
@@ -329,6 +330,8 @@ class EnvironmentalModulesTests(unittest.TestCase):
         player.critical=dict(fire=True,devices=[dict(name='radioHealth',hp=55.,state='normal')],
             destroyed=[],crew_ko=[],ammo_rack_death=False)
         player.fire_attacker_kind='bot';player.fire_attacker_id=11
+        # The Bot that started the fire, as the server's manifest names it.
+        state.bot_states[11]=dict(id=11,team=2,alive=True,vehicle='ussr:R11_MS-1')
         with contextlib.redirect_stdout(io.StringIO()):state._tick_player_fire(1.)
         event=state.pending_events[-1]
         self.assertEqual('fire',event['source'])
@@ -387,7 +390,8 @@ class EnvironmentalModulesTests(unittest.TestCase):
 
     def test_player_fire_and_bot_shadow_apply_the_same_internal_losses(self):
         from gui.mods.offline_lan_0922 import bot_runtime
-        descriptor=bot_descriptor_resolvers.fitted(fixtures._strict_1513_descriptor())
+        descriptor=bot_descriptor_resolvers.fitted(
+            fixtures._strict_1513_descriptor(),factors=DEFAULT_CREW_FACTORS)
         player=server_fixture._state().players[1]
         player.effective_params['critical']=pcm.project_profile(descriptor)
         player.critical=dict(fire=True,devices=[],destroyed=[],crew_ko=[],ammo_rack_death=False)

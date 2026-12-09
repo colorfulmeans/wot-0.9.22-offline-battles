@@ -1677,7 +1677,7 @@ class LANClient(object):
         self.host = _safe_text(host, '127.0.0.1', 255)
         self.port = int(port or 28782)
         self.name = _safe_text(name, 'Player')
-        self.vehicle = _safe_text(vehicle, 'ussr:R11_MS-1')
+        self.vehicle = _safe_text(vehicle)
         self.max_health = max(1, int(max_health or 100))
         self.account_key = _safe_text(
             account_key, uuid.uuid4().hex, 64)

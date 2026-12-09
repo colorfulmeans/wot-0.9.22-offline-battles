@@ -5,6 +5,12 @@ import test_port_0922_authored_route_waits as authored_waits
 from test_port_0922_server_bot_ai import _bot, _state, _route
 from test_port_0922_bot_tactics_editor import cfg
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WaitParkingTests(unittest.TestCase):
@@ -89,7 +95,8 @@ class WaitParkingTests(unittest.TestCase):
     def test_idle_heading_never_overrides_live_target_facing(self):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         adapter=BotAdapter('08_ruinberg',1)
-        state=dict(id=11,slot=0,team=1,yaw=0,speed=0,dt=.1)
+        state=dict(id=11,slot=0,team=1,yaw=0,speed=0,dt=.1,half_length=3.5,
+                   half_width=1.7,collision_shape=bot_descriptor_resolvers.SHAPE)
         order=dict(parking_phase='waiting',parking_heading=90,combat_mode='hold',
                    move_position=(0,0,0),throttle_override=0)
         idle=adapter._drive_order(11,state,(0,0,0),order,lambda *args:True)

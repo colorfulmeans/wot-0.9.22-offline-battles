@@ -7,6 +7,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]/'src/res/scripts/client'
                str(Path(__file__).resolve().parents[1]/'server')]
 from gui.mods.offline_lan_0922 import equipment_mechanics as em
 import bot_descriptor_resolvers
+from effective_params_fixture import DEFAULT_CREW_FACTORS
+import native_host
 
 
 def cache():
@@ -144,14 +146,16 @@ class TierConsumableTests(unittest.TestCase):
     def test_elite_repair_really_leaves_red_fuel_and_yellow_track_untouched(self):
         from test_port_0922_bot_runtime import _critical_descriptor
         from test_port_0922_bot_ammo import _load_bot_runtime
-        runtime=_load_bot_runtime().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime=native_host.bot_runtime(self, _load_bot_runtime().BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         payload=critical(('gunHealth','destroyed'),('fuelTankHealth','destroyed'),
                          ('leftTrackHealth','critical'),('rightTrackHealth','destroyed'),fire=True)
         item=equipment('elite','repairkit');item.poll_bot(0.,payload,skill='elite')
         effect=item.poll_bot(.01,payload,skill='elite')
         self.assertEqual(['fuelTankHealth','leftTrackHealth'],effect['excludedDevices'])
         state=dict(id=11,health=1000,max_health=1000,critical=payload)
-        self.assertTrue(runtime._apply_bot_equipment_effect(state,bot_descriptor_resolvers.fitted(_critical_descriptor()),effect,strict=True))
+        descriptor=bot_descriptor_resolvers.fitted(
+            _critical_descriptor(),factors=DEFAULT_CREW_FACTORS)
+        self.assertTrue(runtime._apply_bot_equipment_effect(state,descriptor,effect,strict=True))
         devices={r['name']:r for r in state['critical']['devices']}
         self.assertEqual(0.,devices['fuelTankHealth']['hp'])
         self.assertEqual(20.,devices['leftTrackHealth']['hp'])

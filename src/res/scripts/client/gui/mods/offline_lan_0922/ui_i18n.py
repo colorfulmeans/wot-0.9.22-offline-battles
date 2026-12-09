@@ -368,6 +368,8 @@ _ZH = {
     'Only the LAN room host can choose the map and start.': u'只有房主可以选择地图并开始战斗。',
     'Battle could not start (%s). LAN session stopped.': u'无法开始战斗（%s），局域网会话已停止。',
     'The LAN server refused the battle start (%s).': u'服务器拒绝开始战斗（%s）。',
+    'The battle cannot start: your vehicle list has not reached the LAN server. Leave the room and join it again; if this repeats, see the diagnostic logs.':
+        u'无法开始战斗：你的车辆列表没有送达服务器。请退出房间后重新加入；如果反复出现，详情见诊断日志。',
     'Only the LAN room host can change team sizes.': u'只有房主可以更改队伍人数。',
     'Team %s is full. Choose the other team or Random.': u'队伍 %s 已满，请选择另一队或随机。',
     'The LAN server refused the team selection (%s).': u'服务器拒绝队伍选择（%s）。',

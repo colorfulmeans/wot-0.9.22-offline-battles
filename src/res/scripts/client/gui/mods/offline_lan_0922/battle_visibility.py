@@ -89,7 +89,6 @@ class Frontier(object):
         # Native cancellation acknowledges replacement before old strong owners
         # are released. No Python object is retained by a background job.
         self.actors = actors
-        self.service.frontier_active = True
         from .native_engine_query import EngineQuery
         if self.engine is None:
             self.engine = EngineQuery(owner, self.service.backend,
@@ -140,11 +139,8 @@ class Frontier(object):
 
 
 def bind_visibility(control):
-    """Bind the BattleRuntime that owns the async spotting probe."""
-    probe = control.runtime.visibility_async_probe
-    if probe is None:
-        return None
-    owner = probe.__self__
+    """Bind the sight frontier of the BattleRuntime that owns the Bots."""
+    owner = control.runtime.sight_owner
     enabled = bool(owner._foliage is not None and
                    owner._optional_feature_enabled('foliage camouflage'))
     token = (owner._generation, owner._bots.round_id, owner._avatar.spaceID)

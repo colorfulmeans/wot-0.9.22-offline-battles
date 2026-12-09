@@ -6,6 +6,11 @@ from test_port_0922_server_projectiles import _state, _terminal_critical, TICK_H
 from gui.mods.offline_lan_0922 import environment_push, postmortem_causes
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class EnvironmentAttributionTests(unittest.TestCase):
@@ -36,16 +41,20 @@ class EnvironmentAttributionTests(unittest.TestCase):
 
     def test_native_contact_rows_share_the_push_broadphase(self):
         from gui.mods.offline_lan_0922 import bot_runtime, tank_collision
-        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         first = dict(id=11, team=1, slot=0, alive=True, x=0., y=0., z=0.,
-            yaw=0., mass=25000., speed=1., collision_shape=tank_collision.DEFAULT_SHAPE)
+            yaw=0., mass=25000., speed=1., half_length=3.5, half_width=1.7,
+            collision_shape=bot_descriptor_resolvers.SHAPE)
         second = dict(first, id=12, z=3., speed=0.)
         runtime.states = {11:first, 12:second}
-        rows = [(actor,(0.,0.),(0.,0.),0.,True,True,(),()) for actor in (11,12)]
-        with mock.patch.object(tank_collision, 'contact_roster', return_value=rows), \
+        runtime._physics_params.update({
+            11: bot_descriptor_resolvers.drive_params(),
+            12: bot_descriptor_resolvers.drive_params()})
+        with mock.patch.object(tank_collision, 'contact_roster', wraps=tank_collision.contact_roster) as roster, \
                 mock.patch.object(runtime, '_apply_tank_contact_response'), \
                 mock.patch.object(tank_collision, 'build_spatial_index', wraps=tank_collision.build_spatial_index) as index:
             self.assertEqual([], runtime._resolve_tank_contacts([],1.,.04))
+        roster.assert_called_once()
         index.assert_called_once()
 
     def test_friendly_fall_counts_team_damage_and_blue_without_enemy_damage(self):

@@ -11,6 +11,11 @@ from test_port_0922_siege_braking import local_battle
 from test_port_0922_turret_hydraulics import RigidMatrix
 from gui.mods.offline_lan_0922 import vehicle_physics
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class EvaluatedMatrix(RigidMatrix):

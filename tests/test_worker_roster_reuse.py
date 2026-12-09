@@ -3,13 +3,13 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 from test_port_0922_bot_ammo import _load_bot_runtime
+import bot_descriptor_resolvers
+import native_host
 
 
 class WorkerRosterTests(unittest.TestCase):
     def test_ordinary_worker_executes_orders_without_freezing_diagnostic_snapshots(self):
-        # This regression exercises the explicit engine-free reference seam.
-        platform=mock.patch('sys.platform','linux')
-        platform.start(); self.addCleanup(platform.stop)
+        native_host.install(self)
         from test_port_0922_bot_runtime import BotRuntimeTests
         fixture=BotRuntimeTests()
         fixture.setUp()
@@ -27,25 +27,31 @@ class WorkerRosterTests(unittest.TestCase):
         self.assertTrue(fixture.adapters[0].server_orders)
 
     def test_native_rotation_shares_membership_but_observes_mutated_peer_pose(self):
+        native_host.install(self)
         module=_load_bot_runtime()
         from gui.mods.offline_lan_0922 import native_math
-        state={'id':1,'collision_shape':{}}
-        peer={'id':2,'x':1.}
+        state={'id':1,'x':0.,'y':0.,'z':0.,'yaw':0.,'alive':True,
+               'collision_shape':bot_descriptor_resolvers.SHAPE}
+        peer=dict(state,id=2,x=1.)
         class States(dict):
             def items(self):raise AssertionError('membership rebuilt inside rotation')
         owner=SimpleNamespace(states=States({1:state,2:peer}))
-        roster=((1,state),(2,peer)); seen=[]
+        roster=((1,state),(2,peer)); seen=[]; fractions=[]
+        call=native_math.call
         def native(name,*args):
             self.assertIs(roster,args[-2])
             seen.append(args[-2][1][1]['x'])
-            return .75
-        with mock.patch.object(native_math,'_load',return_value=SimpleNamespace(rotation_current=lambda:None)), \
-             mock.patch.object(native_math,'call',side_effect=native):
+            return call(name,*args)
+        with mock.patch.object(native_math,'call',side_effect=native):
             for x in (3.,9.):
                 peer['x']=x
-                self.assertEqual(.75,module.BotRuntime._rotation_fraction_for(
-                    owner,state,(0.,0.,0.),0.,.1,(),current_roster=roster))
+                fractions.append(module.BotRuntime._rotation_fraction_for(
+                    owner,state,(0.,0.,0.),0.,.5,(),current_roster=roster))
         self.assertEqual([3.,9.],seen)
+        # The extension sweeps the current peer pose: 3 m abeam blocks the
+        # turn at once, 9 m away it is clear.
+        self.assertLess(fractions[0],.01)
+        self.assertEqual(1.,fractions[1])
 
 
 if __name__=='__main__':unittest.main()

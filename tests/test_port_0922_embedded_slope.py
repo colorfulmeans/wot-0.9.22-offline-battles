@@ -4,6 +4,11 @@ import unittest
 from unittest import mock
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 class EmbeddedSlopeTests(unittest.TestCase):
     def setUp(self):
@@ -11,7 +16,7 @@ class EmbeddedSlopeTests(unittest.TestCase):
         self.fixture.setUp()
         self.module = self.fixture.module
         self.calls = []
-        self.runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=self.ground)
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=self.ground)
         self.runtime.adapter = harness._installed_adapter(self.runtime)
         self.runtime._suspension_params[22] = None
         self.runtime._detail_tier = lambda state: 2
@@ -106,7 +111,7 @@ class EmbeddedSlopeTests(unittest.TestCase):
 
     def test_rejected_full_roster_pose_samples_still_respect_frame_budget(self):
         calls = []
-        runtime = self.module.BotRuntime(1,
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1,
             **bot_descriptor_resolvers.resolvers(lambda unused: harness._combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: harness._FixedAdapter(
                 self.fixture._stationary_command()),

@@ -7,6 +7,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922 import internal_mesh as mesh
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def box(low, high):
@@ -80,10 +85,13 @@ class IndexedMeshTests(unittest.TestCase):
 
     def test_cone_hits_triangle_interior_even_when_all_vertices_miss(self):
         tri = ((-3., -3., 1.), (3., -3., 1.), (0., 3., 1.))
-        self.assertTrue(mesh.triangle_intersects_cone(*tri, (0., 0., 0.), (0., 0., 1.), 1., .1))
-        self.assertFalse(mesh.triangle_intersects_cone(*tri, (0., 0., 0.), (0., 0., 1.), .99, .1))
         shifted = tuple((p[0] + 5., p[1], p[2]) for p in tri)
-        self.assertFalse(mesh.triangle_intersects_cone(*shifted, (0., 0., 0.), (0., 0., 1.), 1., .1))
+        piece, = mesh.prepare(tri, ((0, 1, 2),))
+        moved, = mesh.prepare(shifted, ((0, 1, 2),))
+        apex, axis = (0., 0., 0.), (0., 0., 1.)
+        self.assertTrue(mesh.intersects_cone(piece, apex, axis, 1., .1))
+        self.assertFalse(mesh.intersects_cone(piece, apex, axis, .99, .1))
+        self.assertFalse(mesh.intersects_cone(moved, apex, axis, 1., .1))
 
     def test_cone_entry_is_first_axial_contact_not_nearest_point_depth(self):
         from gui.mods.offline_lan_0922 import internal_hit_layouts as layouts

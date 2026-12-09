@@ -50,19 +50,6 @@ native_visibility::Pose visibility_pose(PyObject *object) {
     value.position=point_values(row[0]);value.yaw=finite_number(row[1]);value.pitch=finite_number(row[2]);
     value.roll=finite_number(row[3]);value.relative_turret_yaw=finite_number(row[4]);return value;
 }
-native_visibility::PairInput visibility_pair(PyObject *object) {
-    require_sequence(object,6,true);PyObject **row=items(object);native_visibility::PairInput value;
-    value.observer_checkpoints=visibility_checkpoints(row[0]);value.target_checkpoints=visibility_checkpoints(row[1]);
-    value.observer=visibility_pose(row[2]);value.target=visibility_pose(row[3]);
-    const int64_t phase=identity(row[4]);if (phase<0) throw Unsupported();
-    value.observer_phase=static_cast<std::uint64_t>(phase);
-    require_sequence(row[5],8,true);PyObject **d=items(row[5]);
-    value.detection.distance=finite_number(d[0]);value.detection.view_range=finite_number(d[1]);
-    require_sequence(d[2],2,true);value.detection.base_camouflage={{finite_number(items(d[2])[0]),finite_number(items(d[2])[1])}};
-    value.detection.moving=number(d[3])!=0.;value.detection.fired_recently=number(d[4])!=0.;
-    value.detection.additive=finite_number(d[5]);value.detection.multiplier=finite_number(d[6]);
-    value.detection.shot_factor=finite_number(d[7]);return value;
-}
 PyObject *WOT_CDECL vis_open(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(vis_open);
     try {
@@ -77,7 +64,7 @@ PyObject *WOT_CDECL vis_open(PyObject *,PyObject *args) {
         }
         snapshot.inactive_instances=foliage_inactive(row[4]);
         return integer_result(profile.run(offline_visibility::open,std::move(snapshot)));
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
+    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL vis_update(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(vis_update);
@@ -90,55 +77,12 @@ PyObject *WOT_CDECL vis_update(PyObject *,PyObject *args) {
         }
         changes.cells=foliage_cells(row[2]);changes.inactive=foliage_inactive(row[3]);
         return int_new(profile.run(offline_visibility::update,identity(row[0]),std::move(changes))?1:0);
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
-}
-PyObject *WOT_CDECL vis_submit(PyObject *,PyObject *args) {
-    NATIVE_PROFILE_ENTRY(vis_submit);
-    try {
-        require_sequence(args,3,true);PyObject **row=items(args);
-        return int_new(profile.run(offline_visibility::submit,identity(row[0]),identity(row[1]),visibility_pair(row[2]))?1:0);
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
-}
-PyObject *WOT_CDECL vis_poll(PyObject *,PyObject *args) {
-    NATIVE_PROFILE_ENTRY(vis_poll);
-    try {
-        require_sequence(args,1,true);const auto data=profile.run(offline_visibility::poll,identity(items(args)[0]));OwnedTuple result(data.size());
-        for (size_t index=0;index<data.size();++index) {
-            const auto &value=data[index];OwnedTuple row(4),rays(value.rays.size());
-            row.set(0,integer_result(value.job_id));row.set(1,string_new(value.status==0?"done":value.status==1?"cancelled":"failed"));
-            for (size_t at=0;at<value.rays.size();++at) {
-                OwnedTuple ray(3);ray.set(0,point_result(value.rays[at].start));ray.set(1,point_result(value.rays[at].end));
-                ray.set(2,float_new(value.rays[at].foliage_bonus));rays.set(at,ray.release());
-            }
-            row.set(2,rays.release());row.set(3,float_new(value.worker_seconds));result.set(index,row.release());
-        }
-        return result.release();
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
-}
-PyObject *WOT_CDECL vis_reduce(PyObject *,PyObject *args) {
-    NATIVE_PROFILE_ENTRY(vis_reduce);
-    try {
-        require_sequence(args,3,true);PyObject **row=items(args);require_sequence(row[2],0);std::vector<std::uint8_t> clear;
-        clear.reserve(static_cast<size_t>(size(row[2])));
-        for (Py_ssize_t index=0;index<size(row[2]);++index) clear.push_back(number(items(row[2])[index])!=0.);
-        native_visibility::VisibilityResult value;
-        if (!profile.run(offline_visibility::reduce,identity(row[0]),identity(row[1]),clear,value)) return fallback();
-        OwnedTuple result(5);result.set(0,int_new(value.line_of_sight?1:0));result.set(1,float_new(value.foliage_bonus));
-        result.set(2,float_new(value.camouflage));result.set(3,int_new(value.detected?1:0));result.set(4,float_new(value.detection_distance));return result.release();
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
-}
-PyObject *WOT_CDECL vis_cancel(PyObject *,PyObject *args) {
-    NATIVE_PROFILE_ENTRY(vis_cancel);
-    try {
-        require_sequence(args,2,true);PyObject **row=items(args);require_sequence(row[1],0);std::vector<int64_t> jobs;
-        for (Py_ssize_t index=0;index<size(row[1]);++index) jobs.push_back(identity(items(row[1])[index]));
-        profile.run(offline_visibility::cancel,identity(row[0]),jobs);return int_new(1);
-    } catch (...) { profile.fail();return fallback();}
+    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL vis_close(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(vis_close);
     try {require_sequence(args,1,true);profile.run(offline_visibility::close,identity(items(args)[0]));return int_new(1);}
-    catch (...) { profile.fail();return fallback();}
+    catch (...) { profile.fail();return rejected();}
 }
 
 // Actor geometry and both consumer poses are installed once per caller frame.
@@ -170,7 +114,7 @@ PyObject *WOT_CDECL vis_frontier_frame(PyObject *,PyObject *args) {
         return int_new(profile.run(offline_visibility::frontier_frame,identity(row[0]),
             std::move(actors),static_cast<uint64_t>(phase),finite_number(row[3]))?1:0);
     } catch(const PythonAllocationFailed &){profile.fail();return 0;}
-      catch(...){profile.fail();return fallback();}
+      catch(...){profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL vis_frontier_actor(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(vis_frontier_actor);
@@ -179,7 +123,7 @@ PyObject *WOT_CDECL vis_frontier_actor(PyObject *,PyObject *args) {
         return int_new(profile.run(offline_visibility::frontier_actor,identity(row[0]),
                                    visibility_frontier_actor(row[1]))?1:0);
     } catch(const PythonAllocationFailed &){profile.fail();return 0;}
-      catch(...){profile.fail();return fallback();}
+      catch(...){profile.fail();return rejected();}
 }
 
 // Called directly by the control bridge. Capabilities are retained only for
@@ -270,5 +214,5 @@ PyObject *WOT_CDECL vis_frontier_snapshot(PyObject *,PyObject *args) {
         for(size_t i=0;i<value.reasons.size();++i)reasons.set(i,integer_result(value.reasons[i]));
         out.set(6,reasons.release());out.set(7,integer_result(value.requests));return out.release();
     } catch(const PythonAllocationFailed &){profile.fail();return 0;}
-      catch(...){profile.fail();return fallback();}
+      catch(...){profile.fail();return rejected();}
 }

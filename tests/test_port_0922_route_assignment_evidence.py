@@ -65,7 +65,8 @@ class RouteAssignmentEvidenceTests(unittest.TestCase):
                 contacts=case.contacts
                 if shift:
                     contacts=contacts+[dict(position=dict(x=-100.,y=0.,z=z),
-                        health=1000.,max_health=1000.) for z in (200.,300.)]
+                        health=1000.,max_health=1000.,
+                        radio_bot_until=dict.fromkeys((41,42,43),1000.)) for z in (200.,300.)]
                 case.planner._rebalance_routes(1,case.bots,contacts,now)
             def decisions(case):
                 return {k:{name:value for name,value in lease.items()

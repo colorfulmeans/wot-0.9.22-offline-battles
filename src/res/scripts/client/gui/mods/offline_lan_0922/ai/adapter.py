@@ -57,9 +57,7 @@ class BotAdapter(object):
 
     def _hull_contact(self, bot_id, state, position):
         """Return geometry for a real hull contact across small gaps."""
-        shape = state.get('collision_shape') or (
-            state.get('half_width', 1.7), state.get('half_length', 3.5),
-            tank_collision.DEFAULT_SHAPE[2], tank_collision.DEFAULT_SHAPE[3])
+        shape = state['collision_shape']
         previous = self._contact_peers.get(bot_id)
         own_body = self.driver.collision_body(state)
         state['_hull_contact_receipt'] = dict(at=state.get('now'), separated=[])
@@ -222,11 +220,8 @@ class BotAdapter(object):
             preferred = 1.0 if longitudinal_offset > 0.0 else -1.0
         else:
             preferred = -1.0
-        shape = state.get('collision_shape') or (
-            state.get('half_width', 1.7), state.get('half_length', 3.5),
-            tank_collision.DEFAULT_SHAPE[2], tank_collision.DEFAULT_SHAPE[3])
-        half_width = float(state.get('half_width', shape[0]))
-        half_length = float(state.get('half_length', shape[1]))
+        half_width = float(state['half_width'])
+        half_length = float(state['half_length'])
         neighbours = state.get('neighbours', ())
         memory = self._contact_escape_memory(bot_id, position, contact, half_length, yaw)
         for sign in (preferred, -preferred):
@@ -281,8 +276,8 @@ class BotAdapter(object):
                 strategic.get('throttle_override') is not None):
             return None
         yaw = float(state.get('yaw', 0.0))
-        length = float(state.get('half_length', 3.5))
-        width = float(state.get('half_width', 1.7))
+        length = float(state['half_length'])
+        width = float(state['half_width'])
         history = self._wreck_history.setdefault(bot_id, {})
         # A short candidate gap or a second nearby corpse is still the same
         # local jam. Retire receipts only after leaving their encounter region.
@@ -455,9 +450,7 @@ class BotAdapter(object):
             side = 1.0 if int((attempt['elapsed']-6.0)/2.0) % 2 else -1.0
             sample_yaw = yaw + side*0.45
             pose_clear = state.get('push_pose_clear')
-            own_shape = state.get('collision_shape') or (
-                width, length, tank_collision.DEFAULT_SHAPE[2],
-                tank_collision.DEFAULT_SHAPE[3])
+            own_shape = state['collision_shape']
             if (self.driver._clear(direction_clear, sample_yaw, reach) and
                     (pose_clear is None or pose_clear(sample_yaw)) and
                     tank_collision.rotation_fraction(
@@ -539,8 +532,8 @@ class BotAdapter(object):
         if abs(error) > math.pi / 3.0:
             evidence['phase'] = 'orientation_handoff'
             return None
-        length = float(state.get('half_length', 3.5))
-        width = float(state.get('half_width', 1.7))
+        length = float(state['half_length'])
+        width = float(state['half_width'])
         reach = min(distance, length * 1.6)
         clear = True
         blocker = None
@@ -684,7 +677,7 @@ class BotAdapter(object):
                     flank_arrival['key'] != flank_key or
                     math.hypot(position[0]-flank_arrival['position'][0],
                                position[2]-flank_arrival['position'][2]) >
-                    max(WAYPOINT_ARRIVAL_RADIUS, float(state.get('half_length', 3.5)))))):
+                    max(WAYPOINT_ARRIVAL_RADIUS, float(state['half_length']))))):
             self._flank_arrivals.pop(bot_id, None)
             flank_arrival = None
         if flank_arrival is not None:
@@ -723,7 +716,7 @@ class BotAdapter(object):
         # A centreline endpoint never removes the leading half of the hull.
         state['navigation_probe_distance'] = max(
             math.hypot(target_dx, target_dz),
-            float(state.get('half_length', 3.5)) + max(0.5,
+            float(state['half_length']) + max(0.5,
             abs(float(state.get('speed', 0.0))) *
             max(0.0, float(state.get('decision_horizon', state.get('dt', 0.0))))))
         if not movement_intent:
@@ -740,8 +733,8 @@ class BotAdapter(object):
                 bot_id, int(state['slot']), position,
                 float(state.get('yaw', 0.0)), float(state.get('speed', 0.0)),
                 float(state.get('dt', 0.0)), state.get('neighbours', ()),
-                direction_clear, half_length=float(state.get('half_length', 3.5)),
-                half_width=float(state.get('half_width', 1.7)),
+                direction_clear, half_length=float(state['half_length']),
+                half_width=float(state['half_width']),
                 recovery_allowed=bool(state.get('navigation_recovery_allowed')),
                 body=self.driver.collision_body(state))
         else:
@@ -755,8 +748,8 @@ class BotAdapter(object):
                     target, state.get('neighbours', ()), direction_clear,
                     body=self.driver.collision_body(state),
                     velocity=state.get('velocity'),
-                    half_length=float(state.get('half_length', 3.5)),
-                    half_width=float(state.get('half_width', 1.7)),
+                    half_length=float(state['half_length']),
+                    half_width=float(state['half_width']),
                     movement_intent=movement_intent,
                     stopping_distance=state.get('stopping_distance'),
                     stop_at_target=stop_at_target,
@@ -801,7 +794,7 @@ class BotAdapter(object):
                 'blocked', 'pivot_recovery', 'reverse_turn', 'short_forward_escape',
                 'short_reverse_escape', 'forward_escape', 'avoid') and
                 self.driver.recovery_replan(bot_id, position,
-                    float(state.get('half_length', 3.5)))):
+                    float(state['half_length']))):
             local['navigation_replan'] = True
         target_yaw = float(local['target_yaw'])
         turn = float(local['turn'])

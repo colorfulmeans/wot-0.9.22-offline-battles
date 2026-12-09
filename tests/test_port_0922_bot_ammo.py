@@ -15,6 +15,11 @@ from lan_battle_server import BattleState  # noqa: E402
 from server_bot_ai import BotPlanner  # noqa: E402
 from effective_params_fixture import bot_default_crew_factors  # noqa: E402
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def _load_bot_runtime():
@@ -78,6 +83,75 @@ def _profile(class_tag='mediumTank'):
     }
 
 
+def _native_weapon_state(test_case, module, descriptor, profile, state=None,
+                         prepare=None, runtime=None):
+    """Install a fresh Bot gun, ammunition and burst state natively.
+
+    The round start builds ``_BotGunState``/``_BotAmmoState``/``BurstClock``
+    and the native weapon store takes them over. ``prepare(gun, ammo)`` may
+    set the fresh Python state first. With ``runtime`` (a BotRuntime) its own
+    native simulation installs the Bot; otherwise a bare store does. Return
+    the native gun and ammunition facades and the store, whose composite
+    operations drive them as production does.
+    """
+    state = {'id': 11, 'fire_seq': 0} if state is None else state
+    # The harness has no #1513 factor chain: the Bot default crew factors.
+    original_factors = module.loadout.attribute_factors
+    module.loadout.attribute_factors = bot_default_crew_factors
+    try:
+        gun = module._BotGunState(descriptor)
+    finally:
+        module.loadout.attribute_factors = original_factors
+    ammo = module._BotAmmoState(descriptor, profile)
+    if prepare is not None:
+        prepare(gun, ammo)
+    burst = module.burst_mechanics.BurstClock()
+    actor_id = int(state['id'])
+    if runtime is None:
+        native_host.install(test_case)
+        owner, weapons = native_host.native_weapons(
+            test_case, {actor_id: (state, gun, ammo, burst)})
+    else:
+        owner = runtime
+        runtime.states[actor_id] = state
+        runtime._gun_states[actor_id] = gun
+        runtime._ammo_states[actor_id] = ammo
+        runtime._burst_states[actor_id] = burst
+        weapons = native_host.open_simulation(test_case, runtime).weapons
+    return (owner._gun_states[actor_id], owner._ammo_states[actor_id],
+            weapons)
+
+
+def _native_launch(module, weapons, actor_id, edge):
+    """The launch BotRuntime freezes for one due burst edge.
+
+    ``_local_launch_record`` builds it from the edge identity, as
+    ``_commit_native_burst_edge`` does; no world ray is needed here.
+    """
+    return module._local_launch_record({
+        'id': actor_id, 'fire_seq': edge['shot_seq'],
+        'shell_index': edge['shell_index'],
+        'burst_group_seq': edge['burst_group_seq'],
+        'burst_index': edge['burst_index'],
+        'burst_count': edge['burst_count'],
+        'shells_before_shot': sum(weapons.actors[actor_id].ammo.remaining),
+        'shot_yaw': 0.0, 'shot_pitch': 0.0}, 0)
+
+
+def _native_shot(module, weapons, actor_id):
+    """Trigger and debit one round as BotRuntime._fire does.
+
+    ``begin`` arms the loaded round and returns its due edge; ``commit``
+    debits it with the launch frozen from that edge. The aim, lane and world
+    gates of ``_fire`` are not part of the ammunition law. Return whether
+    the store committed the round.
+    """
+    edges = weapons.begin(actor_id, 1, 0.0, 1.0)
+    return bool(edges) and weapons.commit(
+        actor_id, _native_launch(module, weapons, actor_id, edges[0]),
+        edges[0], 1.0)
+
+
 class BotAmmunitionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -107,20 +181,18 @@ class BotAmmunitionTests(unittest.TestCase):
 
     def test_latest_ready_single_selection_fires_and_conserves_inventory(self):
         descriptor = bot_descriptor_resolvers.fitted(_descriptor(6))
-        ammo = self.runtime_module._BotAmmoState(descriptor, _profile())
-        gun = self.runtime_module._BotGunState(descriptor)
-        runtime = self.runtime_module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.runtime_module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.round_id = 7
-        runtime._burst_states[11] = (
-            self.runtime_module.burst_mechanics.BurstClock())
         state = {
             'id': 11, 'fire_seq': 0, 'shell_index': 0,
             'aim_yaw': 0.0, 'gun_pitch': 0.0, 'gun_aligned': True,
             'critical': {}, 'profile': _profile(),
         }
-        gun.elapsed = 10.0
-        ammo.stage(1, gun.ready())
-        ammo.stage(1, gun.ready())
+        gun, ammo, weapons = _native_weapon_state(
+            self, self.runtime_module, descriptor, _profile(), state,
+            lambda gun, ammo: setattr(gun, 'elapsed', 10.0), runtime)
+        weapons.prepare(11, 0.0, 1.0, 1)
+        weapons.prepare(11, 0.0, 1.0, 1)
         ammo.publish(state)
 
         self.assertTrue(runtime._fire(
@@ -133,8 +205,7 @@ class BotAmmunitionTests(unittest.TestCase):
         self.assertTrue(state['ammo_reload_pending'])
         self.assertFalse(ammo.can_fire())
 
-        gun.tick(1.01)
-        ammo.stage(2, gun.ready())
+        weapons.prepare(11, 1.01, 1.0, 2)
         ammo.publish(state)
         self.assertEqual((2, 2), (
             state['shell_index'], state['next_shell_index']))
@@ -142,55 +213,47 @@ class BotAmmunitionTests(unittest.TestCase):
 
     def test_autoloader_promotes_planned_shell_only_after_full_reload(self):
         descriptor = _descriptor(12, clip=(3, 0.2))
-        ammo = self.runtime_module._BotAmmoState(descriptor, _profile())
-        gun = self.runtime_module._BotGunState(descriptor)
-        gun.elapsed = 10.0
+        gun, ammo, weapons = _native_weapon_state(
+            self, self.runtime_module, descriptor, _profile(),
+            prepare=lambda gun, ammo: setattr(gun, 'elapsed', 10.0))
 
-        boundary = gun.complete_reload()
-        ammo.stage(1, boundary is not None, boundary == 'full')
-        self.assertTrue(gun.fire())
-        self.assertTrue(ammo.consume_loaded())
+        weapons.prepare(11, 0.0, 1.0, 1)
+        self.assertTrue(_native_shot(self.runtime_module, weapons, 11))
         self.assertEqual((1, 1, 2), (ammo.loaded, ammo.next, gun.clip))
 
-        gun.tick(0.21)
-        boundary = gun.complete_reload()
-        ammo.stage(2, boundary is not None, boundary == 'full')
-        self.assertEqual('intra', boundary)
+        # A completed reload clears the pending flag the shot set.
+        weapons.prepare(11, 0.21, 1.0, 2)
+        self.assertEqual(('intra', False), (gun.reload_kind, ammo.reload_pending))
         self.assertEqual((1, 2, 2), (ammo.loaded, ammo.next, gun.clip))
         self.assertTrue(ammo.can_fire())
 
-        self.assertTrue(gun.fire())
-        self.assertTrue(ammo.consume_loaded())
-        gun.tick(0.21)
-        boundary = gun.complete_reload()
-        ammo.stage(1, boundary is not None, boundary == 'full')
+        self.assertTrue(_native_shot(self.runtime_module, weapons, 11))
+        weapons.prepare(11, 0.21, 1.0, 1)
         self.assertEqual((1, 1, 1), (ammo.loaded, ammo.next, gun.clip))
 
-        self.assertTrue(gun.fire())
-        self.assertTrue(ammo.consume_loaded())
+        self.assertTrue(_native_shot(self.runtime_module, weapons, 11))
         self.assertEqual((0, 'full'), (gun.clip, gun.reload_kind))
-        gun.tick(1.01)
-        boundary = gun.complete_reload()
-        ammo.stage(2, boundary is not None, boundary == 'full')
-        self.assertEqual('full', boundary)
+        weapons.prepare(11, 1.01, 1.0, 2)
+        self.assertEqual(('full', False), (gun.reload_kind, ammo.reload_pending))
         self.assertEqual((2, 2, 3), (ammo.loaded, ammo.next, gun.clip))
 
     def test_autoloader_exhausted_shell_discards_clip_for_full_reload(self):
         descriptor = bot_descriptor_resolvers.fitted(
             _descriptor(6, clip=(3, 0.2)))
-        ammo = self.runtime_module._BotAmmoState(descriptor, _profile())
-        gun = self.runtime_module._BotGunState(descriptor)
-        runtime = self.runtime_module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.runtime_module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.round_id = 7
-        runtime._burst_states[11] = (
-            self.runtime_module.burst_mechanics.BurstClock())
-        ammo.remaining = [1, 2, 3]
         state = {
             'id': 11, 'fire_seq': 0, 'shell_index': 0,
             'aim_yaw': 0.0, 'gun_pitch': 0.0, 'gun_aligned': True,
             'critical': {}, 'profile': _profile(),
         }
-        gun.elapsed = 10.0
+
+        def prepare(gun, ammo):
+            ammo.remaining = [1, 2, 3]
+            gun.elapsed = 10.0
+        gun, ammo, weapons = _native_weapon_state(
+            self, self.runtime_module, descriptor, _profile(), state,
+            prepare, runtime)
 
         self.assertTrue(runtime._fire(
             state, gun, 1.0, descriptor, ammo_state=ammo))
@@ -198,11 +261,11 @@ class BotAmmunitionTests(unittest.TestCase):
         self.assertEqual((0, 1, [0, 2, 3]), (
             ammo.loaded, ammo.next, ammo.remaining))
 
-        gun.tick(1.01)
-        boundary = gun.complete_reload(1.0, ammo.planned_rounds())
-        ammo.stage(2, boundary is not None, boundary == 'full')
-        self.assertEqual('full', boundary)
-        self.assertEqual((2, 2, 2), (ammo.loaded, ammo.next, gun.clip))
+        # The full reload completes in prepare, which stages the requested
+        # shell and refills the clip from that shell's three rounds.
+        weapons.prepare(11, 1.01, 1.0, 2)
+        self.assertEqual(('full', False), (gun.reload_kind, ammo.reload_pending))
+        self.assertEqual((2, 2, 3), (ammo.loaded, ammo.next, gun.clip))
         self.assertTrue(ammo.can_fire())
 
     def test_server_uses_result_policy_instead_of_paper_armor(self):

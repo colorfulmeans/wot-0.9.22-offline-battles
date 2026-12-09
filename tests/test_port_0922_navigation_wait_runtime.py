@@ -12,6 +12,11 @@ from unittest import mock
 
 import test_port_0922_bot_runtime as bot_fixture
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class NavigationWaitRuntimeTests(unittest.TestCase):
@@ -34,11 +39,11 @@ class NavigationWaitRuntimeTests(unittest.TestCase):
             # The occupied center has no authored support. Native support is
             # still a continuous plane, so a checked short backout can exist.
             graph['heights_mm'][15 * graph['width'] + 15] = None
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: bot_fixture._combat_descriptor()),
             direction_probe=direction_probe or (
                 lambda *unused: {'clear': True, 'slope': 0.0}),
-            visibility_probe=lambda *unused: False,
+            sees=lambda *unused: False,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,

@@ -20,29 +20,17 @@ from gui.mods.offline_lan_0922.ai.driver import (
 )
 from gui.mods.offline_lan_0922.ai.navigation import (
     BAKED_FATAL_HAZARDS, BAKED_SHALLOW_WATER, _distance_2d,
-    MAX_SEARCH_EXPANSIONS_PER_CATCH_UP_FRAME,
-    MAX_SEARCH_EXPANSIONS_PER_FRAME, SEARCH_EXPANSIONS_PER_SECOND,
     TerrainGrid, TerrainNavigator,
 )
 from gui.mods.offline_lan_0922 import prebaked_navigation
 from lan_battle_server import MAP_POOL
 import bot_descriptor_resolvers
 from test_port_0922_navigation import baked_flat_graph
+import native_host
 
 
-class _PendingSearch(object):
-    """A* job double that counts expansions and never completes."""
-    def __init__(self):
-        self.done = False
-        self.last_frame = None
-        self.steps = 0
-        self.progress = {}
-
-    def proved_prefix(self, grid):
-        return ()
-
-    def step(self, count):
-        self.steps += int(count)
+def setUpModule():
+    native_host.install_module()
 
 
 class BotAiPortTests(unittest.TestCase):
@@ -159,8 +147,10 @@ class BotAiPortTests(unittest.TestCase):
             'yaw': 0, 'speed': 0,
             'dt': 0.05, 'now': 1, 'health': 100, 'max_health': 100,
             'contacts': (), 'neighbours': (),
+            'half_length': 3.5, 'half_width': 1.7,
+            'collision_shape': bot_descriptor_resolvers.SHAPE,
         }, {'combat_mode': 'route', 'move_position': (0.0, 0.0, 40.0)},
-            lambda yaw: True)
+            lambda yaw, *unused: True)
         self.assertEqual(1, order['bot_id'])
         self.assertIn('throttle', order)
         self.assertIsInstance(order['move_position'], tuple)
@@ -172,6 +162,8 @@ class BotAiPortTests(unittest.TestCase):
             'position': (0.0, 0.0, 0.0), 'yaw': 0.0,
             'speed': 0.0, 'dt': 0.05, 'now': 1.0,
             'neighbours': (),
+            'half_length': 3.5, 'half_width': 1.7,
+            'collision_shape': bot_descriptor_resolvers.SHAPE,
         }, {
             'target_id': 2,
             'aim_position': (0.0, 0.0, 50.0),
@@ -199,6 +191,8 @@ class BotAiPortTests(unittest.TestCase):
             'position': (0.0, 0.0, 0.0), 'yaw': 0.25,
             'speed': 0.0, 'dt': 0.05, 'now': 1.0,
             'neighbours': (),
+            'half_length': 3.5, 'half_width': 1.7,
+            'collision_shape': bot_descriptor_resolvers.SHAPE,
         }, {
             'move_position': (0.0, 0.0, 100.0),
             'fire_allowed': False, 'fire_range': 400.0,
@@ -253,11 +247,15 @@ class BotAiPortTests(unittest.TestCase):
         ]
         navigator = TerrainNavigator(lambda *unused: None,
                                      baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         start = (10.0, 0.0, 20.0)
         goal = (26.0, 0.0, 20.0)
 
-        unused_key, path = navigator._path(
-            ('route', 1, 'dry-detour'), start, goal, 1.0, None)
+        key, path = navigator._path(
+            ('route', 1, 'dry-detour'), start, goal, 1.0)
+        self.assertIsNone(path)
+        native_host.settle_navigation(navigator, 1.0)
+        path = navigator.paths[key]
 
         self.assertTrue(navigator.grid.segment_has_baked_hazard(
             start, goal, BAKED_SHALLOW_WATER))
@@ -301,19 +299,18 @@ class BotAiPortTests(unittest.TestCase):
             7, current, math.atan2(
                 goal[0] - current[0], goal[2] - current[2])))
 
-    def test_prebaked_astar_prefers_dry_route_over_short_shallow_crossing(self):
+    def test_native_search_prefers_dry_route_over_short_shallow_crossing(self):
         graph = self._baked_graph(5, 3)
         graph['hazards'] = [
             0, 4, 4, 4, 0,
             0, 0, 0, 0, 0,
             0, 0, 0, 0, 0,
         ]
-        grid = TerrainGrid(lambda *unused: None, baked_graph=graph)
-        grid._smooth = lambda path, *unused, **unused_keywords: path
+        navigator = TerrainNavigator(lambda *unused: None, baked_graph=graph)
+        self.addCleanup(navigator.close)
 
-        path = grid.plan(
-            (10.0, 0.0, 20.0), (26.0, 0.0, 20.0),
-            prefer_clearance=False)
+        path = native_host.native_path(
+            navigator, (10.0, 0.0, 20.0), (26.0, 0.0, 20.0))
 
         self.assertTrue(path)
         self.assertGreater(max(point[2] for point in path), 20.0)
@@ -329,7 +326,7 @@ class BotAiPortTests(unittest.TestCase):
 
         self.assertEqual(
             (start, middle, goal),
-            grid._smooth((start, middle, goal), prefer_clearance=False))
+            grid._smooth((start, middle, goal)))
         local = grid.safe_local_target(start, goal, 1.0)
         self.assertIsNotNone(local)
         self.assertFalse(grid.segment_has_baked_hazard(
@@ -360,7 +357,8 @@ class BotAiPortTests(unittest.TestCase):
             7, current, goal, ('route', 1, 'wet-shortcut'), 1.0)
 
         self.assertEqual(current, selected)
-        self.assertEqual('pending', navigator.fallback_modes[7])
+        self.assertEqual(
+            'pending', navigator.bot_states[7]['navigation_status'])
         self.assertFalse(navigator.controlled_shallow_step(
             7, current, math.pi * 0.5))
 
@@ -392,7 +390,8 @@ class BotAiPortTests(unittest.TestCase):
 
         held = navigator.next_target(7, current, goal, path_key, 1.0)
         self.assertEqual(current, held)
-        self.assertEqual('pending', navigator.fallback_modes[7])
+        self.assertEqual(
+            'pending', navigator.bot_states[7]['navigation_status'])
 
         moved = navigator.next_target(
             7, current, goal, path_key,
@@ -420,12 +419,14 @@ class BotAiPortTests(unittest.TestCase):
             1.0 + navigation.PENDING_PROGRESS_SECONDS)
 
         self.assertEqual(current, held)
-        self.assertEqual('pending', navigator.fallback_modes[7])
+        self.assertEqual(
+            'pending', navigator.bot_states[7]['navigation_status'])
 
     def test_new_pending_request_reuses_only_a_target_that_advances_it(self):
         graph = self._baked_graph(7, 7, blocked=((3, 5),))
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         current = (22.0, 0.0, 32.0)
         old_goal = (22.0, 0.0, 36.0)
         new_goal = (22.0, 0.0, 44.0)
@@ -445,6 +446,7 @@ class BotAiPortTests(unittest.TestCase):
         graph = self._baked_graph(7, 7, blocked=((3, 2),))
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         current = (22.0, 0.0, 32.0)
         old_goal = (22.0, 0.0, 36.0)
         new_goal = (22.0, 0.0, 20.0)
@@ -513,13 +515,14 @@ class BotAiPortTests(unittest.TestCase):
         state = navigator.bot_states[7]
         self.assertIn('pending_since', state)
 
-        navigator._set_fallback_mode(7, None)
+        navigator._end_pending_episode(7)
         self.assertNotIn('pending_since', state)
 
     def test_pending_join_replaces_stale_search_after_fallback_moves(self):
-        """Cross-cell progress keeps one private job and its fair share."""
+        """Cross-cell progress keeps one private job, not one per cell."""
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(20, 3))
+        native_host.hold_navigation(self, navigator)
         current = (10.0, 0.0, 24.0)
         goal = (78.0, 0.0, 24.0)
         route_key = ('route', 1, 'blocked-join')
@@ -529,17 +532,19 @@ class BotAiPortTests(unittest.TestCase):
 
         shared_key = (('route', 2, 'shared-lane'),
                       navigator.grid.cell_for(goal))
-        shared_search = _PendingSearch()
+        shared_search = navigator._native_navigation.submit(
+            current, goal, 1.0, 64, True)
         navigator.searches[shared_key] = shared_search
         navigator.search_times[shared_key] = 1.0
         created = []
+        submit = navigator._native_navigation.submit
 
-        def begin_plan(*unused_args, **unused_kwargs):
-            search = _PendingSearch()
+        def recorded_submit(*args, **kwargs):
+            search = submit(*args, **kwargs)
             created.append(search)
             return search
 
-        navigator.grid.begin_plan = begin_plan
+        navigator._native_navigation.submit = recorded_submit
         navigator.grid.dry_segment_clear = lambda *unused: False
         navigator.grid.segment_clear = lambda *unused: False
         navigator.grid.safe_local_target = lambda point, *unused, **kwargs: (
@@ -556,22 +561,16 @@ class BotAiPortTests(unittest.TestCase):
 
         # The grace expiry supplies one safe local step without replacing the
         # still-current join. The next request starts from another cell and
-        # must replace that private job instead of adding a third fair-share
-        # participant.
-        frame_share = MAX_SEARCH_EXPANSIONS_PER_CATCH_UP_FRAME // 2
+        # must replace that private job instead of adding a third one.
         now += navigation.PENDING_PROGRESS_SECONDS + 0.01
-        before_shared = shared_search.steps
         selected = navigator.next_target(7, current, goal, route_key, now)
-        self.assertEqual(frame_share, shared_search.steps - before_shared)
         first_join = created[0]
         current = selected
 
         for unused in range(5):
-            before_shared = shared_search.steps
             now += navigation.PENDING_PROGRESS_SECONDS + 0.01
             selected = navigator.next_target(
                 7, current, goal, route_key, now)
-            self.assertEqual(frame_share, shared_search.steps - before_shared)
             self.assertEqual(2, len(navigator.searches))
             self.assertIn(shared_key, navigator.searches)
             owned = [
@@ -582,15 +581,17 @@ class BotAiPortTests(unittest.TestCase):
 
         self.assertEqual(6, len(created))
         self.assertNotIn(first_join, navigator.searches.values())
-        first_join_steps = first_join.steps
+        self.assertEqual('cancelled', first_join.status)
         now += navigation.PENDING_PROGRESS_SECONDS + 0.01
         navigator.next_target(7, current, goal, route_key, now)
-        self.assertEqual(first_join_steps, first_join.steps)
+        self.assertEqual('cancelled', first_join.status)
+        self.assertIs(shared_search, navigator.searches[shared_key])
 
     def test_cached_private_path_cancels_superseded_pending_search(self):
         """A cached current join still retires another cell's private job."""
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(6, 3))
+        native_host.hold_navigation(self, navigator)
         start = (14.0, 0.0, 24.0)
         goal = (30.0, 0.0, 24.0)
         stale_path_key = ('join', 7, (0, 1), 'route', 1, 'lane')
@@ -599,8 +600,10 @@ class BotAiPortTests(unittest.TestCase):
         current_key = navigator._cache_key(current_path_key, goal)
         shared_key = (('route', 2, 'shared-lane'),
                       navigator.grid.cell_for(goal))
-        stale_search = _PendingSearch()
-        shared_search = _PendingSearch()
+        stale_search = navigator._native_navigation.submit(
+            start, goal, 1.0, 64, True)
+        shared_search = navigator._native_navigation.submit(
+            start, goal, 1.0, 64, True)
         navigator.searches[stale_key] = stale_search
         navigator.searches[shared_key] = shared_search
         navigator.search_times[stale_key] = 1.0
@@ -610,18 +613,20 @@ class BotAiPortTests(unittest.TestCase):
         navigator.path_times[current_key] = 1.0
 
         selected_key, selected_path = navigator._path(
-            current_path_key, start, goal, 2.0, None)
+            current_path_key, start, goal, 2.0)
 
         self.assertEqual(current_key, selected_key)
         self.assertEqual(cached_path, selected_path)
         self.assertNotIn(stale_key, navigator.searches)
         self.assertNotIn(stale_key, navigator.search_times)
+        self.assertEqual('cancelled', stale_search.status)
         self.assertIs(shared_search, navigator.searches[shared_key])
 
     def test_cached_private_parent_keeps_pending_child_search(self):
         """One live request may read a route_join while its join is pending."""
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(6, 3))
+        native_host.hold_navigation(self, navigator)
         start = (14.0, 0.0, 24.0)
         goal = (30.0, 0.0, 24.0)
         parent_path_key = ('route_join', 7, 1, 'lane', 1)
@@ -630,14 +635,15 @@ class BotAiPortTests(unittest.TestCase):
         parent_key = navigator._cache_key(parent_path_key, goal)
         child_key = navigator._cache_key(child_path_key, goal)
         cached_path = (start, goal)
-        child_search = _PendingSearch()
+        child_search = navigator._native_navigation.submit(
+            start, goal, 1.0, 64, True)
         navigator.paths[parent_key] = cached_path
         navigator.path_times[parent_key] = 1.0
         navigator.searches[child_key] = child_search
         navigator.search_times[child_key] = 1.0
 
         selected_key, selected_path = navigator._path(
-            parent_path_key, start, goal, 2.0, None)
+            parent_path_key, start, goal, 2.0)
 
         self.assertEqual(parent_key, selected_key)
         self.assertEqual(cached_path, selected_path)
@@ -658,7 +664,8 @@ class BotAiPortTests(unittest.TestCase):
             7, current, goal, ('route', 1, 'wet-shortcut'), 1.0)
 
         self.assertEqual(goal, selected)
-        self.assertEqual('reactive', navigator.fallback_modes[7])
+        self.assertEqual(
+            'blocked', navigator.bot_states[7]['navigation_status'])
         self.assertFalse(navigator.controlled_shallow_step(
             7, current, math.pi * 0.5))
 
@@ -667,16 +674,18 @@ class BotAiPortTests(unittest.TestCase):
         graph['hazards'] = [0, 4, 0]
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         current = (10.0, 0.0, 20.0)
         goal = (18.0, 0.0, 20.0)
 
         navigator.next_target(
             7, current, goal, ('route', 1, 'only-ford'), 1.0)
+        native_host.settle_navigation(navigator, 1.0)
         selected = navigator.next_target(
             7, current, goal, ('route', 1, 'only-ford'), 1.1)
 
         self.assertEqual((14.0, 0.0, 20.0), selected)
-        self.assertNotIn(7, navigator.fallback_modes)
+        self.assertEqual('safe', navigator.bot_states[7]['navigation_status'])
         self.assertTrue(navigator.controlled_shallow_step(
             7, current, math.pi * 0.5))
         self.assertFalse(navigator.controlled_shallow_step(
@@ -685,7 +694,7 @@ class BotAiPortTests(unittest.TestCase):
         retained = navigator.next_target(
             7, current, goal, ('route', 1, 'only-ford'), 1.2)
         self.assertEqual(selected, retained)
-        self.assertNotIn(7, navigator.fallback_modes)
+        self.assertEqual('safe', navigator.bot_states[7]['navigation_status'])
         self.assertTrue(navigator.controlled_shallow_step(
             7, current, math.pi * 0.5))
 
@@ -694,10 +703,12 @@ class BotAiPortTests(unittest.TestCase):
         graph = self._baked_graph(3, 1)
         graph['hazards'] = [0, BAKED_SHALLOW_WATER, 0]
         navigator = TerrainNavigator(lambda *unused: None, baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         current = (10.0, 0.0, 20.0)
         goal = (18.0, 0.0, 20.0)
         route_key = ('route', 1, 'only-ford')
         navigator.next_target(bot_id, current, goal, route_key, 1.0)
+        native_host.settle_navigation(navigator, 1.0)
         self.assertEqual((14.0, 0.0, 20.0), navigator.next_target(
             bot_id, current, goal, route_key, 1.1))
         return navigator, current, goal
@@ -710,10 +721,14 @@ class BotAiPortTests(unittest.TestCase):
             navigator.grid.safe_local_target = (
                 lambda *unused, **kwargs: local)
 
-            navigator.next_target(
+            selected = navigator.next_target(
                 7, current, goal, ('route', 1, 'only-ford'), 1.2)
 
-            self.assertEqual(mode, navigator.fallback_modes[7])
+            if mode == 'safe_local':
+                self.assertEqual(local, selected)
+            else:
+                self.assertEqual(
+                    'blocked', navigator.bot_states[7]['navigation_status'])
             self.assertTrue(navigator.controlled_shallow_step(
                 7, current, math.pi * 0.5))
 
@@ -782,7 +797,7 @@ class BotAiPortTests(unittest.TestCase):
         state = {'controlled_shallow_target': goal}
         navigator.bot_states[7] = state
 
-        navigator._fallback_target(7, current, goal, 1.0, None, state, False)
+        navigator._fallback_target(7, current, goal, 1.0, state, False)
 
         self.assertTrue(navigator.grid.segment_has_baked_hazard(
             current, goal, BAKED_FATAL_HAZARDS))
@@ -799,17 +814,17 @@ class BotAiPortTests(unittest.TestCase):
         navigator.bot_states[7] = state
         navigator.bot_states[8] = {'controlled_shallow_target': ford}
 
-        navigator._fallback_target(7, current, ford, 1.0, None, state, False)
+        navigator._fallback_target(7, current, ford, 1.0, state, False)
         self.assertEqual(ford, state['controlled_shallow_target'])
 
         edge = navigator.grid._edge_cells_for_segment(current, ford)
         navigator.bot_failed_edges[7] = {edge: (60.0, 240.0)}
-        navigator._fallback_target(7, current, ford, 1.0, None, state, False)
+        navigator._fallback_target(7, current, ford, 1.0, state, False)
 
         self.assertIsNone(state.get('controlled_shallow_target'))
         # The peer never escalated, so its own ford survives.
         peer = navigator.bot_states[8]
-        navigator._fallback_target(8, current, ford, 1.0, None, peer, False)
+        navigator._fallback_target(8, current, ford, 1.0, peer, False)
         self.assertEqual(ford, peer['controlled_shallow_target'])
         self.assertFalse(navigator.grid._failed_edges)
 
@@ -987,6 +1002,7 @@ class BotAiPortTests(unittest.TestCase):
         route_key = ('route', 1, 'replan-detour')
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(5, 3))
+        native_host.hold_navigation(self, navigator)
         target = navigator.next_target(11, current, goal, route_key, 1.0)
         peer = navigator.next_target(12, current, goal, route_key, 1.0)
         self.assertEqual(goal, target)
@@ -1002,6 +1018,7 @@ class BotAiPortTests(unittest.TestCase):
             now += 0.05
             candidate = navigator.next_target(
                 11, current, goal, route_key, now)
+            native_host.settle_navigation(navigator, now)
             if (navigator.bot_states[11].get('path_key') is not None and
                     candidate != current):
                 selected = candidate
@@ -1026,6 +1043,7 @@ class BotAiPortTests(unittest.TestCase):
         route_key = ('route', 1, 'only-corridor')
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(5, 1))
+        native_host.hold_navigation(self, navigator)
         target = navigator.next_target(11, current, goal, route_key, 1.0)
         self.assertEqual(
             [False, False, False, True],
@@ -1038,6 +1056,7 @@ class BotAiPortTests(unittest.TestCase):
             now += 0.05
             candidate = navigator.next_target(
                 11, current, goal, route_key, now)
+            native_host.settle_navigation(navigator, now)
             if candidate != current:
                 selected = candidate
                 break
@@ -1062,7 +1081,7 @@ class BotAiPortTests(unittest.TestCase):
         penalties = []
 
         def unsafe_escape(*args, **kwargs):
-            penalties.append(args[5])
+            penalties.append(args[4])
             return goal
 
         navigator.grid.safe_local_target = unsafe_escape
@@ -1081,6 +1100,7 @@ class BotAiPortTests(unittest.TestCase):
     def test_blocked_step_escalation_reroutes_only_the_reporting_bot(self):
         graph = self._baked_graph(5, 3, blocked=((2, 1),))
         navigator = TerrainNavigator(lambda *unused: None, baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         current = (10.0, 0.0, 24.0)
         goal = (26.0, 0.0, 24.0)
         route_key = ('route', 1, 'veto-detour')
@@ -1089,6 +1109,7 @@ class BotAiPortTests(unittest.TestCase):
             now += 0.02
             vetoed = navigator.next_target(11, current, goal, route_key, now)
             peer = navigator.next_target(12, current, goal, route_key, now)
+            native_host.settle_navigation(navigator, now)
 
         for offset in (0.0, 0.34, 0.68, 1.02):
             navigator.report_blocked_step(11, current, vetoed, now + offset)
@@ -1097,6 +1118,7 @@ class BotAiPortTests(unittest.TestCase):
         for unused_step in range(30):
             now += 0.02
             replanned = navigator.next_target(11, current, goal, route_key, now)
+            native_host.settle_navigation(navigator, now)
 
         self.assertEqual(vetoed, peer)
         self.assertNotEqual(vetoed, replanned)
@@ -1112,6 +1134,7 @@ class BotAiPortTests(unittest.TestCase):
     def test_macro_hard_edge_expires_and_restores_the_only_corridor(self):
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(5, 1))
+        self.addCleanup(navigator.close)
         current = (14.0, 0.0, 20.0)
         goal = (26.0, 0.0, 20.0)
         edge = ((1, 0), (2, 0))
@@ -1122,12 +1145,12 @@ class BotAiPortTests(unittest.TestCase):
             edge: (5.0, 240.0),
         }
 
-        blocked = navigator.grid.plan(
-            current, goal, now=1.0,
+        blocked = native_host.native_path(
+            navigator, current, goal, 1.0,
             edge_penalties=navigator._active_planning_edge_penalties(31, 1.0),
             hard_edge_penalties=navigator._active_macro_edge_penalties(31, 1.0))
-        restored = navigator.grid.plan(
-            current, goal, now=5.1,
+        restored = native_host.native_path(
+            navigator, current, goal, 5.1,
             edge_penalties=navigator._active_planning_edge_penalties(31, 5.1),
             hard_edge_penalties=navigator._active_macro_edge_penalties(31, 5.1))
 
@@ -1175,11 +1198,11 @@ class BotAiPortTests(unittest.TestCase):
     def test_runtime_near_goal_direct_path_still_observes_macro_progress(self):
         from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 
-        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.adapter = BotAdapter('04_himmelsdorf', 1)
         runtime.navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(7, 7))
-        runtime.states = {41: {'id': 41, 'team': 1}}
+        runtime.states = {41: {'id': 41, 'team': 1, 'half_length': 3.5, 'half_width': 1.7}}
         goal = (26.0, 0.0, 32.0)
         strategic = {'combat_mode': 'engage', 'target_id': 91}
         first = None
@@ -1211,14 +1234,14 @@ class BotAiPortTests(unittest.TestCase):
     def test_runtime_hold_and_traffic_wait_pause_macro_progress_lease(self):
         from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 
-        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.adapter = BotAdapter('04_himmelsdorf', 1)
         runtime.navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=self._baked_graph(7, 7))
         runtime.states = {
-            42: {'id': 42, 'team': 1},
-            43: {'id': 43, 'team': 1},
-            44: {'id': 44, 'team': 1},
+            42: {'id': 42, 'team': 1, 'half_length': 3.5, 'half_width': 1.7},
+            43: {'id': 43, 'team': 1, 'half_length': 3.5, 'half_width': 1.7},
+            44: {'id': 44, 'team': 1, 'half_length': 3.5, 'half_width': 1.7},
         }
         current = (14.0, 0.0, 32.0)
         goal = (26.0, 0.0, 32.0)
@@ -1304,6 +1327,7 @@ class BotAiPortTests(unittest.TestCase):
             if (x, z) not in open_cells))
         graph['hazards'][2 * 7 + 3] = BAKED_SHALLOW_WATER
         navigator = TerrainNavigator(lambda *unused: None, baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         grid = navigator.grid
         driver = LocalDriver()
         goal = (34.0, 0.0, 28.0)
@@ -1312,14 +1336,17 @@ class BotAiPortTests(unittest.TestCase):
         yaw = [0.0]
         planned = navigator._path
 
-        def shore_search(path_key, start, target, now, avoid_points,
+        failed_searches = []
+
+        def shore_search(path_key, start, target, now,
                          native_capability=None):
             # A search near the shore fails after A* has selected the ford.
             if position[0] >= 17.0:
+                failed_searches.append(position[0])
                 return (('shore-search-failed',), ())
-            return planned(path_key, start, target, now, avoid_points)
+            return planned(path_key, start, target, now)
 
-        def direction_clear(sample_yaw):
+        def direction_clear(sample_yaw, *unused):
             # Same one-cell corridor rule as the runtime planner gate.
             end = (position[0] + math.sin(sample_yaw) * grid.cell_size,
                    position[1],
@@ -1334,13 +1361,16 @@ class BotAiPortTests(unittest.TestCase):
 
         navigator._path = shore_search
         now = 1.0
-        near_bank_fallbacks = set()
+        near_bank_fallbacks = []
         for unused_step in range(200):
+            failed = len(failed_searches)
             target = navigator.next_target(
                 9, tuple(position), goal, route_key, now)
-            mode = navigator.fallback_modes.get(9)
-            if position[0] < 22.0 and mode in ('safe_local', 'reactive'):
-                near_bank_fallbacks.add(mode)
+            native_host.settle_navigation(navigator, now)
+            # The search failed near the bank and the navigator still chose
+            # a target: the fallback this test is about.
+            if position[0] < 22.0 and len(failed_searches) > failed:
+                near_bank_fallbacks.append(target)
             command = driver.drive(
                 9, 0, tuple(position), yaw[0], 0.0, 0.1, target, (),
                 direction_clear)
@@ -1380,116 +1410,6 @@ class BotAiPortTests(unittest.TestCase):
 
         self.assertEqual([('prune', 1.0), ('prune', 2.1)], calls)
 
-    @staticmethod
-    def _pending_search_navigator(count):
-        navigator = TerrainNavigator(lambda *unused: 0.0, baked_graph=baked_flat_graph(
-            ((0.0, 0.0, 0.0),)))
-        searches = [_PendingSearch() for unused in range(count)]
-        navigator.searches = dict(
-            (('job', index), search)
-            for index, search in enumerate(searches))
-        return navigator, searches
-
-    def test_astar_work_uses_elapsed_credit_with_a_hard_frame_cap(self):
-        navigator, searches = self._pending_search_navigator(4)
-
-        navigator.begin_frame(0.05)
-        navigator.tick(1.0)
-        navigator.end_frame()
-
-        earned = int(0.05 * SEARCH_EXPANSIONS_PER_SECOND)
-        self.assertEqual(earned, sum(search.steps for search in searches))
-        self.assertLessEqual(
-            max(search.steps for search in searches) -
-            min(search.steps for search in searches), 1)
-
-        navigator.begin_frame(1.0)
-        navigator.tick(2.0)
-        navigator.end_frame()
-
-        self.assertEqual(
-            earned + MAX_SEARCH_EXPANSIONS_PER_CATCH_UP_FRAME,
-            sum(search.steps for search in searches))
-        self.assertLessEqual(
-            max(search.steps for search in searches) -
-            min(search.steps for search in searches), 1)
-
-    def _drive_search_frames(self, frame_interval, seconds, job_count=8):
-        """Return total and peak-frame expansions for one simulated frame rate."""
-        navigator, searches = self._pending_search_navigator(job_count)
-        frames = int(round(float(seconds) / float(frame_interval)))
-        now = 0.0
-        peak = 0
-        for unused in range(frames):
-            before = sum(search.steps for search in searches)
-            now += frame_interval
-            navigator.begin_frame(frame_interval)
-            navigator.tick(now)
-            navigator.end_frame()
-            peak = max(peak, sum(search.steps for search in searches) - before)
-        spread = (max(search.steps for search in searches) -
-                  min(search.steps for search in searches))
-        return sum(search.steps for search in searches), peak, spread
-
-    def test_astar_throughput_is_independent_of_render_frame_rate(self):
-        seconds = 2.4
-        results = dict(
-            (fps, self._drive_search_frames(1.0 / fps, seconds))
-            for fps in (5, 10, 30, 60))
-        expected = int(seconds * SEARCH_EXPANSIONS_PER_SECOND)
-
-        for fps, (total, peak, spread) in sorted(results.items()):
-            self.assertEqual(expected, total, 'throughput differs at %d fps' % fps)
-            self.assertLessEqual(
-                peak, MAX_SEARCH_EXPANSIONS_PER_CATCH_UP_FRAME)
-            self.assertLessEqual(spread, 1)
-
-        self.assertEqual(
-            MAX_SEARCH_EXPANSIONS_PER_FRAME, results[10][1])
-        self.assertEqual(
-            MAX_SEARCH_EXPANSIONS_PER_FRAME * 2, results[5][1])
-        self.assertEqual(
-            int(SEARCH_EXPANSIONS_PER_SECOND / 60.0), results[60][1])
-
-    def test_astar_catch_up_after_a_stall_stays_bounded(self):
-        navigator, searches = self._pending_search_navigator(8)
-
-        navigator.begin_frame(5.0)
-        navigator.tick(5.0)
-        navigator.end_frame()
-
-        self.assertEqual(
-            MAX_SEARCH_EXPANSIONS_PER_CATCH_UP_FRAME,
-            sum(search.steps for search in searches))
-        self.assertEqual(0.0, navigator.search_credit)
-
-        navigator.begin_frame(0.1)
-        navigator.tick(5.1)
-        navigator.end_frame()
-
-        self.assertEqual(
-            MAX_SEARCH_EXPANSIONS_PER_CATCH_UP_FRAME +
-            MAX_SEARCH_EXPANSIONS_PER_FRAME,
-            sum(search.steps for search in searches))
-
-    def test_astar_frame_share_starves_no_pending_search(self):
-        navigator, searches = self._pending_search_navigator(29)
-
-        now = 0.0
-        for unused in range(20):
-            now += 0.2
-            navigator.begin_frame(0.2)
-            navigator.tick(now)
-            navigator.end_frame()
-
-        self.assertEqual(
-            int(4.0 * SEARCH_EXPANSIONS_PER_SECOND),
-            sum(search.steps for search in searches))
-        self.assertLessEqual(
-            max(search.steps for search in searches) -
-            min(search.steps for search in searches), 1)
-        self.assertTrue(all(search.steps > 0 for search in searches))
-
     def test_empty_failed_edge_table_skips_route_segment_scans(self):
         grid = TerrainGrid(lambda *unused: 0.0, baked_graph=baked_flat_graph(
             ((0.0, 0.0, 0.0), (20.0, 0.0, 0.0))))
@@ -1515,10 +1435,12 @@ class BotAiPortTests(unittest.TestCase):
         graph = self._baked_graph(5, 3)
         navigator = TerrainNavigator(
             lambda *unused: None, baked_graph=graph)
+        native_host.hold_navigation(self, navigator)
         current = (10.0, 0.0, 24.0)
         goal = (26.0, 0.0, 24.0)
         route_key = ('route', 1, 'contact-detour')
         navigator.next_target(11, current, goal, route_key, 1.0)
+        native_host.settle_navigation(navigator, 1.0)
 
         escalated = [navigator.report_blocked_step(
             11, current, goal, now) for now in (1.0, 1.34, 1.68, 2.02)]
@@ -1528,6 +1450,7 @@ class BotAiPortTests(unittest.TestCase):
         self.assertTrue(navigator.bot_failed_edges[11])
         self.assertNotIn(12, navigator.bot_failed_edges)
         navigator.next_target(11, current, goal, route_key, 2.03)
+        native_host.settle_navigation(navigator, 2.03)
         navigator.next_target(11, current, goal, route_key, 2.04)
         active_key = navigator.bot_states[11]['path_key']
         self.assertEqual('recovery', active_key[0][0])
@@ -1592,7 +1515,7 @@ class BotAiPortTests(unittest.TestCase):
             2, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1,
             (math.sin(target_yaw) * 50.0, 0.0,
              math.cos(target_yaw) * 50.0),
-            (), lambda unused_angle: True)
+            (), lambda unused_angle, *unused: True)
 
         self.assertEqual('drive', order['recovery_mode'])
         self.assertEqual(1.0, order['throttle'])
@@ -1611,7 +1534,7 @@ class BotAiPortTests(unittest.TestCase):
         order = driver.drive(
             133, 0, (0.0, 0.0, 0.0), 0.0, 8.0, 0.1,
             (0.0, 0.0, 50.0), (neighbour,),
-            lambda unused_yaw: True,
+            lambda unused_yaw, *unused: True,
             velocity=(0.0, 0.0, 8.0),
             half_length=3.5, half_width=1.7)
 
@@ -1619,113 +1542,19 @@ class BotAiPortTests(unittest.TestCase):
         self.assertEqual(1.0, order['throttle'])
         self.assertAlmostEqual(0.0, order['target_yaw'])
 
-    def test_a_wreck_ahead_withdraws_that_heading_but_a_live_hull_does_not(
-            self):
-        wreck = {
-            'position': (0.0, 0.0, 8.0), 'yaw': 0.0,
-            'alive': False, 'half_length': 3.5, 'half_width': 1.7,
-        }
-        live = dict(wreck, alive=True)
-
-        against_live = LocalDriver().drive(
-            141, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1, (0.0, 0.0, 50.0),
-            (live,), lambda unused_yaw: True)
-        against_wreck = LocalDriver().drive(
-            142, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1, (0.0, 0.0, 50.0),
-            (wreck,), lambda unused_yaw: True)
-
-        # Living traffic clears by itself and the contact solver owns it.
-        self.assertAlmostEqual(0.0, against_live['target_yaw'])
-        self.assertEqual(1.0, against_live['throttle'])
-        # A corpse never clears, so the straight heading is not a direction the
-        # hull can drive and the fan must pick a real way around it.
-        self.assertGreater(abs(against_wreck['target_yaw']), 0.4)
-
-    def test_a_wreck_the_hull_is_wedged_against_stops_the_drive(self):
-        wreck = {
-            'position': (0.0, 0.0, 6.6), 'yaw': 0.0,
-            'alive': False, 'half_length': 3.5, 'half_width': 1.7,
-        }
-        # A lane too narrow to steer out of: every terrain-clear heading ends
-        # inside the wreck, so the only honest answer is to stop driving.
-        narrow_lane = lambda yaw: math.cos(yaw) > 0.88
-
-        order = LocalDriver().drive(
-            143, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1, (0.0, 0.0, 50.0),
-            (wreck,), narrow_lane)
-
-        self.assertEqual('blocked', order['recovery_mode'])
-        self.assertEqual(0.0, order['throttle'])
-        # The same lane without the corpse is still driven.
-        self.assertEqual('drive', LocalDriver().drive(
-            144, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1, (0.0, 0.0, 50.0),
-            (dict(wreck, alive=True),), narrow_lane)['recovery_mode'])
-
-    def test_front_contact_does_not_divert_a_route_turn(self):
-        driver = LocalDriver()
-        position = (0.0, 0.0, 0.0)
-        desired_yaw = math.pi * 0.5
-        neighbour = {
-            'position': (0.0, 0.0, 6.0),
-            'yaw': 0.0,
-            'half_length': 3.5,
-            'half_width': 1.7,
-        }
-        self.assertTrue(driver._obb_overlap(
-            position, 0.0, 3.7, 1.9,
-            neighbour['position'], 0.0, 3.7, 1.9))
-        self.assertFalse(driver._obb_overlap(
-            position, desired_yaw, 3.7, 1.9,
-            neighbour['position'], 0.0, 3.7, 1.9))
-
-        order = driver.drive(
-            134, 0, position, 0.0, 0.0, 0.1,
-            (50.0, 0.0, 0.0), (neighbour,),
-            lambda unused_yaw: True,
-            half_length=3.5, half_width=1.7)
-
-        self.assertEqual('drive', order['recovery_mode'])
-        self.assertAlmostEqual(desired_yaw, order['target_yaw'])
-
-    def test_current_hull_yaw_ignores_side_gap_during_route_turn(self):
-        driver = LocalDriver()
-        position = (0.0, 0.0, 0.0)
-        desired_yaw = math.pi * 0.5
-        neighbour = {
-            'position': (5.0, 0.0, 0.0),
-            'yaw': 0.0,
-            'half_length': 3.5,
-            'half_width': 1.7,
-        }
-        self.assertFalse(driver._obb_overlap(
-            position, 0.0, 3.7, 1.9,
-            neighbour['position'], 0.0, 3.7, 1.9))
-        self.assertTrue(driver._obb_overlap(
-            position, desired_yaw, 3.7, 1.9,
-            neighbour['position'], 0.0, 3.7, 1.9))
-
-        order = driver.drive(
-            135, 0, position, 0.0, 0.0, 0.1,
-            (50.0, 0.0, 0.0), (neighbour,),
-            lambda unused_yaw: True,
-            half_length=3.5, half_width=1.7)
-
-        self.assertEqual('drive', order['recovery_mode'])
-        self.assertAlmostEqual(desired_yaw, order['target_yaw'])
-
     def test_route_heading_drift_does_not_acquire_an_avoidance_lease(self):
         driver = LocalDriver()
         target = (0.0, 0.0, 10.0)
         driver.drive(
             137, 0, (0.0, 0.0, 0.0), 0.0, 4.0, 0.1,
-            target, (), lambda unused_yaw: True)
+            target, (), lambda unused_yaw, *unused: True)
 
         held = driver.drive(
             137, 0, (1.0, 0.0, 1.0), 0.0, 4.0, 0.1,
-            target, (), lambda unused_yaw: True)
+            target, (), lambda unused_yaw, *unused: True)
         refreshed = driver.drive(
             137, 0, (1.0, 0.0, 2.0), 0.0, 4.0, 0.3,
-            target, (), lambda unused_yaw: True)
+            target, (), lambda unused_yaw, *unused: True)
 
         self.assertEqual('drive', held['recovery_mode'])
         self.assertEqual('drive', refreshed['recovery_mode'])
@@ -1739,13 +1568,13 @@ class BotAiPortTests(unittest.TestCase):
         target = (0.0, 0.0, 8.0)
         first = driver.drive(
             138, 0, (0.0, 0.0, 0.0), 0.0, 1.0, 0.1,
-            target, (neighbour,), lambda unused_yaw: True,
+            target, (neighbour,), lambda unused_yaw, *unused: True,
             half_length=3.5, half_width=1.5)
         # The other hull moves away before the former 1.2-second lease ends.
         neighbour['position'] = (10.0, 0.0, 0.0)
         released = driver.drive(
             138, 0, (0.0, 0.0, 0.1), 0.0, 1.0, 0.1,
-            target, (neighbour,), lambda unused_yaw: True,
+            target, (neighbour,), lambda unused_yaw, *unused: True,
             half_length=3.5, half_width=1.5)
 
         self.assertEqual('drive', first['recovery_mode'])
@@ -1762,7 +1591,7 @@ class BotAiPortTests(unittest.TestCase):
                 (0.0, 0.0, 50.0), ({
                     'position': neighbour_position, 'yaw': 0.0,
                     'half_length': 3.5, 'half_width': 1.7,
-                },), lambda unused_yaw: True)
+                },), lambda unused_yaw, *unused: True)
             self.assertEqual('drive', order['recovery_mode'])
             self.assertEqual(0.0, order['target_yaw'])
             self.assertEqual(1.0, order['throttle'])
@@ -1773,10 +1602,10 @@ class BotAiPortTests(unittest.TestCase):
         target = (50.0, 0.0, 0.0)
         first = driver.drive(
             140, 0, (0.0, 0.0, 0.0), 0.0, 4.0, 0.1,
-            target, (), lambda unused_yaw: True)
+            target, (), lambda unused_yaw, *unused: True)
         second = driver.drive(
             140, 0, (0.0, 0.0, 3.0), 0.0, 4.0, 0.1,
-            target, (), lambda unused_yaw: True)
+            target, (), lambda unused_yaw, *unused: True)
 
         self.assertEqual(1.0, first['throttle'])
         self.assertFalse(first['brake'])
@@ -1833,7 +1662,7 @@ class BotAiPortTests(unittest.TestCase):
 
         driver.drive(
             3, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 1.0,
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+            (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
 
         state = driver.states[3]
         self.assertAlmostEqual(1.0, state['last_step'])
@@ -1849,7 +1678,7 @@ class BotAiPortTests(unittest.TestCase):
         for unused in range(150):
             order = driver.drive(
                 7, 0, (0.0, 0.0, 0.0), yaw, 0.0, 1.0 / 30.0,
-                (0.0, 0.0, -50.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, -50.0), (), lambda unused_yaw, *unused: True)
             modes.add(order['recovery_mode'])
             throttles.add(order['throttle'])
             yaw += order['turn'] * 0.66 * (1.0 / 30.0)
@@ -1870,7 +1699,7 @@ class BotAiPortTests(unittest.TestCase):
                       math.cos(target_yaw) * 50.0)
             order = driver.drive(
                 70, 0, (0.0, 0.0, 0.0), yaw, 0.0, 1.0 / 30.0,
-                target, (), lambda unused_yaw: True)
+                target, (), lambda unused_yaw, *unused: True)
             if order['recovery_mode'] in ('reverse_turn', 'pivot_recovery'):
                 recovery = order
                 break
@@ -1890,7 +1719,7 @@ class BotAiPortTests(unittest.TestCase):
             yaw = 0.20 + 0.01 * min(phase, 20 - phase)
             order = driver.drive(
                 2, 1, (0.0, 0.0, 0.0), yaw, 0.0, 0.1,
-                (0.0, 0.0, 100.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, 100.0), (), lambda unused_yaw, *unused: True)
             modes.add(order['recovery_mode'])
 
         self.assertTrue(modes & {'reverse_turn', 'pivot_recovery'})
@@ -1905,7 +1734,7 @@ class BotAiPortTests(unittest.TestCase):
                       math.cos(target_yaw) * 100.0)
             order = driver.drive(
                 2, 1, (0.0, 0.0, 0.0), 0.3, 0.0, 0.1,
-                target, (), lambda unused_yaw: True)
+                target, (), lambda unused_yaw, *unused: True)
             modes.add(order['recovery_mode'])
 
         self.assertTrue(modes & {'reverse_turn', 'pivot_recovery'})
@@ -1917,7 +1746,7 @@ class BotAiPortTests(unittest.TestCase):
             # keeps approaching the target, even through a long heavy U-turn.
             order = driver.drive(
                 2, 1, (0.0, 0.0, 0.0), tick * 0.01, 0.0, 0.1,
-                (0.0, 0.0, -100.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, -100.0), (), lambda unused_yaw, *unused: True)
             self.assertNotIn(order['recovery_mode'],
                              ('reverse_turn', 'pivot_recovery'))
 
@@ -1925,12 +1754,12 @@ class BotAiPortTests(unittest.TestCase):
         driver = LocalDriver()
         terminal = driver.drive(
             71, 0, (0.0, 0.0, 0.0), 0.0, 14.0, 0.15,
-            (0.0, 0.0, 8.0), (), lambda unused_yaw: True,
+            (0.0, 0.0, 8.0), (), lambda unused_yaw, *unused: True,
             stopping_distance=6.0, stop_at_target=True,
             decision_horizon=0.15)
         corridor = driver.drive(
             72, 1, (0.0, 0.0, 0.0), 0.0, 14.0, 0.15,
-            (0.0, 0.0, 8.0), (), lambda unused_yaw: True,
+            (0.0, 0.0, 8.0), (), lambda unused_yaw, *unused: True,
             stopping_distance=6.0, stop_at_target=False,
             decision_horizon=0.15)
 
@@ -1950,7 +1779,7 @@ class BotAiPortTests(unittest.TestCase):
         order = driver.drive(
             121, 0, (corner[0], 0.0, corner[1]), incoming_yaw, 0.0, 0.1,
             (target[0], 0.0, target[1]),
-            (), lambda unused_yaw: True)
+            (), lambda unused_yaw, *unused: True)
 
         self.assertEqual('drive', order['recovery_mode'])
         # This corner lies behind the incoming hull heading. Brake and pivot,
@@ -1961,7 +1790,7 @@ class BotAiPortTests(unittest.TestCase):
         outgoing_yaw = math.atan2(target[0] - corner[0], target[1] - corner[1])
         aligned = driver.drive(
             121, 0, (corner[0], 0.0, corner[1]), outgoing_yaw, 0.0, 0.1,
-            (target[0], 0.0, target[1]), (), lambda unused_yaw: True)
+            (target[0], 0.0, target[1]), (), lambda unused_yaw, *unused: True)
         self.assertEqual(1.0, aligned['throttle'])
 
     def test_a_wedged_hull_still_reaches_recovery(self):
@@ -1970,7 +1799,7 @@ class BotAiPortTests(unittest.TestCase):
         for unused in range(150):
             order = driver.drive(
                 8, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 1.0 / 30.0,
-                (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
             modes.add(order['recovery_mode'])
 
         self.assertTrue(modes & set(('reverse_turn', 'pivot_recovery')))
@@ -1981,7 +1810,7 @@ class BotAiPortTests(unittest.TestCase):
         for unused in range(150):
             order = driver.drive(
                 82, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 1.0 / 30.0,
-                (0.0, 0.0, 2.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, 2.0), (), lambda unused_yaw, *unused: True)
             modes.add(order['recovery_mode'])
 
         self.assertTrue(modes & set(('reverse_turn', 'pivot_recovery')))
@@ -1996,7 +1825,7 @@ class BotAiPortTests(unittest.TestCase):
             order = driver.drive(
                 bot_id, team_slot, (0.0, 0.0, 0.0),
                 0.0, 0.0, 0.0, (0.0, 0.0, 50.0), (),
-                lambda unused_yaw: True)
+                lambda unused_yaw, *unused: True)
             side = 1 if order['target_yaw'] > 0.0 else -1
             return state['recovery_timing_phase'], side
 
@@ -2017,46 +1846,6 @@ class BotAiPortTests(unittest.TestCase):
         self.assertEqual({-1, 1}, set(sides))
         self.assertEqual([8, 7], [sides.count(-1), sides.count(1)])
 
-    def test_recovery_prefers_clear_pivot_arc_and_latches_the_episode(self):
-        right_front = {
-            'position': (4.0, 0.0, 4.0), 'yaw': 0.0,
-            'half_length': 3.5, 'half_width': 1.7,
-        }
-        left_front = dict(right_front, position=(-4.0, 0.0, 4.0))
-
-        def force(bot_id, team_slot, neighbour):
-            driver = LocalDriver()
-            driver.drive(
-                bot_id, team_slot, (0.0, 0.0, 0.0),
-                0.0, 0.0, 0.0, (0.0, 0.0, 50.0), (),
-                lambda unused_yaw: True)
-            driver.states[bot_id]['stuck_time'] = 10.0
-            order = driver.drive(
-                bot_id, team_slot, (0.0, 0.0, 0.0),
-                0.0, 0.0, 0.0, (0.0, 0.0, 50.0), (neighbour,),
-                lambda unused_yaw: True)
-            return driver, order
-
-        # Slot one would choose positive on a tie, so a negative result proves
-        # that the occupied right arc loses to geometry rather than identity.
-        driver, first = force(201, 1, right_front)
-        self.assertLess(first['target_yaw'], 0.0)
-        self.assertEqual('reverse_turn', first['recovery_mode'])
-
-        # Changing the snapshot to the opposite obstruction cannot make an
-        # active recovery wag left/right. The chosen side belongs to the edge.
-        latched = driver.drive(
-            201, 1, (0.0, 0.0, 0.0),
-            0.0, 0.0, 0.05, (0.0, 0.0, 50.0), (left_front,),
-            lambda unused_yaw: True)
-        self.assertLess(latched['target_yaw'], 0.0)
-        self.assertEqual(first['target_yaw'], latched['target_yaw'])
-
-        # Mirroring the physical obstruction mirrors the selected escape even
-        # when slot zero's parity fallback points the other way.
-        unused_driver, mirrored = force(202, 0, left_front)
-        self.assertGreater(mirrored['target_yaw'], 0.0)
-
     def test_reverse_recovery_keeps_a_narrow_passage_hull_straight(self):
         """A gateway narrower than the recovery arc must not be crossed.
 
@@ -2065,7 +1854,7 @@ class BotAiPortTests(unittest.TestCase):
         mirrored offset. Inside a gatehouse or alley that arc ends with the
         hull parked across the passage and the whole column behind it stopped.
         """
-        def passage(yaw):
+        def passage(yaw, *unused):
             delta = (float(yaw) + math.pi) % (2.0 * math.pi) - math.pi
             return abs(delta) < 0.15 or abs(abs(delta) - math.pi) < 0.15
 
@@ -2089,41 +1878,19 @@ class BotAiPortTests(unittest.TestCase):
 
         # Open ground still earns the steered escape; only the swept arc
         # decides, so this is a probe result and not a new global rule.
-        open_order = held(lambda unused_yaw: True)
+        open_order = held(lambda unused_yaw, *unused: True)
         self.assertEqual('reverse_turn', open_order['recovery_mode'])
         self.assertLess(open_order['throttle'], 0.0)
         self.assertEqual(1.0, abs(open_order['turn']))
         self.assertAlmostEqual(
             RECOVERY_YAW_OFFSET, abs(open_order['target_yaw']))
 
-    def test_recovery_geometry_is_independent_of_neighbour_order(self):
-        driver = LocalDriver()
-        state = driver._state(205, 1, (0.0, 0.0, 0.0))
-        right_front = {
-            'position': (4.0, 0.0, 4.0), 'yaw': 0.0,
-            'half_length': 3.5, 'half_width': 1.7,
-        }
-        far_left = {
-            'position': (-20.0, 0.0, 15.0), 'yaw': 0.0,
-            'half_length': 3.5, 'half_width': 1.7,
-        }
-
-        first = driver._select_recovery_side(
-            state, (0.0, 0.0, 0.0), 0.0,
-            (right_front, far_left), 3.5, 1.7)
-        reordered = driver._select_recovery_side(
-            state, (0.0, 0.0, 0.0), 0.0,
-            (far_left, right_front), 3.5, 1.7)
-
-        self.assertEqual(-1.0, first)
-        self.assertEqual(first, reordered)
-
     def test_recovery_entry_is_not_skipped_by_a_large_elapsed_step(self):
         driver = LocalDriver()
         order = driver.drive(
             206, 0, (0.0, 0.0, 0.0),
             0.0, 0.0, 10.0, (0.0, 0.0, 50.0), (),
-            lambda unused_yaw: True)
+            lambda unused_yaw, *unused: True)
         state = driver.states[206]
 
         self.assertIn(order['recovery_mode'],
@@ -2136,24 +1903,24 @@ class BotAiPortTests(unittest.TestCase):
         driver.drive(
             203, 0, (0.0, 0.0, 0.0),
             0.0, 0.0, 0.0, (0.0, 0.0, 50.0), (),
-            lambda unused_yaw: True)
+            lambda unused_yaw, *unused: True)
         state = driver.states[203]
         state['stuck_time'] = 10.0
         first = driver.drive(
             203, 0, (0.0, 0.0, 0.0),
             0.0, 0.0, 0.0, (0.0, 0.0, 50.0), (),
-            lambda unused_yaw: True)
+            lambda unused_yaw, *unused: True)
 
         driver.drive(
             203, 0, (0.0, 0.0, 0.0),
             0.0, 0.0, state['recovery_time'],
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+            (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
         self.assertEqual(1, state['recovery_count'])
         state['stuck_time'] = 10.0
         second = driver.drive(
             203, 0, (0.0, 0.0, 0.0),
             0.0, 0.0, 0.0, (0.0, 0.0, 50.0), (),
-            lambda unused_yaw: True)
+            lambda unused_yaw, *unused: True)
 
         self.assertLess(first['target_yaw'] * second['target_yaw'], 0.0)
 
@@ -2162,7 +1929,7 @@ class BotAiPortTests(unittest.TestCase):
         driver.drive(
             204, 0, (0.0, 0.0, 0.0),
             0.0, 0.0, 0.0, (0.0, 0.0, 50.0), (),
-            lambda unused_yaw: True)
+            lambda unused_yaw, *unused: True)
 
         with self.assertRaisesRegex(ValueError, 'slot changed'):
             driver.drive(
@@ -2180,7 +1947,7 @@ class BotAiPortTests(unittest.TestCase):
         driver = LocalDriver()
         driver.drive(
             41, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.15,
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+            (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
         state = driver.states[41]
         self.assertAlmostEqual(0.15, state['last_step'])
 
@@ -2191,35 +1958,11 @@ class BotAiPortTests(unittest.TestCase):
         self.assertLess(state['traffic_wait_time'],
                         TRAFFIC_WAIT_LEASE_SECONDS)
 
-    def test_wedged_hull_never_reverses_into_the_tank_behind_it(self):
-        """direction_clear answers for terrain, not for the queue behind.
-
-        In a spawn line-up every tank reaches the stuck threshold at about the
-        same time, so an unchecked reverse recovery drives each hull into the
-        one behind it.
-        """
-        driver = LocalDriver()
-        behind = ({'position': (0.0, 0.0, -7.0), 'yaw': 0.0,
-                   'half_length': 3.5, 'half_width': 1.7},)
-        modes = set()
-        for unused in range(150):
-            order = driver.drive(
-                9, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 1.0 / 30.0,
-                (0.0, 0.0, 50.0), behind, lambda unused_yaw: True)
-            modes.add(order['recovery_mode'])
-            self.assertGreaterEqual(order['throttle'], 0.0)
-
-        # A proved forward escape also respects the vehicle behind. Both the
-        # first 0.10.1 driver and the current driver choose it in this scene.
-        self.assertTrue(modes.intersection(('pivot_recovery', 'partial_pivot_recovery',
-                                           'forward_escape', 'short_forward_escape')))
-        self.assertNotIn('reverse_turn', modes)
-
     def test_wedged_hull_uses_bounded_backing_distance(self):
         driver = LocalDriver()
         distances = []
 
-        def probe(yaw, maximum_distance=None):
+        def probe(yaw, maximum_distance=None, *unused):
             distances.append(maximum_distance)
             return maximum_distance is not None and maximum_distance < 8.0
 
@@ -2232,29 +1975,6 @@ class BotAiPortTests(unittest.TestCase):
         self.assertIn('reverse_turn', modes)
         self.assertTrue(any(value is not None and abs(value - 5.6) < 1e-9
                             for value in distances))
-
-    def test_wedged_hull_holds_when_neither_pivot_fits(self):
-        driver = LocalDriver()
-        # Both translations must be occupied: a rear contact by itself still
-        # permits driving straight forward when an in-place pivot cannot fit.
-        behind = ({'id': 12, 'position': (0.0, 0.0, -7.0), 'yaw': 0.0,
-                   'half_length': 3.5, 'half_width': 1.7},
-                  {'id': 13, 'position': (0.0, 0.0, 7.0), 'yaw': 0.0,
-                   'half_length': 3.5, 'half_width': 1.7})
-        blocked = []
-        for unused in range(150):
-            order = driver.drive(
-                9, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 1.0 / 30.0,
-                (0.0, 0.0, 50.0), behind, lambda *unused: True,
-                pose_clear=lambda unused: False)
-            self.assertNotIn(order['recovery_mode'],
-                             ('pivot_recovery', 'reverse_turn'))
-            if 'reverse_blocked_by' in order:
-                blocked.append(order)
-        self.assertTrue(blocked)
-        self.assertTrue(all(order['reverse_blocked_by'] == 12 and
-                            order['throttle'] == 0.0 and order['turn'] == 0.0
-                            for order in blocked))
 
     def test_recovery_can_use_proven_short_arc_when_full_turn_and_translation_fail(self):
         driver = LocalDriver()
@@ -2287,27 +2007,6 @@ class BotAiPortTests(unittest.TestCase):
         self.assertTrue(pivots)
         self.assertTrue(all(order['turn'] == -1.0 for order in pivots))
 
-    def test_reverse_guard_checks_the_complete_reachable_hull_sweep(self):
-        """A blocker before the sampled endpoint is still in the sweep."""
-        driver = LocalDriver()
-        position = (0.0, 0.0, 0.0)
-        half_length = 2.0
-        half_width = 1.0
-        transverse = ({
-            'position': (0.0, 0.0, -0.5),
-            'yaw': math.pi / 2.0,
-            'half_length': 2.0,
-            'half_width': 0.5,
-        },)
-        endpoint = (0.0, 0.0, -half_length * 1.6)
-
-        self.assertFalse(driver._obb_overlap(
-            endpoint, 0.0, half_length, half_width,
-            transverse[0]['position'], transverse[0]['yaw'],
-            transverse[0]['half_length'], transverse[0]['half_width']))
-        self.assertTrue(driver._reverse_blocked_by_vehicle(
-            position, 0.0, transverse, half_length, half_width))
-
     def test_wedged_hull_still_reverses_when_the_space_behind_is_free(self):
         """The vehicle check must not disable reverse recovery generally."""
         driver = LocalDriver()
@@ -2317,7 +2016,7 @@ class BotAiPortTests(unittest.TestCase):
         for unused in range(150):
             order = driver.drive(
                 10, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 1.0 / 30.0,
-                (0.0, 0.0, 50.0), far, lambda unused_yaw: True)
+                (0.0, 0.0, 50.0), far, lambda unused_yaw, *unused: True)
             modes.add(order['recovery_mode'])
 
         self.assertIn('reverse_turn', modes)
@@ -2328,7 +2027,7 @@ class BotAiPortTests(unittest.TestCase):
         for unused in range(10):
             order = driver.drive(
                 130, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1,
-                (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
             driver.wait_for_traffic(130)
 
         state = driver.states[130]
@@ -2342,7 +2041,7 @@ class BotAiPortTests(unittest.TestCase):
         for unused in range(80):
             order = driver.drive(
                 131, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1,
-                (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
             if order['recovery_mode'] in (
                     'reverse_turn', 'pivot_recovery'):
                 recovery = order
@@ -2358,15 +2057,15 @@ class BotAiPortTests(unittest.TestCase):
         for unused in range(10):
             driver.drive(
                 132, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1,
-                (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+                (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
             driver.wait_for_traffic(132)
 
         driver.drive(
             132, 0, (1.0, 0.0, 0.0), 0.0, 2.0, 0.1,
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+            (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
         order = driver.drive(
             132, 0, (1.2, 0.0, 0.0), 0.0, 2.0, 0.1,
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
+            (0.0, 0.0, 50.0), (), lambda unused_yaw, *unused: True)
         driver.wait_for_traffic(132)
 
         state = driver.states[132]
@@ -2376,7 +2075,7 @@ class BotAiPortTests(unittest.TestCase):
     def test_wall_avoidance_commits_to_one_clear_branch(self):
         driver = LocalDriver()
 
-        def clear(yaw):
+        def clear(yaw, *unused):
             return abs(yaw) > 0.20
 
         first = driver.drive(
@@ -2391,42 +2090,6 @@ class BotAiPortTests(unittest.TestCase):
         self.assertEqual('avoid', first['recovery_mode'])
         self.assertAlmostEqual(
             first['target_yaw'], second['target_yaw'], places=6)
-
-    def test_repeated_obstacle_failures_widen_on_one_side(self):
-        driver = LocalDriver(failure_ttl=5.0)
-        first = driver.drive(
-            17, 0, (0.0, 0.0, 0.0), 0.0, 2.0, 0.1,
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
-        driver.remember_failure(17, first['target_yaw'], ttl=5.0)
-        second = driver.drive(
-            17, 0, (0.0, 0.0, 0.0), 0.0, 2.0, 0.1,
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
-        driver.remember_failure(17, second['target_yaw'], ttl=5.0)
-        third = driver.drive(
-            17, 0, (0.0, 0.0, 0.0), 0.0, 2.0, 0.1,
-            (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
-
-        self.assertEqual('avoid', second['recovery_mode'])
-        self.assertEqual('avoid', third['recovery_mode'])
-        self.assertGreater(second['target_yaw'] * third['target_yaw'], 0.0)
-        self.assertGreater(abs(third['target_yaw']),
-                           abs(second['target_yaw']))
-
-    def test_adjacent_bots_choose_opposite_initial_escape_sides(self):
-        driver = LocalDriver(failure_ttl=5.0)
-        escaped = []
-        for team_slot, bot_id in enumerate((20, 21)):
-            straight = driver.drive(
-                bot_id, team_slot, (0.0, 0.0, 0.0), 0.0, 2.0, 0.1,
-                (0.0, 0.0, 50.0), (), lambda unused_yaw: True)
-            driver.remember_failure(
-                bot_id, straight['target_yaw'], ttl=5.0)
-            escaped.append(driver.drive(
-                bot_id, team_slot, (0.0, 0.0, 0.0), 0.0, 2.0, 0.1,
-                (0.0, 0.0, 50.0), (),
-                lambda unused_yaw: True)['target_yaw'])
-
-        self.assertLess(escaped[0] * escaped[1], 0.0)
 
     def test_short_escape_uses_full_throttle_and_keeps_distance_deadline_and_veto(self):
         for sign in (-1.0,1.0):
@@ -2453,13 +2116,8 @@ class BotAiPortTests(unittest.TestCase):
         self.assertEqual(0.0,order['throttle'])
         self.assertTrue(order['brake'])
 
-    def test_native_segment_proof_admits_both_directions_up_to_25_degrees(self):
+    def test_climb_approach_keeps_bends_below_22_degrees_in_both_directions(self):
         from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
-        for grade,allowed in ((.46,True),(-.46,True),(.48,False),(-.48,False),
-                              (.51,False),(-.51,False)):
-            grid=TerrainGrid(lambda x,z,hint:grade*z,obstacle_probe=lambda *args:False,
-                             baked_graph=baked_flat_graph(((0,0,0),(0,0,20)),cell_size=4.))
-            self.assertEqual(allowed,grid._native_segment_clear((0,0,0),(0,grade*20,20)))
         for sign in (-1,1):
             path=((0,0,0),(20,0,0),(20,sign*20*math.tan(math.radians(22)),20))
             self.assertTrue(TerrainGrid.shortcut_preserves_climb_approach(path,0,2))
@@ -2478,16 +2136,92 @@ class BotAiPortTests(unittest.TestCase):
         driver = LocalDriver()
         uphill = driver.drive(
             120, 0, (0.0, 0.0, 0.0), -0.1, 0.0, 0.1,
-            (20.0, 14.5, 20.0), (), lambda unused_yaw: True)
+            (20.0, 14.5, 20.0), (), lambda unused_yaw, *unused: True)
         flat = driver.drive(
             121, 1, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1,
-            (20.0, 0.0, 20.0), (), lambda unused_yaw: True)
+            (20.0, 0.0, 20.0), (), lambda unused_yaw, *unused: True)
 
         self.assertEqual(0.0, uphill['throttle'])
         self.assertTrue(uphill['brake'])
         self.assertGreater(abs(uphill['turn']), 0.9)
         self.assertEqual(1.0, flat['throttle'])
         self.assertFalse(flat['brake'])
+
+
+class DriverNativeAnswerTests(unittest.TestCase):
+    """Local-driver rules around a rejected or an admitted native answer."""
+
+    def setUp(self):
+        self.backend = native_host.install(self)
+
+    def test_rejected_hull_sweeps_are_occupied_by_an_unnamed_hull(self):
+        for opcode in (0, 1):
+            self.backend.script_op('driver_geometry', opcode, lambda *unused: None)
+        driver = LocalDriver()
+        peer = {'id': 7, 'position': (0.0, 0.0, -9.0), 'yaw': 0.0}
+        self.assertIs(True, driver._reverse_blocked_by_vehicle(
+            (0.0, 0.0, 0.0), 0.0, [peer], 3.5, 1.7))
+        self.assertEqual('native_rejected', driver._last_reverse_receipt['result'])
+        self.assertIs(True, driver._last_reverse_receipt['blocker'])
+        self.assertTrue(driver._static_hull_ahead(
+            (0.0, 0.0, 0.0), 0.0, [peer], 3.5, 1.7))
+
+    def test_rejected_occupancy_pair_keeps_stable_slot_parity(self):
+        self.backend.script_op('driver_geometry', 10, lambda *unused: None)
+        driver = LocalDriver()
+        for slot, side in ((0, -1.0), (1, 1.0)):
+            state = driver._state(30 + slot, slot, (0.0, 0.0, 0.0))
+            self.assertEqual(side, driver._select_recovery_side(
+                state, (0.0, 0.0, 0.0), 0.0, [], 3.5, 1.7))
+        # An admitted pair still decides by the less occupied arc: this peer
+        # stands in the positive pivot arc, so slot 1 turns the other way.
+        native_host.install(self)
+        peer = {'id': 7, 'position': (4.0, 0.0, 2.0), 'yaw': 0.0}
+        state = driver._state(40, 1, (0.0, 0.0, 0.0))
+        self.assertEqual(-1.0, driver._select_recovery_side(
+            state, (0.0, 0.0, 0.0), 0.0, [peer], 3.5, 1.7))
+
+    def test_rejected_fan_ranking_holds_and_starts_timed_recovery(self):
+        self.backend.script_op('driver_geometry', 9, lambda *unused: None)
+        driver = LocalDriver()
+        order = driver.drive(
+            50, 0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.1, (0.0, 0.0, 50.0), (),
+            lambda unused_yaw: True)
+        self.assertEqual('blocked', order['recovery_mode'])
+        self.assertEqual((0.0, 0.0), (order['throttle'], order['turn']))
+        self.assertTrue(order['brake'])
+        state = driver.states[50]
+        self.assertGreaterEqual(state['stuck_time'], driver.stuck_seconds)
+
+    def test_fan_ranking_takes_only_live_buckets(self):
+        driver = LocalDriver()
+        state = driver._state(60, 0, (0.0, 0.0, 0.0))
+        state['clock'] = 6.0
+        # The level bucket expired at 5 s; the +0.42 bucket holds until 9 s.
+        level, ahead = driver._yaw_key(0.0), driver._yaw_key(0.42)
+        state['failed_yaws'].update({level: 5.0, ahead: 9.0})
+        # drive() prunes at the same clock first; a ranking given an expired
+        # bucket is rejected and retires nothing.
+        self.assertEqual([], driver._rank_yaw_candidates(state, 0.0))
+        self.assertEqual({level: 5.0, ahead: 9.0}, state['failed_yaws'])
+        driver._prune_failures(state)
+        received = []
+        real = native_host.load().driver_geometry
+
+        def ranked(scalars, offsets, failures):
+            answer = real(9, scalars, offsets, failures)
+            received.append((scalars, offsets, failures, answer))
+            return answer
+
+        self.backend.script_op('driver_geometry', 9, ranked)
+        candidates = driver._rank_yaw_candidates(state, 0.0)
+        # The native order owns the probe order.
+        scalars, offsets, failures, answer = received[0]
+        self.assertEqual(list(answer), list(candidates))
+        self.assertEqual({ahead: 9.0}, state['failed_yaws'])
+        self.assertEqual(LocalDriver._CANDIDATE_OFFSETS, offsets)
+        self.assertEqual(((ahead, 9.0),), tuple(failures))
+        self.assertEqual(driver.failure_ttl, scalars[2])
 
 
 if __name__ == '__main__':

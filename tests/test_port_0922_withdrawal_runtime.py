@@ -4,6 +4,11 @@ import io
 import unittest
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RuntimeWithdrawalTests(unittest.TestCase):
@@ -15,8 +20,8 @@ class RuntimeWithdrawalTests(unittest.TestCase):
         self.fixture.tearDown()
 
     def test_reverse_stopping_uses_signed_grade_and_a_distinct_cache_entry(self):
-        runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-        params = self.fixture.module.vehicle_physics.derive_params({})
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        params = bot_descriptor_resolvers.drive_params()
         source = dict(id=11, speed=10., last_drive_pitch=.05)
         forward = runtime._cached_traffic_stopping_distance(source, dict(turn=0.), params)
         source['speed'] = -10.
@@ -29,12 +34,11 @@ class RuntimeWithdrawalTests(unittest.TestCase):
 
     def test_limited_gun_backs_toward_cover_and_keeps_front_on_received_enemy(self):
         descriptor = harness._combat_descriptor(turret_yaw_limits=(-.1, .1))
-        runtime = self.fixture.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             baked_graph=harness._flat_open_graph())
         runtime.battle_start(self.fixture.start)
@@ -61,7 +65,7 @@ class RuntimeWithdrawalTests(unittest.TestCase):
 
     def contact_runtime(self, peer_position, mode):
         descriptor = harness._combat_descriptor(turret_yaw_limits=(-.1, .1))
-        runtime = self.fixture.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
@@ -102,7 +106,7 @@ class RuntimeWithdrawalTests(unittest.TestCase):
         runtime.states[12]['mass'] = 1500.
         # Only the straight front corridor is open; both detours and rear
         # escape are refused before the bounded push becomes available.
-        runtime.navigator.grid.obstacle_probe = lambda start, end, width: (
+        runtime.navigator.grid.obstacle_probe = lambda start, end, width, *unused: (
             abs(end[0]-start[0]) > .01 or end[2] < start[2])
         runtime.direction_probe = lambda position, yaw, *args: dict(
             clear=abs(yaw) < .1, slope=0.)

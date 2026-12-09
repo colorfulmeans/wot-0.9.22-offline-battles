@@ -2,6 +2,10 @@
 
 Usage: python2.7 tools/check_native_world.py EXTENSION [CLIENT_SCRIPTS]
 Engine calls use analytic fixtures; this is not Windows timing acceptance.
+Both native entries, world_run with the Python dispatcher and
+world_run_native with the engine-query frontier, must agree with each other
+and with the statuses, ordered engine rays and traces recorded in
+tools/native_vectors/native_world.json.
 """
 from __future__ import print_function
 import gc
@@ -19,14 +23,17 @@ client_scripts = (sys.argv[2] if len(sys.argv) > 2 else os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     'src', 'res', 'scripts', 'client'))
 sys.path.insert(0, client_scripts)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 for name in ('gui', 'gui.mods'):
     package = types.ModuleType(name)
     package.__path__ = [os.path.join(client_scripts, *name.split('.'))]
     sys.modules[name] = package
 from gui.mods.offline_lan_0922 import native_math, native_world, world_collision as world
+from native_fixed_vectors import Vectors
 backend = imp.load_dynamic('offline_math_batch_native', sys.argv[1])
-native_math._attempted = True
+native_math._backend, native_math._attempted = backend, True
 owner = threading.current_thread().ident
+vectors = Vectors('native_world')
 
 
 class Vector(object):
@@ -85,6 +92,14 @@ descriptor = object_for(hull=object_for(hitTester=object_for(
         bbox=((-1.6, -1., -4.), (1.6, 1., 6.), None))))
 
 
+# A body with the motion geometry these error cases were recorded with:
+# bounds (-1.5, 1.5, 3.5, 3.5) and heights (0.6, 1.6).
+fixture_body = object_for(hull=object_for(hitTester=object_for(
+    bbox=((-1.5, .6, -3.5), (1.5, 1.6, 3.5), None))),
+    chassis=object_for(hullPosition=(0., 0., 0.), hitTester=object_for(
+        bbox=((-1.5, .6, -3.5), (1.5, 1.6, 3.5), None))))
+
+
 def scene_for(grade=0., wall=False, beam=False, corner=False):
     queries = []
     sine, cosine = math.sin(.55), math.cos(.55)
@@ -130,7 +145,7 @@ cases.append((dict(grade=.135, corner=True), dict(motion_yaw=.55, dt=.5), 5.))
 cases.append((dict(beam=True), dict(airborne=True, dt=.296), 0.))
 cases.append((dict(wall=True), dict(exact_footprint=True, dt=.296), 5.))
 # Report 202714 BOT9 and mirrored headings: stationary full-pose rotation
-# must preserve Python/C++ query and wall/beam parity, including parallel-edge
+# must preserve query and wall/beam results, including parallel-edge
 # roundoff at nonzero map coordinates/headings.
 for yaw, pitch, roll in ((-.2184827413, .5006023335, .0561246412),
                          (-.28824, .502435, .033785),
@@ -141,28 +156,29 @@ for yaw, pitch, roll in ((-.2184827413, .5006023335, .0561246412),
                            exact_footprint=True, dt=0.), 1.e-6))
 checks = 0
 ray_count = 0
-for config, arguments, speed in cases:
+for case_index, (config, arguments, speed) in enumerate(cases):
     arguments = dict(arguments)
     probe_yaw = arguments.pop('yaw', 0.)
     arms = []
-    for selected, batch in ((None,False),(backend,False),(backend,True)):
-        native_math._backend = selected
+    for batch in (False, True):
         scene, queries = scene_for(**config)
         trace = {}
+        call_arguments = arguments
         if batch:
-            arguments = dict(arguments, query_owner=object_for(
+            call_arguments = dict(arguments, query_owner=object_for(
                 _avatar=object_for(spaceID=1), _runtime=object_for(bigworld=scene, math=math_module),
                 _generation=0, _bots=None, _native_world_query=None))
         status = world.check_horizontal_collision(scene, math_module, 1, Vector(),
-                    probe_yaw, speed, descriptor, return_status=True, trace=trace, **arguments)
+                    probe_yaw, speed, descriptor, return_status=True, trace=trace,
+                    **call_arguments)
         arms.append((status, queries, trace))
     equal(arms[1], arms[0])
-    equal(arms[2], arms[0])
-    ray_count += len(arms[1][1])
+    vectors.check('case-%d' % case_index, arms[0])
+    ray_count += len(arms[0][1])
     checks += 1
     if config.get('corner'):
-        assert arms[1][0] == 'clear'
-        queries = arms[1][1]
+        assert arms[0][0] == 'clear'
+        queries = arms[0][1]
         index = next(i for i, row in enumerate(queries) if row[3] is not None and
                      abs(row[0][1]-.6) < 1.e-9 and abs(row[1][1]-.6) < 1.e-9)
         start, end = queries[index][:2]
@@ -194,7 +210,7 @@ try:
                        wg_getMatInfoNearPoint=miss_material)
     sys.modules['BigWorld'], sys.modules['Math'] = scene, math_module
     try:
-        native_world.run(world, 1, Vector(), 0., 5., None, False, .08)
+        native_world.run(world, 1, Vector(), 0., 5., fixture_body, False, .08)
     except RuntimeError as caught:
         assert caught is error
     else:
@@ -214,7 +230,7 @@ try:
                              _runtime=object_for(bigworld=scene, math=math_module),
                              _generation=0, _bots=None, _native_world_query=None)
     try:
-        native_world.run(world, 1, Vector(), 0., 5., None, False, .08,
+        native_world.run(world, 1, Vector(), 0., 5., fixture_body, False, .08,
                          query_owner=query_owner)
     except RuntimeError as caught:
         assert caught is error
@@ -239,7 +255,7 @@ try:
         del queries[:]
         trace = {}
         result = world.check_horizontal_collision(scene, math_module, 1,
-                    Vector(), 0., 5., None, False, .08,
+                    Vector(), 0., 5., fixture_body, False, .08,
                     return_status=return_status, trace=trace)
         assert result == ('hard' if return_status else True)
         assert trace['reason'] == 'native_world_error'
@@ -249,7 +265,8 @@ try:
         checks += 1
     next_scene, next_queries = scene_for()
     assert world.check_horizontal_collision(next_scene, math_module, 1,
-                Vector(20., 0., 0.), 0., 5., return_status=True) == 'clear'
+                Vector(20., 0., 0.), 0., 5., fixture_body,
+                return_status=True) == 'clear'
     assert next_queries and native_math._backend is backend
     checks += 1
 finally:
@@ -301,7 +318,8 @@ try:
         raise AssertionError('The invalid native result was accepted')
     trace = {}
     assert world.check_horizontal_collision(next_scene, math_module, 1,
-                Vector(), 0., 5., return_status=True, trace=trace) == 'hard'
+                Vector(), 0., 5., fixture_body, return_status=True,
+                trace=trace) == 'hard'
     assert trace['reason'] == 'native_world_error'
     assert trace['error'] == 'Native world stage failed after engine dispatch'
 finally:
@@ -317,7 +335,7 @@ native_math._backend = object_for(world_run=interrupted_world)
 try:
     try:
         world.check_horizontal_collision(next_scene, math_module, 1,
-                    Vector(), 0., 5., return_status=True)
+                    Vector(), 0., 5., fixture_body, return_status=True)
     except KeyboardInterrupt as caught:
         assert caught is interrupt
     else:
@@ -354,7 +372,7 @@ gc.collect()
 assert references == (sys.getrefcount(snapshot), sys.getrefcount(clear_dispatch))
 checks += 1
 assert native_math.snapshot()['world_run'] == 2*len(cases)+1
-assert native_math.snapshot()['fallbacks'] == 0
+assert native_math.snapshot()['failures'] == 0
 assert native_math.snapshot()['world_run_native'] == len(cases)
 
 # Recorded side faces distinguish driving from passive displacement. This is
@@ -376,7 +394,7 @@ try:
         position,yaw = Vector(*row['position']),row['yaw']
         for passive,wall,expected in ((False,False,'clear'),(True,False,'hard'),(False,True,'hard')):
             arms=[]
-            for selected,batch in ((None,False),(backend,False),(backend,True)):
+            for batch in (False,True):
                 queries=[]
                 def collide(space,start,end,*unused):
                     delta=end-start
@@ -398,7 +416,6 @@ try:
                         unused,p,n=min(hits,key=lambda h:h[0]);result=(p,n,0)
                     queries.append((xyz(start),xyz(end),None if result is None else (xyz(p),xyz(n))))
                     return result
-                native_math._backend=selected
                 scene=object_for(wg_collideSegment=collide,wg_getMatInfoNearPoint=miss_material)
                 query_owner=(object_for(_avatar=object_for(spaceID=1),
                     _runtime=object_for(bigworld=scene,math=math_module),
@@ -409,13 +426,24 @@ try:
                     pitch=row['pitch'],roll=row['roll'],trace=trace,query_owner=query_owner)
                 assert status==expected,(row['vehicle'],passive,wall,status,trace)
                 arms.append((status,queries,trace))
-            equal(arms[1],arms[0]);equal(arms[2],arms[0])
+            equal(arms[1],arms[0])
+            vectors.check('side-%s-%s-%s' % (row['vehicle'],passive,wall), arms[0])
             checks+=1
-            ray_count+=len(arms[1][1])
+            ray_count+=len(arms[0][1])
 finally:
     world.prepare_horizontal_collision_filter=saved_filter
     world._destroy_and_recast=saved_resolve
     native_math._backend=backend
+recorded = vectors.finish()
+contracts = 0
+if __name__ == '__main__':
+    # Named scenario contracts of the retired Python world law, each with its
+    # original scene and verdict, now answered by the native stage.
+    import native_world_contracts
+    from native_contract_compat import run as run_contracts
+    native_math._backend = backend
+    contracts = run_contracts(native_world_contracts.WorldContractCases)
 print('Native world host checks passed: %d cases; %d ordered engine rays; '
-      'same-thread reentry, corner profile, local failure containment and owned refs.' %
-      (checks, ray_count))
+      '%d fixed vectors; %d scenario contracts; same-thread reentry, corner '
+      'profile, local failure containment and owned refs.' %
+      (checks, ray_count, recorded, contracts))

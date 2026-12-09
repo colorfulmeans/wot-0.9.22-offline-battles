@@ -23,7 +23,7 @@ class EvidenceReaderTests(unittest.TestCase):
     def lines(self):
         output=io.StringIO()
         with mock.patch('sys.stdout',output):
-            self.writer.write_json_record('NATIVE INPUT FALLBACK',{'text':'"\\'*10000})
+            self.writer.write_json_record('NATIVE INPUT REJECTED',{'text':'"\\'*10000})
             self.writer.write_json_record('RICOCHET SURFACE EVIDENCE',{'damage':448})
         return output.getvalue().splitlines()
 
@@ -108,12 +108,12 @@ class EvidenceReaderTests(unittest.TestCase):
         self.assertEqual(1,len(missing['records']))
         self.assertEqual([1],missing['issues'][0]['missing_parts'])
         part=json.loads(lines[0].split('PART ',1)[1]);part['data']='conflicting data'
-        conflict=self.reader.parse_lines([lines[0],'[Offline LAN 0.9.22] NATIVE INPUT FALLBACK PART '+json.dumps(part)]+lines[1:])
+        conflict=self.reader.parse_lines([lines[0],'[Offline LAN 0.9.22] NATIVE INPUT REJECTED PART '+json.dumps(part)]+lines[1:])
         self.assertEqual(1,len(conflict['records']))
         self.assertTrue(conflict['issues'][0]['conflict'])
 
     def test_old_truncated_records_are_reported(self):
-        result=self.reader.parse_lines(['[Offline LAN 0.9.22] NATIVE INPUT FALLBACK {"inputs":'])
+        result=self.reader.parse_lines(['[Offline LAN 0.9.22] NATIVE INPUT REJECTED {"inputs":'])
         self.assertEqual([],result['records'])
         self.assertEqual(1,len(result['issues']))
 

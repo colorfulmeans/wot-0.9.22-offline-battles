@@ -4,6 +4,12 @@ import unittest
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from test_port_0922_server_bot_ai import BotPlanner
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class EgressTests(unittest.TestCase):
@@ -42,8 +48,10 @@ class EgressTests(unittest.TestCase):
         adapter=BotAdapter('04_himmelsdorf', 1)
         state=dict(id=17,slot=1,team=2,position=(0.,0.,0.),yaw=0.,speed=0.,dt=.1,
                    half_length=4.,half_width=1.8, pose_clear=lambda yaw: yaw>=0.,
+                   collision_shape=bot_descriptor_resolvers.SHAPE,
                    neighbours=[dict(id=2,team=1,alive=False,position=(0.,0.,9.),
-                                    yaw=0.,half_width=1.8,half_length=4.)])
+                                    yaw=0.,half_width=1.8,half_length=4.,
+                                    shape=bot_descriptor_resolvers.SHAPE)])
         order=dict(combat_mode='route',move_position=(0.,0.,100.),route_id='heavy',
                    route_index=2,throttle_override=None)
         return adapter,state,order

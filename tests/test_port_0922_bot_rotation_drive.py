@@ -9,6 +9,11 @@ from unittest import mock
 
 import test_port_0922_bot_runtime as fixture
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class BotRotationDriveTests(unittest.TestCase):
@@ -25,7 +30,7 @@ class BotRotationDriveTests(unittest.TestCase):
                        combat_mode='route')
         rotation = mock.Mock(return_value=clear)
         motion = mock.Mock(return_value='clear')
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: fixture._combat_descriptor()),
             adapter_factory=lambda *unused: fixture._FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -134,7 +139,14 @@ class BotRotationDriveTests(unittest.TestCase):
         old_yaw = state['yaw']
         runtime.update(.1, 1.)
         self.assertEqual([True], observed)
-        rotation.assert_called_once()
+        # The native turn owner first proves the planned arc without
+        # committing it, then realises the turn with its default commit.
+        planned, realised = rotation.call_args_list
+        self.assertEqual(old_yaw, planned.args[2])
+        self.assertAlmostEqual(old_yaw - .1, planned.args[3])
+        self.assertIs(False, planned.args[-1])
+        self.assertEqual(old_yaw, realised.args[2])
+        self.assertEqual(8, len(realised.args))
         self.assertNotEqual(old_yaw, state['yaw'])
 
     def test_missing_baked_cell_cannot_override_native_wall_refusal(self):

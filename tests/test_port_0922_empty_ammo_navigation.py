@@ -6,25 +6,32 @@ from unittest import mock
 
 from test_port_0922_server_bot_ai import BotPlanner, BattleState, _bot, _route, _state, _contact
 from gui.mods.offline_lan_0922 import empty_ammo, spg_route_travel
+import bot_descriptor_resolvers
 
 
 class InventoryProofTests(unittest.TestCase):
     def test_saved_total_limit_is_exact_and_keeps_native_capacity_and_magazine(self):
         from test_bot_shot_ammo_policy import profile
         from gui.mods.offline_lan_0922 import ammo_policy, bot_tactics
+        from gui.mods.offline_lan_0922 import bot_runtime
         from gui.mods.offline_lan_0922.bot_runtime import _BotAmmoState
+        from test_port_0922_bot_ammo import _native_weapon_state,_native_shot
         for clip in (1,3):
             p=profile(clip=clip)
-            descriptor=dict(gun=dict(shots=[{}, {}, {}],maxAmmo=60,clip=(clip,2.)))
+            descriptor=dict(gun=dict(shots=[{}, {}, {}],maxAmmo=60,clip=(clip,2.),
+                                     reloadTime=1.,shotDispersionAngle=.03))
             for limit in (0,1,100):
                 p['ammo_limit']=bot_tactics.normalize_values({'ammo_limit':limit})['ammo_limit']
                 inventory=_BotAmmoState(descriptor,p)
                 self.assertEqual(min(60,limit),sum(inventory.remaining))
                 self.assertEqual(min(60,limit),sum(ammo_policy.allocation(p,60,3)))
                 if limit==1:
-                    self.assertTrue(inventory.consume_loaded())
-                    self.assertFalse(inventory.can_fire())
-                    self.assertEqual(0,sum(inventory.remaining))
+                    # The native weapon store debits the one round.
+                    unused_gun,ammo,weapons=_native_weapon_state(self,bot_runtime,descriptor,p,
+                        prepare=lambda gun,ammo:setattr(gun,'elapsed',10.))
+                    self.assertTrue(_native_shot(bot_runtime,weapons,11))
+                    self.assertFalse(ammo.can_fire())
+                    self.assertEqual(0,sum(ammo.remaining))
             self.assertEqual((clip,2.),descriptor['gun']['clip'])
         for value in (True,-1,1.5,1801):
             with self.assertRaises(bot_tactics.TacticsError):bot_tactics.normalize_values({'ammo_limit':value})
@@ -172,6 +179,7 @@ class EmptyTravelTests(unittest.TestCase):
                      face_position={'x':200.,'y':0.,'z':0.})
         result = adapter.decide_with_order(dict(id=11,slot=0,team=1,position=(0.,0.,100.),
             yaw=0.,speed=0.,dt=.1,neighbours=[],half_width=1.5,half_length=3.5,
+            collision_shape=bot_descriptor_resolvers.SHAPE,
             pose_clear=lambda yaw:True),order,lambda *args:True)
         self.assertTrue(result['empty_ammo'])
         self.assertEqual((200.,0.,0.),result['aim_position'])
@@ -209,17 +217,16 @@ class EmptyArtilleryTests(unittest.TestCase):
         self.tick(24)
         self.assertEqual('return',self.tick(45)['authored_spg_recovery']['phase'])
 
-    def test_missing_sortie_uses_automatic_enemy_goal(self):
+    def test_missing_sortie_route_follows_the_empty_ammo_capture_order(self):
         self.routes[:] = []
-        result = self.tick()
-        self.assertEqual((0,0.,0),result['move_position'])
-        self.assertEqual('sortie_return',result['authored_spg_connection'])
-        self.state['z']=0.
-        result=self.tick(1)
-        self.assertEqual((0,0,400),result['move_position'])
-        self.assertNotIn('authored_spg_connection',result)
-        self.state['z']=100.
-        self.assertEqual((0,0,400),self.tick(2)['move_position'])
+        for now in (0, 1, 2):
+            result = self.tick(now)
+            self.assertTrue(result['empty_ammo'])
+            self.assertEqual('empty_ammo_capture', result['movement_priority'])
+            self.assertEqual('base_capture', result['combat_mode'])
+            self.assertEqual((0, 0, 400), result['move_position'])
+            self.assertNotIn('throttle_override', result)
+            self.assertNotIn('authored_spg_connection', result)
 
 
 if __name__ == '__main__':unittest.main()

@@ -3,6 +3,7 @@ from __future__ import print_function
 
 import copy
 from gui.mods.offline_lan_0922 import native_input_diagnostics as _native_input_diagnostics
+from gui.mods.offline_lan_0922 import native_math
 
 from gui.mods.offline_lan_0922.worker_diagnostics import (
     observed, count as combat_count)
@@ -25,48 +26,28 @@ def _wire_key(key):
     return ('human' if key[0] == 0 else 'bot', int(key[1]))
 
 
-def _position(source):
-    return tuple(source.get('position') or
-                 (source.get('x', 0.0), source.get('y', 0.0),
-                  source.get('z', 0.0)))
-
-
 def _pose(source, wire_fields=True):
-    from . import native_math
-    operation = getattr(native_math._load(), 'control_pose', None)
-    if callable(operation):
-        native_source = source
-        # JSON fields are Unicode on CPython 2.7. Project only the consumed
-        # fields into a fresh byte-key dictionary; never coerce arbitrary keys
-        # or numeric values and never mutate the authoritative source.
-        if (wire_fields and type(source) is dict and
-                all(any(type(key) is kind for kind in _POSE_KEY_TYPES)
-                    for key in source) and
-                any(type(key) is not str for key in source)):
-            native_source = dict((name, source[name])
-                for name in _POSE_NAMES + ('position',) if name in source)
-        try:
-            result = operation(native_source)
-        except Exception as error:
-            _native_input_diagnostics.record('control_pose', (source,), 'exception', error)
-            raise
-        if result is not None:
-            combat_count('frontier_pose_native')
-            return result
+    """Project an actor's current pose through the native control_pose.
+
+    Returns None when the native operation rejects the input; the caller
+    then leaves that actor out of the current sample batch.
+    """
+    native_source = source
+    # JSON fields are Unicode on CPython 2.7. Project only the consumed
+    # fields into a fresh byte-key dictionary; never coerce arbitrary keys
+    # or numeric values and never mutate the authoritative source.
+    if (wire_fields and type(source) is dict and
+            all(any(type(key) is kind for kind in _POSE_KEY_TYPES)
+                for key in source) and
+            any(type(key) is not str for key in source)):
+        native_source = dict((name, source[name])
+            for name in _POSE_NAMES + ('position',) if name in source)
+    result = native_math.call('control_pose', native_source)
+    if result is None:
         combat_count('frontier_pose_rejected')
-        _native_input_diagnostics.record('control_pose', (source,))
-    return _reference_pose(source)
-
-
-def _reference_pose(source):
-    mask = sum(1 << index for index, name in enumerate(_POSE_NAMES)
-               if name in source)
-    # These fields are mandatory in the original remembered-pose projection.
-    mask |= 1 | 2 | 4 | 8 | (1 << 9)
-    values = [float(source.get(name, 0.0) or 0.0)
-              for name in _POSE_NAMES[:-1]]
-    values.extend(float(v) for v in source.get('velocity', (0.0, 0.0, 0.0)))
-    return (_position(source), tuple(values), mask)
+        return None
+    combat_count('frontier_pose_native')
+    return result
 
 
 def _pose_dict(row):
@@ -80,26 +61,20 @@ def _pose_dict(row):
     return result
 
 
-_POSE_DICT_LAW = _pose_dict
+def _observation_rows(rows):
+    """Prepare one consumed observation batch before any Python mutation.
 
-
-def _observation_rows(backend, rows):
-    """Prepare one consumed observation batch before any Python mutation."""
-    operation = getattr(backend, 'control_observation_rows', None)
-    if ((type(rows) is tuple or type(rows) is list) and rows and
-            _pose_dict is _POSE_DICT_LAW and callable(operation)):
-        result = operation(rows)
-        if result is not None:
-            combat_count('frontier_observation_rows_native', len(result))
-            return result
-    # Unsupported/overridden owners retain their original sequential error
-    # and mutation order; do not eagerly consume a later invalid row.
-    def reference():
-        for source, target, sampled, duration, pose in rows:
-            projected = _pose_dict(pose)
-            combat_count('frontier_observation_rows_reference')
-            yield source, target, sampled, duration, projected
-    return reference()
+    The rows were already taken from the native store. A rejected batch
+    applies no observation event; nothing replays it in Python.
+    """
+    if not rows:
+        return ()
+    result = native_math.call('control_observation_rows', rows)
+    if result is None:
+        combat_count('frontier_observation_rows_rejected')
+        return ()
+    combat_count('frontier_observation_rows_native', len(result))
+    return result
 
 
 class _NativeRadio(object):
@@ -113,9 +88,6 @@ class _NativeRadio(object):
         self.actors = dict((_wire_key(row[0]),
             (row[1], tuple(row[2]), row[3]) + ((row[4],) if row[0][0] == 0 else ()))
             for row in self.rows)
-        for key in tuple(self.owner._old_radio.observations):
-            if key not in self.actors:
-                del self.owner._old_radio.observations[key]
 
     def connected(self, first, second):
         first = (0 if first[0] == 'human' else 1, int(first[1]))
@@ -166,7 +138,6 @@ class NativeControl(object):
         self._scheduling = {}
         self._sight_binding = None
         self._visibility_frontier = None
-        self._old_radio = runtime._radio_network
         self.radio = _NativeRadio(self)
         checkpoint = getattr(runtime, '_native_control_checkpoint', None)
         if checkpoint is not None and checkpoint[0] == getattr(runtime, 'round_id', None):
@@ -195,7 +166,6 @@ class NativeControl(object):
                 snapshot = self._call('sim_control_snapshot', None)
                 self.runtime._native_control_checkpoint = (
                     getattr(self.runtime, 'round_id', None), dict(self._config), snapshot)
-                self._export_perception(snapshot)
         finally:
             try:
                 from .battle_visibility import close_visibility
@@ -204,7 +174,7 @@ class NativeControl(object):
                 self._config_projections.clear()
                 self._sight_binding = None
                 if self.runtime._radio_network is self.radio:
-                    self.runtime._radio_network = self._old_radio
+                    self.runtime._radio_network = None
 
     def configure(self, key, values):
         key = tuple(key)
@@ -219,12 +189,11 @@ class NativeControl(object):
     def update_samples(self, rows):
         self._call('sim_control_update', tuple(rows))
 
-    def begin_samples(self, order, now, budget, asynchronous=False,
-                      include_humans=True):
+    def begin_samples(self, order, now, budget, include_humans=True):
         self._sequence += 1
         self._now = float(now)
         self._call('sim_control_begin', self._sequence, float(now),
-                   tuple(order), int(budget), bool(asynchronous), bool(include_humans))
+                   tuple(order), int(budget), bool(include_humans))
         self._open = True
 
     def contacts(self, key, probe):
@@ -235,9 +204,6 @@ class NativeControl(object):
 
     def observations(self):
         return self._call('sim_control_observations')
-
-    def team_contacts(self):
-        return self._call('sim_control_team_contacts')
 
     def finish(self):
         if self._open:
@@ -271,7 +237,7 @@ class NativeControl(object):
             for key in due:
                 trace = traces[key]
                 trace[2] += 1
-                duration = self._config[key][18]
+                duration = self._config[key][16]
                 trace[1] = trace[0] + (0.25 if trace[2] == 1 else duration+0.1)
                 row = actors[key]
                 _native_input_diagnostics.battle_review_record(
@@ -280,8 +246,8 @@ class NativeControl(object):
                         last_effort_eligible=bool(row[1] & 32),
                         last_effort_until=row[2][2], active_window=self._now < row[2][2],
                         radio_active=key in radio, direct_targets=list(row[4]),
-                        configured_range=self._config[key][15],
-                        configured_relay=self._config[key][16],
+                        configured_range=self._config[key][13],
+                        configured_relay=self._config[key][14],
                         configured_last_effort_duration=duration,
                         retained_receivers=list(row[5]),
                         critical=self._sources[key].get('critical')), interval=0.0,
@@ -383,7 +349,7 @@ class NativeControl(object):
                 view_moving *= factor
                 view_still *= factor
         values = (int(source.get('team', 0)), int(source.get('slot', 0)),
-            3.5, 1.7, float(view_moving), float(view_still),
+            float(view_moving), float(view_still),
             -1.0 if delay is None else float(delay), float(base[1]), float(base[0]),
             float(moving_aspect[0]), float(still_aspect[0] - moving_aspect[0]),
             float(moving_aspect[1]), float(still_aspect[1]), float(shot_factor),
@@ -398,7 +364,7 @@ class NativeControl(object):
                     last_effort_active=bool(last_effort),
                     last_effort_duration=last_effort_duration,
                     designated_duration=designated_duration, config=list(values),
-                    radio_range=values[15], relay_bonus=values[16],
+                    radio_range=values[13], relay_bonus=values[14],
                     crew_ko=(source.get('critical') or {}).get('crew_ko', []),
                     radio_factor=snapshot['loadout']['radio_factor'] if key[0] == 0 else None,
                     booster=snapshot.get('battle_booster') if key[0] == 0 else None),
@@ -423,7 +389,10 @@ class NativeControl(object):
             due, selected = self._scheduling[key]
         flags = (bool(source.get('alive', True)) | (last_effort << 1) |
                  (designated << 2) | (bool(due) << 3))
-        return key, _pose(source, wire_fields=key[0] == 0), -1 if fire is None else int(fire), flags, selected
+        pose = _pose(source, wire_fields=key[0] == 0)
+        if pose is None:
+            return None
+        return key, pose, -1 if fire is None else int(fire), flags, selected
 
     @observed('frontier.control_template')
     def _install_template(self, source, key, processed=False):
@@ -460,15 +429,19 @@ class NativeControl(object):
         self._pose_free = {}
         self._sources = {}
         self._scheduling = {}
-        rows, order = [], []
+        rows, order, absent = [], [], []
         for actor, raw in self.runtime.states.items():
             source = dict(raw, kind='bot', network_id=int(actor))
             key = (1, int(actor))
             self._sources[key] = source
             values, last_effort, designated = self._actor_config(source, self._visibility_tick)
             self.configure(key, values)
-            rows.append(self._sample(source, key, last_effort, designated))
-            order.append(key)
+            sample = self._sample(source, key, last_effort, designated)
+            if sample is None:
+                absent.append(key)
+            else:
+                rows.append(sample)
+                order.append(key)
             if source.get('alive', True):
                 self._install_template(source, key)
         for raw in players or ():
@@ -479,39 +452,53 @@ class NativeControl(object):
             self._sources[key] = source
             values, last_effort, designated = self._actor_config(source, self._visibility_tick)
             self.configure(key, values)
-            rows.append(self._sample(source, key, last_effort, designated))
-            order.append(key)
+            sample = self._sample(source, key, last_effort, designated)
+            if sample is None:
+                absent.append(key)
+            else:
+                rows.append(sample)
+                order.append(key)
             if source.get('alive', True):
                 self._install_template(source, key)
             if source.get('alive', True):
                 self.runtime._human_last_alive_critical[key[1]] = dict(
                     source.get('critical') or {})
-        removed = set(self._present) - set(order)
+        # An actor whose pose the native rejected stays configured and
+        # present, so its native memory is kept, but it is absent from this
+        # frame's sample batch and order: it neither observes nor is observed.
+        removed = set(self._present) - set(order) - set(absent)
         for key in removed:
             self._call('sim_control_forget', key)
             self._config.pop(key, None)
             self._config_projections.pop(key, None)
-        self._present = tuple(order)
+        self._present = tuple(order) + tuple(absent)
         self.update_samples(rows)
         self.begin_samples(order, now, laws.MAX_VISIBILITY_PROBES_PER_FRAME,
-            callable(self.runtime.visibility_async_probe), include_humans)
+                           include_humans)
         self.radio.refresh()
-        if self.runtime._radio_network is self._old_radio:
-            self.runtime._radio_network = self.radio
+        self.runtime._radio_network = self.radio
         self._include_humans = bool(include_humans)
         from .battle_visibility import bind_visibility
         self._sight_binding = bind_visibility(self)
         return True
 
     def update_actor(self, state, kind='bot', processed=True):
+        """Apply one actor delta; return False when its pose is rejected.
+
+        A rejected pose leaves the actor's last accepted native sample,
+        source, template and sight-frontier row unchanged for this frame.
+        """
         source = dict(state, kind=kind)
         key = _key(source)
         source['network_id'] = key[1]
         values, last_effort, designated = self._actor_config(source, self._visibility_tick)
         self.configure(key, values)
+        sample = self._sample(source, key, last_effort, designated,
+                              refresh_schedule=False)
+        if sample is None:
+            return False
         self._sources[key] = source
-        self.update_samples((self._sample(
-            source, key, last_effort, designated, refresh_schedule=False),))
+        self.update_samples((sample,))
         if source.get('alive', True):
             self._install_template(source, key, processed)
         else:
@@ -519,45 +506,12 @@ class NativeControl(object):
             self._pose_free.pop(key, None)
         from .battle_visibility import update_visibility
         update_visibility(self, key)
-
-    def _sight(self, source_key, target_key, now, fire, detection, unused):
-        runtime = self.runtime
-        # Keep the exact legacy engine callback record. The native roster's
-        # tagged copy is internal and must not widen a Bot source's schema.
-        source = (runtime.states[int(source_key[1])] if source_key[0] == 1
-                  else self._sources[tuple(source_key)])
-        target = self._templates[tuple(target_key)]
-        fired = bool(detection[5])
-        started = runtime._probe_started()
-        runtime._probe_totals[0] += 1
-        try:
-            if callable(runtime.visibility_async_probe):
-                value = runtime.visibility_async_probe(source, target, fired, now,
-                    None if fire < 0 else fire,
-                    (detection[0], detection[1], tuple(detection[2:4]),
-                     bool(detection[4]), fired, detection[6], detection[7], detection[8]))
-                if value is None:
-                    return (2, 0, 0, 0.0, now)
-            else:
-                try:
-                    value = runtime.visibility_probe(source, target, fired)
-                except TypeError:
-                    value = runtime.visibility_probe(source, target)
-            if isinstance(value, dict):
-                return (0 if value.get('line_of_sight', False) else 1,
-                        int('detected' in value), int(bool(value.get('detected', False))),
-                        float(value.get('foliage_bonus', 0.0) or 0.0),
-                        float(value.get('sampled_at', now)))
-            return (0 if value else 1, 0, 0, 0.0, now)
-        except Exception:
-            return (3, 0, 0, 0.0, now)
-        finally:
-            runtime._probe_finished(0, started)
+        return True
 
     @observed('frontier.control_events')
     def _sync_events(self, aggregate=None, team_visibility=None):
         runtime = self.runtime
-        rows = _observation_rows(self.backend, self.observations())
+        rows = _observation_rows(self.observations())
         for source, target, sampled, duration, pose in rows:
             source, target = tuple(source), tuple(target)
             source_team = int(self._sources[source].get('team', 0))
@@ -574,9 +528,6 @@ class NativeControl(object):
             runtime._visible_target_poses[key] = pose
             runtime._spot_until[key] = max(runtime._spot_until.get(key, 0.0),
                                           sampled + min(14.0, max(0.0, duration)))
-            # Keep only the Python dictionary's insertion history for handoff.
-            # Its target payloads are exported once when detaching this owner.
-            self._old_radio.observations.setdefault(_wire_key(source), {})
             if team_visibility is not None:
                 team_visibility[key] = True
             if aggregate is not None:
@@ -598,7 +549,7 @@ class NativeControl(object):
                 if int(target.get('team', 0)) != team:
                     aggregate.setdefault((team,) + _wire_key(key),
                                          [False, set(), target, set(), set()])
-        self.observe_humans(self._sight_binding or self._sight)
+        self.observe_humans(self._sight_binding)
         self._sync_events(aggregate, team_visibility)
         if isinstance(visibility_tick, dict):
             vision_rows = [{'id': row[0][1], 'radius': row[5]}
@@ -616,13 +567,16 @@ class NativeControl(object):
                      visibility_tick=None, processed_bot_ids=None):
         # Current actor input may have changed during its preparation phase.
         # Earlier actors are updated separately after their committed motion.
-        self.update_actor(source, source.get('kind', 'bot'), processed=False)
+        if not self.update_actor(source, source.get('kind', 'bot'), processed=False):
+            # A rejected own pose leaves this source out of the batch: it
+            # perceives nothing for this decision.
+            return [], {}
         fused = getattr(self.backend, 'sim_control_contacts_materialized', None)
         if callable(fused):
             # A failure after sight/radio effects is terminal for this slice;
             # never replay it through a reference/second contact query.
             projected = self._optional('sim_control_contacts_materialized',
-                _key(source), self._sight_binding or self._sight,
+                _key(source), self._sight_binding,
                 self._contact_templates, _CONTACT_KEYS, (True, False))
             if projected is None:
                 raise RuntimeError('Native control operation failed: sim_control_contacts_materialized')
@@ -632,7 +586,7 @@ class NativeControl(object):
                 self._sync_events(team_visibility=team_spotted)
                 return list(projected[0]), dict(projected[1])
             combat_count('frontier_contact_fused_unavailable')
-        rows = self.contacts(_key(source), self._sight_binding or self._sight)
+        rows = self.contacts(_key(source), self._sight_binding)
         combat_count('frontier_contact_rows', len(rows))
         materialize = getattr(self.backend, 'contact_materialize', None)
         if callable(materialize):
@@ -656,56 +610,6 @@ class NativeControl(object):
                 lookup[target['id']] = target
         self._sync_events(team_visibility=team_spotted)
         return contacts, lookup
-
-    @observed('frontier.control_export')
-    def _export_perception(self, snapshot):
-        runtime = self.runtime
-        actor_rows, observations, unused_slots, visibility, teams, waiting, radio_rows, now = snapshot
-        owners = set(_wire_key(row[0]) for row in observations)
-        for key in tuple(self._old_radio.observations):
-            if key not in owners:
-                del self._old_radio.observations[key]
-        for owner, targets in observations:
-            self._old_radio.observations[_wire_key(owner)] = dict(
-                (_wire_key(row[0]), (row[1], row[2], _pose_dict(row[3]), bool(row[4])))
-                for row in targets)
-        # Export unboosted actors so configure applies the relay bonus once.
-        raw_actors = dict((_wire_key(row[0]),
-            (row[1], tuple(row[2]), self._config[tuple(row[0])][15]) +
-            ((row[4],) if row[0][0] == 0 else ())) for row in radio_rows)
-        self._old_radio.retired_receivers = dict(
-            (_wire_key(row[0]), frozenset(_wire_key(key) for key in row[5]))
-            for row in actor_rows if row[1] & 128)
-        self._old_radio.actors = {}
-        self._old_radio.configure(raw_actors, now,
-                                 retiring=self._old_radio.retired_receivers)
-        runtime._visibility_cache = dict(((_wire_key(row[0]) + _wire_key(row[1])),
-            (row[2], bool(row[3]), None if row[4] < 0 else row[4])) for row in visibility)
-        runtime._visibility_waiting = [_wire_key(row[0]) + _wire_key(row[1]) for row in waiting]
-        runtime._visibility_inflight = set()
-        runtime._visibility_frame = None
-        runtime._spot_until = dict(((row[0],) + _wire_key(row[1]), row[2]) for row in teams)
-        runtime._visible_target_poses = dict(((row[0],) + _wire_key(row[1]), _pose_dict(row[4])) for row in teams)
-        for actor_row in actor_rows:
-            key, flags, times, fire, direct = actor_row[:5]
-            identity = _wire_key(key)
-            if flags & 2:
-                runtime._visibility_still[identity] = times[0]
-            else:
-                runtime._visibility_still.pop(identity, None)
-            if flags & 64:
-                runtime._source_still[key[1] if key[0] else identity] = times[3]
-            else:
-                runtime._source_still.pop(key[1] if key[0] else identity, None)
-            if flags & 4:
-                runtime._visibility_fire[identity] = (fire, times[1])
-            if key[0] == 0:
-                runtime._human_observer_alive[key[1]] = bool(flags & 16)
-                runtime._human_direct_targets[key[1]] = set(_wire_key(row) for row in direct)
-                if times[2] > now:
-                    runtime._human_vengeance_until[key[1]] = times[2]
-                else:
-                    runtime._human_vengeance_until.pop(key[1], None)
 
     def note_source_stillness(self, state, now):
         self._call('sim_control_source_still', _key(state), float(now),

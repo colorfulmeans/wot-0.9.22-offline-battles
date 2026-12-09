@@ -123,7 +123,7 @@ PyObject *launch_result(const w::LaunchRecord &v) {
     result.set(3,simulation_wide_result(v.launch_time_us));const double pose[]={v.pose.position[0],v.pose.position[1],v.pose.position[2],v.pose.yaw,v.pose.pitch,v.pose.roll};
     result.set(4,world_numbers(pose,6));result.set(5,float_new(v.yaw));result.set(6,float_new(v.pitch));
     std::vector<int> tag;for(unsigned char byte:v.class_tag) tag.push_back(byte);result.set(7,integer_rows(tag));
-    result.set(8,v.has_origin?world_numbers(v.origin.data(),3):fallback());result.set(9,v.artillery?world_numbers(v.velocity.data(),3):fallback());
+    result.set(8,v.has_origin?world_numbers(v.origin.data(),3):rejected());result.set(9,v.artillery?world_numbers(v.velocity.data(),3):rejected());
     const double physical[]={v.gravity,v.maximum_distance,double(v.maximum_time_ms)};result.set(10,world_numbers(physical,3));
     result.set(11,int_new(v.has_shells_before));result.set(12,int_new(v.shells_before));result.set(13,world_numbers(v.proof.data(),v.proof.size()));
     return result.release();
@@ -137,7 +137,7 @@ PyObject *WOT_CDECL sim_weapon_install(PyObject *,PyObject *args) {
         const auto key=weapon_bridge::key(p[1],p[2]);const auto config=weapon_bridge::config(p[3]);const auto ammo=weapon_bridge::ammo(p[4]);
         profile.run(&weapon_bridge::w::Store::install,&ctx->weapons,key,config,ammo,weapon_bridge::wide(p[5]));
         return weapon_bridge::snapshot(ctx->weapons.at(key));
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_snapshot(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_snapshot);
@@ -146,14 +146,14 @@ PyObject *WOT_CDECL sim_weapon_snapshot(PyObject *,PyObject *args) {
         const auto key=weapon_bridge::key(p[1],p[2]);
             profile.output();
         return weapon_bridge::snapshot(ctx->weapons.at(key));
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_remove(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_remove);
     try {
         require_sequence(args,3,true);auto **p=items(args);auto ctx=simulation_context(weapon_bridge::wide(p[0]));
         return int_new(profile.run(&weapon_bridge::w::Store::remove,&ctx->weapons,weapon_bridge::key(p[1],p[2])));
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_command(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_command);
@@ -166,23 +166,8 @@ PyObject *WOT_CDECL sim_weapon_command(PyObject *,PyObject *args) {
         const auto arity=[&](int count){if(argc!=count) throw Unsupported();};
         const auto n=[&](int i){return finite_number(v[i]);};const auto z=[&](int i){return weapon_bridge::integer(v[i]);};
         switch(op) {
-        case 1:arity(1);
-            profile.run(&weapon_bridge::w::GunState::tick,&g,n(0));break;
-        case 2:arity(6);
-            profile.run(&weapon_bridge::w::GunState::tick_dispersion,&g,n(0),n(1),n(2),n(3),n(4),n(5));break;
-        case 3:arity(2);
-            profile.run(&weapon_bridge::w::GunState::bloom,&g,n(0),z(1)!=0);break;
-        case 4:arity(1);answer=profile.run(&weapon_bridge::w::GunState::rescale,&g,n(0));break;
-        case 5:arity(2);answer=profile.run(&weapon_bridge::w::GunState::complete,&g,n(0),z(1));break;
-        case 6:arity(0);
-            profile.run(&weapon_bridge::w::GunState::require_full,&g);break;
-        case 7:arity(2);answer=profile.run(&weapon_bridge::w::GunState::begin,&g,z(0),n(1));break;
-        case 8:arity(1);answer=profile.run(&weapon_bridge::w::GunState::consume,&g,z(0)!=0);break;
         case 9:arity(0);answer=profile.run(&weapon_bridge::w::GunState::cancel,&g);break;
         case 11:arity(1);answer=profile.run(&weapon_bridge::w::GunState::adopt,&g,weapon_bridge::config(v[0]));break;
-        case 12:arity(3);answer=profile.run(&weapon_bridge::w::AmmoState::stage,&state.ammo,z(0),z(1)!=0,z(2)!=0);break;
-        case 13:arity(1);answer=profile.run(&weapon_bridge::w::AmmoState::consume,&state.ammo,z(0)!=0);break;
-        case 15:arity(4);answer=profile.run(&weapon_bridge::w::BurstState::start,&state.burst,weapon_bridge::wide(v[0]),z(1),n(2),z(3));break;
         case 16:arity(1);special=weapon_bridge::edges(profile.run(&weapon_bridge::w::BurstState::advance,&state.burst,n(0)));break;
         case 17:arity(1);answer=profile.run(&weapon_bridge::w::BurstState::cancel,&state.burst,z(0));break;
         case 18:{arity(2);auto burst=weapon_bridge::burst(v[0]);
@@ -192,9 +177,6 @@ PyObject *WOT_CDECL sim_weapon_command(PyObject *,PyObject *args) {
             profile.run(&weapon_bridge::w::Store::prepare,&ctx->weapons,key,n(0),n(1),z(2));break;
         case 20:arity(3);answer=profile.run(&weapon_bridge::w::Store::begin,&ctx->weapons,key,z(0),n(1),n(2));break;
         case 21:arity(0);answer=profile.run(&weapon_bridge::w::Store::cancel,&ctx->weapons,key);break;
-        case 22:{arity(1);if(z(0)<0 || z(0)>g.config.clip_size) throw Unsupported();
-            const int remaining=z(0);
-            profile.compute();g.burst_remaining=remaining;break;}
         case 23:{arity(4);const double yaw=n(0);
             profile.compute();state.aim.turret_yaw=yaw;
             profile.input();
@@ -222,7 +204,7 @@ PyObject *WOT_CDECL sim_weapon_command(PyObject *,PyObject *args) {
         }
         profile.output();
         OwnedTuple result(2);result.set(0,special?special:float_new(answer));result.set(1,weapon_bridge::snapshot(state));return result.release();
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_aim(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_aim);
@@ -231,7 +213,7 @@ PyObject *WOT_CDECL sim_weapon_aim(PyObject *,PyObject *args) {
         auto &state=ctx->weapons.at(weapon_bridge::key(p[1],p[2]));if(!state.has_aim) throw Unsupported();
         profile.run(&weapon_bridge::w::advance_aim,state.aim,state.aim_config,weapon_bridge::aim_input(p[3]));
         return weapon_bridge::snapshot(state);
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_ballistic(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_ballistic);
@@ -258,7 +240,7 @@ PyObject *WOT_CDECL sim_weapon_ballistic(PyObject *,PyObject *args) {
             return world_numbers(result.data(),3);
         }
         throw Unsupported();
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_commit(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_commit);
@@ -267,21 +249,21 @@ PyObject *WOT_CDECL sim_weapon_commit(PyObject *,PyObject *args) {
         const auto launch=weapon_bridge::launch(p[3],key);const double factor=finite_number(p[4]);const bool debit=weapon_bridge::integer(p[5])!=0;
         const bool result=debit?profile.run(&weapon_bridge::w::Store::commit,&ctx->weapons,key,launch,factor):profile.run(&weapon_bridge::w::Store::enqueue,&ctx->weapons,launch);
         OwnedTuple row(2);row.set(0,int_new(result));row.set(1,weapon_bridge::snapshot(ctx->weapons.at(key)));return row.release();
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_pending(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_pending);
     try {
         require_sequence(args,1,true);auto ctx=simulation_context(weapon_bridge::wide(items(args)[0]));
         profile.output();const auto &rows=ctx->weapons.pending();OwnedTuple result(rows.size());for(size_t i=0;i<rows.size();++i) result.set(i,weapon_bridge::launch_result(rows[i]));return result.release();
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL sim_weapon_ack(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_weapon_ack);
     try {
         require_sequence(args,4,true);auto **p=items(args);auto ctx=simulation_context(weapon_bridge::wide(p[0]));
         return int_new(profile.run(&weapon_bridge::w::Store::ack,&ctx->weapons,weapon_bridge::key(p[1],p[2]),weapon_bridge::wide(p[3])));
-    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){ profile.fail();return 0;}catch(...){ profile.fail();return rejected();}
 }
 
 #define WOT_SIM_WEAPON_METHODS \

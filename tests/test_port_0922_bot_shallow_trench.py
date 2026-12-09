@@ -4,6 +4,7 @@ import unittest
 
 import test_port_0922_bot_runtime as fixture
 import bot_descriptor_resolvers
+import native_host
 
 
 class BotShallowTrenchTests(unittest.TestCase):
@@ -15,7 +16,7 @@ class BotShallowTrenchTests(unittest.TestCase):
         def probe(x, z, hint):
             self.calls.append((x, z, hint))
             return terrain(x, z)
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=probe)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=probe)
         runtime._turn_speeds[11] = 0.0
         return runtime
 

@@ -257,10 +257,15 @@ class InFlightProjectiles(object):
             return False
         if len(self) >= self._maximum_active:
             return False
-        state = _ProjectileState(
-            frozen_key, frozen_start, frozen_velocity, frozen_gravity,
-            frozen_launch_time, frozen_max_time, frozen_max_distance,
-            frozen_payload, self._maximum_substep)
+        try:
+            state = _ProjectileState(
+                frozen_key, frozen_start, frozen_velocity, frozen_gravity,
+                frozen_launch_time, frozen_max_time, frozen_max_distance,
+                frozen_payload, self._maximum_substep)
+        except Exception:
+            # A rejected native substep input refuses this one launch; the
+            # caller settles it like any other refused admission.
+            return False
         self._known_keys.add(frozen_key)
         if self._advancing:
             self._pending_launch_keys.add(frozen_key)

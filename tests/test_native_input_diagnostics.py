@@ -24,14 +24,14 @@ class NativeInputDiagnosticsTests(unittest.TestCase):
     def records(self):
         records, pending = [], {}
         for line in self.output.getvalue().splitlines():
-            if 'NATIVE INPUT FALLBACK PART ' in line:
-                part=json.loads(line.split('NATIVE INPUT FALLBACK PART ',1)[1])
+            if 'NATIVE INPUT REJECTED PART ' in line:
+                part=json.loads(line.split('NATIVE INPUT REJECTED PART ',1)[1])
                 key=(part['pid'],part['record'])
                 pending.setdefault(key,[]).append(part['data'])
                 if part['part']==part['parts']:
                     records.append(json.loads(''.join(pending.pop(key))))
             else:
-                records.append(json.loads(line.split('NATIVE INPUT FALLBACK ',1)[1]))
+                records.append(json.loads(line.split('NATIVE INPUT REJECTED ',1)[1]))
         self.assertFalse(pending)
         return records
 
@@ -74,10 +74,22 @@ class NativeInputDiagnosticsTests(unittest.TestCase):
         self.assertEqual('round_end',row['phase'])
 
     def test_only_requested_entrypoints_are_observed(self):
-        self.module.record('projectile_math', (0, (), ()))
         self.module.record('other', ())
+        self.module.record('world_run', ())
         self.assertEqual([], self.records())
         self.assertEqual({}, self.module.snapshot()['counts'])
+
+    def test_projectile_rejections_carry_their_operation(self):
+        self.module.record('projectile_math', (32, ((0., 0., 0.), (1., 0., 0.)), ()))
+        self.module.record('projectile_spatial', (5, ((0., -9.81, 0.),), (0., 0., .05, .05)))
+        rows = self.records()
+        self.assertEqual([('projectile_math', 32), ('projectile_spatial', 5)],
+                         [(row['method'], row['operation']) for row in rows])
+        self.assertEqual({'family': 'projectile_spatial', 'opcode': 5},
+                         rows[1]['native_profile'])
+        self.assertEqual({'projectile_math:32:unsupported_input': 1,
+                          'projectile_spatial:5:unsupported_input': 1},
+                         self.module.snapshot()['counts'])
 
     def test_value_changes_do_not_create_unbounded_shapes(self):
         for i in range(100):

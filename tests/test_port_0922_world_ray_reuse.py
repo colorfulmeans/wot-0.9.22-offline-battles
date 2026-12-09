@@ -226,6 +226,13 @@ class WorldRayReuseTests(unittest.TestCase):
     def test_native_world_scope_closes_after_exception(self):
         from gui.mods.offline_lan_0922 import native_world, world_collision
         self.owner._native_world_query = self.query
+        # A 1.5 x 3.5 m hull body between 0.6 m and 1.6 m.
+        box = ((-1.5, 0.6, -3.5), (1.5, 1.6, 3.5))
+        descriptor = types.SimpleNamespace(
+            hull=types.SimpleNamespace(hitTester=types.SimpleNamespace(bbox=box)),
+            chassis=types.SimpleNamespace(
+                hitTester=types.SimpleNamespace(bbox=box),
+                hullPosition=(0., 0., 0.)))
         def fail(snapshot, dispatch, query, tuning):
             self.ray()
             self.ray()
@@ -233,13 +240,10 @@ class WorldRayReuseTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, {
                 'BigWorld': self.owner._runtime.bigworld,
                 'Math': self.owner._runtime.math}), \
-                mock.patch('gui.mods.offline_lan_0922.native_math.world_available', return_value=True), \
-                mock.patch('gui.mods.offline_lan_0922.native_math._load', return_value=
-                    types.SimpleNamespace(world_run_native=lambda: None)), \
                 mock.patch('gui.mods.offline_lan_0922.native_math.world_run', side_effect=fail):
             with self.assertRaisesRegex(RuntimeError, 'world operation failed'):
                 native_world.run(world_collision, 1, self.start, 0., 0.,
-                                 query_owner=self.owner)
+                                 td=descriptor, query_owner=self.owner)
         self.assertEqual(1, len(self.calls))
         self.assertEqual([], self.query._ray_scopes)
 

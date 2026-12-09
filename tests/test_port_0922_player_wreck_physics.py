@@ -5,6 +5,11 @@ from unittest import mock
 import test_port_0922_battle_runtime as f
 from gui.mods.offline_lan_0922 import vehicle_physics, vehicle_stack
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PlayerWreckPhysicsTests(unittest.TestCase):

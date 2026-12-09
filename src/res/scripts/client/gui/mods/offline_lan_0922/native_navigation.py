@@ -71,18 +71,19 @@ class NativeNavigation(object):
 
     @classmethod
     def create(cls, grid):
+        """Open the map's search context; without one the round has no routes."""
         backend = native_math._load()
-        if backend is None or not callable(getattr(backend, 'nav_open', None)):
-            return None
         try:
+            if backend is None or not callable(getattr(backend, 'nav_open', None)):
+                raise RuntimeError('native navigation is unavailable')
             return cls(grid, backend)
         except Exception as error:
             native_math._report_failure(error)
-            return None
+            return UnavailableNavigation(grid)
 
     def submit(self, start, goal, now, max_expansions, prefer_clearance,
                edge_penalties=None, hard_edge_penalties=None,
-               avoid_points=None, route_corridor=None):
+               route_corridor=None):
         if self.closed:
             raise RuntimeError('native navigation context is closed')
         self.next_job_id += 1
@@ -99,7 +100,6 @@ class NativeNavigation(object):
         accepted = self.backend.nav_submit(
             self.context, job.job_id, tuple(start), tuple(goal),
             int(max_expansions), bool(prefer_clearance),
-            tuple(tuple(point) for point in (avoid_points or ())),
             _edge_rows(edge_penalties), hard, _edge_rows(world),
             tuple(self.grid._native_review_cells), job.hull_revision,
             tuple(tuple(point) for point in route_corridor)
@@ -249,3 +249,39 @@ class NativeNavigation(object):
         self.queries.clear()
         self.query_order.clear()
         self.backend.nav_close(self.context)
+
+
+class UnavailableNavigation(object):
+    """A map whose native search context could not open.
+
+    This is an installation fault. There is no Python search to fall back
+    to: every search ends at once without a path, so the round has no Bot
+    routes.
+    """
+
+    def __init__(self, grid):
+        self.grid = grid
+        self.next_job_id = 0
+        self.queries = {}
+        self.stats = ()
+
+    def submit(self, start, goal, now, max_expansions, prefer_clearance,
+               edge_penalties=None, hard_edge_penalties=None,
+               route_corridor=None):
+        self.next_job_id += 1
+        job = NativeSearch(self.next_job_id, self.grid.static_hull_revision, now)
+        job.progress.update(start=tuple(start), goal=tuple(goal))
+        job.done = True
+        job.result = ()
+        job.status = 'unavailable'
+        combat_count('nav_unavailable_search')
+        return job
+
+    def advance(self, now, query_budget):
+        return None
+
+    def cancel(self, jobs):
+        return None
+
+    def close(self):
+        return None

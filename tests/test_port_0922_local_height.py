@@ -11,6 +11,7 @@ from unittest.mock import patch
 from test_port_0922_navigation import TerrainGrid, StaticHullNavigationTests
 from gui.mods.offline_lan_0922.ai.local_height import LocalHeightLinks, MAX_COLUMNS
 import bot_descriptor_resolvers
+import native_host
 
 
 def face(x,z,height,dx=0.,dz=0.):
@@ -195,25 +196,23 @@ class LocalHeightTests(unittest.TestCase):
 
     def test_unknown_columns_preserve_legacy_candidate_ranking_and_avoidance(self):
         for failure in ('budget','empty','error'):
-            for avoid in (None,[(6.,0.,9.)]):
-                with self.subTest(failure=failure,avoid=avoid):
-                    make=lambda:TerrainGrid(lambda *a:0.,lambda *a:False,
-                        baked_graph=StaticHullNavigationTests._flat_graph())
-                    origin,goal=(6.,0.,6.),(6.,0.,30.)
-                    old,new=make(),make()
-                    expected=old.safe_local_target(origin,goal,0.,avoid_points=avoid)
-                    def probe(*args):
-                        if failure=='error':raise RuntimeError('fixture unavailable')
-                        return dict(status='complete',surfaces=[])
-                    links=LocalHeightLinks(probe);links.begin(origin)
-                    if failure=='budget':links.queries=MAX_COLUMNS
-                    new.local_height_links=links;receipt={}
-                    actual=new.safe_local_target(origin,goal,0.,
-                        avoid_points=avoid,diagnostic=receipt)
-                    self.assertIsNotNone(expected)
-                    self.assertEqual(expected,actual)
-                    self.assertNotIn('height_unknown',
-                        [r.get('rejected') for r in receipt['candidates']])
+            with self.subTest(failure=failure):
+                make=lambda:TerrainGrid(lambda *a:0.,lambda *a:False,
+                    baked_graph=StaticHullNavigationTests._flat_graph())
+                origin,goal=(6.,0.,6.),(6.,0.,30.)
+                old,new=make(),make()
+                expected=old.safe_local_target(origin,goal,0.)
+                def probe(*args):
+                    if failure=='error':raise RuntimeError('fixture unavailable')
+                    return dict(status='complete',surfaces=[])
+                links=LocalHeightLinks(probe);links.begin(origin)
+                if failure=='budget':links.queries=MAX_COLUMNS
+                new.local_height_links=links;receipt={}
+                actual=new.safe_local_target(origin,goal,0.,diagnostic=receipt)
+                self.assertIsNotNone(expected)
+                self.assertEqual(expected,actual)
+                self.assertNotIn('height_unknown',
+                    [r.get('rejected') for r in receipt['candidates']])
 
     def test_unknown_query_does_not_bypass_old_collision_rejection(self):
         grid=TerrainGrid(lambda *a:0.,lambda *a:True,
@@ -272,19 +271,18 @@ class LocalHeightTests(unittest.TestCase):
         # A deck-only XZ graph must not force the real lower pose onto its deck.
         links,_=self.links(lambda x,z:[face(x,z,0.),face(x,z,-15.)])
         grid.local_height_links=links
-        for avoid in (None,[(6.,-15.,9.)]):
-            links.begin((6.,-15.,6.))
-            receipt={}
-            target=grid.safe_local_target((6.,-15.,6.),(6.,0.,30.),0.,
-                avoid_points=avoid,diagnostic=receipt)
-            self.assertIsNotNone(target)
-            self.assertEqual(-15.,target[1])
-            admitted=[r for r in receipt['candidates'] if r.get('rejected') is None]
-            expected=min(admitted,key=lambda r:(r['D']+r['C'],abs(r['theta'])))
-            self.assertEqual(expected['point'],target)
-            for row in admitted:
-                self.assertAlmostEqual(row['C'],abs(row['theta'])*3.5+
-                    grid._penalty(grid.cell_for(row['point']),avoid,False)*2.)
+        links.begin((6.,-15.,6.))
+        receipt={}
+        target=grid.safe_local_target((6.,-15.,6.),(6.,0.,30.),0.,
+            diagnostic=receipt)
+        self.assertIsNotNone(target)
+        self.assertEqual(-15.,target[1])
+        admitted=[r for r in receipt['candidates'] if r.get('rejected') is None]
+        expected=min(admitted,key=lambda r:(r['D']+r['C'],abs(r['theta'])))
+        self.assertEqual(expected['point'],target)
+        for row in admitted:
+            self.assertAlmostEqual(row['C'],abs(row['theta'])*3.5+
+                grid._penalty(grid.cell_for(row['point']),False)*2.)
         links.begin((6.,-15.,6.))
         self.assertFalse(grid.segment_clear((6.,-15.,6.),(9.,0.,6.)))
         self.assertTrue(grid.segment_clear((6.,-15.,6.),(9.,-15.,6.)))
@@ -305,19 +303,19 @@ class NativeColumnContractTests(unittest.TestCase):
         from test_port_0922_bot_runtime import _installed_adapter
         probe=lambda x,z,low,high:dict(status='complete',surfaces=[
             face(x,z,y) for y in (-15.,0.) if low<=y<=high])
-        runtime=BotRuntime(1, **bot_descriptor_resolvers.resolvers(),ground_probe=lambda *a:-15.,
+        runtime=native_host.bot_runtime(self, BotRuntime, 1, **bot_descriptor_resolvers.resolvers(),ground_probe=lambda *a:-15.,
             obstacle_probe=lambda *a:False,navigation_height_columns=probe)
         runtime.navigator=TerrainNavigator(lambda *a:-15.,lambda *a:False,
             baked_graph=StaticHullNavigationTests._flat_graph())
         runtime.adapter=_installed_adapter(runtime)
         runtime.states[7]=dict(id=7,team=2,x=6.,y=-15.,z=6.,yaw=0.,
-            pitch=0.,roll=0.,speed=0.)
+            pitch=0.,roll=0.,speed=0.,half_length=3.5,half_width=1.7)
         runtime._occupied_route_target=lambda *a:None
         runtime._route_lane_target=lambda bot,pos,goal,target,*a:target
         with contextlib.redirect_stdout(io.StringIO()):
             target=runtime._navigation_target(7,(6.,-15.,6.),(9.,0.,6.),
                 dict(combat_mode='route',route_id='test',route_index=1,
-                    route_anchor=dict(x=6.,y=0.,z=6.)),dict(now=1.,speed=0.))
+                    route_anchor=dict(x=6.,y=0.,z=6.)),dict(now=1.,speed=0.,half_length=3.5,half_width=1.7))
         self.assertEqual((9.,-15.,6.),target)
         self.assertIsNone(runtime.navigator.grid.local_height_links.origin)
         self.assertTrue(runtime.states[7]['_navigation_target_receipt']['height_links'])

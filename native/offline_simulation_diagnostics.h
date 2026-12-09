@@ -17,7 +17,7 @@ namespace diagnostics {
 enum class EntryCode {
     translate, slide, rotate,
     nav_open, nav_submit, nav_poll, nav_answer, nav_cancel, nav_close,
-    vis_open, vis_update, vis_submit, vis_poll, vis_reduce, vis_cancel, vis_close,
+    vis_open, vis_update, vis_close,
     vis_frontier_frame, vis_frontier_actor, vis_frontier_snapshot,
     engine_query_filter,
     destr_open, destr_close, destr_update, destr_query, destr_box_geometry,
@@ -25,7 +25,7 @@ enum class EntryCode {
     sim_open, sim_close, sim_lifetime,
     sim_control_configure, sim_control_update, sim_control_begin,
     sim_control_contacts, sim_control_contacts_materialized, sim_control_humans, sim_control_observations,
-    sim_control_team_contacts, sim_control_finish, sim_control_forget,
+    sim_control_finish, sim_control_forget,
     sim_control_snapshot,
     sim_control_radio, sim_control_radio_summaries, sim_control_radio_actors,
     sim_control_source_still,

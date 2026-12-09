@@ -22,6 +22,7 @@ above paths.py at the bottom of the offhangar import graph.
 from gui.mods.offline_lan_0922.worker_diagnostics import observed
 
 import math
+import sys
 
 # ---- Wargaming's own tuning, extracted from scripts/common/physics_shared.pyc
 # (the module THIS client ships; it parameterizes the BigWorld rigid-body
@@ -298,20 +299,13 @@ def snapshot(p, v, omega, throttle, slope_pitch, airborne, slide_speed, tank='',
 	return rows
 
 
-_DEFAULTS = {
-	'mass': 5730.0,
-	'powerW': 45.0 * 735.49875,
-	'speedFwd': 32.0 / 3.6,
-	'speedBwd': 12.0 / 3.6,
-	'rotSpd': math.radians(38.0),
-	'terrainResist': (1.1, 1.4, 2.6),
-	'specificFriction': 0.6867,
-	'brakeDecel': COHESION * GRAVITY,
-	'trackCenter': 1.5,
-	'rotationIsAroundCenter': True,
-	'minPlaneNormalY': math.cos(math.radians(25.0)),
-	'nativePowerRatio': 1.0,
-}
+def _physics(td):
+	'''Return the descriptor's #1513 physics row; it is required.'''
+	physics = getattr(td, 'physics', None)
+	if not physics:
+		raise RuntimeError('#1513 vehicle physics is unavailable')
+	return physics
+
 
 
 def _factor_list(factors, name):
@@ -371,12 +365,9 @@ def descriptor_mass(td):
 	change cannot leave a cached weight behind.
 	'''
 	try:
-		physics = getattr(td, 'physics', None) or {}
-		if 'weight' in physics:
-			return float(physics['weight'])
-	except Exception:
-		pass
-	return _DEFAULTS['mass']
+		return float(_physics(td)['weight'])
+	except (KeyError, TypeError, ValueError) as error:
+		raise RuntimeError('#1513 vehicle weight is invalid: %s' % error)
 
 
 def destructible_drive_speed_cap(descriptor, physics, speed,
@@ -427,76 +418,58 @@ def derive_params(td, factors=None):
 	``factors`` is the #1513 attribute-factor dictionary the garage panel
 	reads. With it the driver skills, the grousers and the engine consumables
 	reach the physics exactly as VehicleParams composes them.'''
-	p = dict(_DEFAULTS)
+	tdp = _physics(td)
 	try:
-		tdp = getattr(td, 'physics', None) or {}
-	except Exception:
-		tdp = {}
-	try:
-		if 'weight' in tdp:
-			p['mass'] = float(tdp['weight'])
-		if 'enginePower' in tdp:
-			p['powerW'] = float(tdp['enginePower'])
-		if 'speedLimits' in tdp:
-			p['speedFwd'] = float(tdp['speedLimits'][0])
-			p['speedBwd'] = float(tdp['speedLimits'][1])
-		if 'terrainResistance' in tdp:
-			tr = tdp['terrainResistance']
-			p['terrainResist'] = (float(tr[0]), float(tr[1]), float(tr[2]))
-		if 'specificFriction' in tdp:
-			p['specificFriction'] = float(tdp['specificFriction'])
-		if 'brakeForce' in tdp:
-			# Exact #1513 initializes this legacy field to zero and never reads
-			# the similarly named chassis XML value.  Zero means unavailable, not
-			# a frictionless brake; retain the recovered track-grip fallback.
-			raw_brake = float(tdp['brakeForce'])
-			if raw_brake > 0.0:
-				p['brakeDecel'] = min(
-					COHESION * GRAVITY,
-					raw_brake / max(p['mass'], 1.0))
-		if 'trackCenterOffset' in tdp:
-			tc = abs(float(tdp['trackCenterOffset']))
-			if 0.3 <= tc <= 3.0:
-				p['trackCenter'] = tc
-		if 'minPlaneNormalY' in tdp:
-			# Legacy descriptor observation retained for telemetry/compatibility.
-			# Detailed #1513 drive grip comes from the common curve above.
-			p['minPlaneNormalY'] = float(tdp['minPlaneNormalY'])
-	except Exception:
-		pass
+		tr = tdp['terrainResistance']
+		p = {
+			'mass': float(tdp['weight']),
+			'powerW': float(tdp['enginePower']),
+			'speedFwd': float(tdp['speedLimits'][0]),
+			'speedBwd': float(tdp['speedLimits'][1]),
+			'terrainResist': (float(tr[0]), float(tr[1]), float(tr[2])),
+			'specificFriction': float(tdp['specificFriction']),
+			'trackCenter': abs(float(tdp['trackCenterOffset'])),
+			# Legacy descriptor observation retained for telemetry. Detailed
+			# #1513 drive grip comes from the common curve above.
+			'minPlaneNormalY': float(tdp['minPlaneNormalY']),
+		}
+		raw_brake = float(tdp['brakeForce'])
+		values = tdp['rollingFrictionFactors']
+		rolling = (float(values[0]), float(values[1]), float(values[2]))
+	except (KeyError, IndexError, TypeError, ValueError) as error:
+		raise RuntimeError('#1513 vehicle physics is invalid: %s' % error)
+	# Exact #1513 initializes brakeForce to zero and never reads the similarly
+	# named chassis XML value. Zero means unavailable, not a frictionless
+	# brake; the recovered track grip then decelerates.
+	p['brakeDecel'] = (min(COHESION * GRAVITY, raw_brake / max(p['mass'], 1.0))
+		if raw_brake > 0.0 else COHESION * GRAVITY)
 	p['nativePowerRatio'] = _native_power_ratio(td, p['powerW'])
+	ch = getattr(td, 'chassis', None)
+	if ch is None:
+		raise RuntimeError('#1513 chassis descriptor is unavailable')
 	try:
-		ch = getattr(td, 'chassis', None)
-		if ch is not None:
-			p['rotationIsAroundCenter'] = bool(
-				ch.get('rotationIsAroundCenter', True) if isinstance(ch, dict)
-				else getattr(ch, 'rotationIsAroundCenter', True))
-			if not p['rotationIsAroundCenter']:
-				pivot = track_pivot_descriptor_params(td)
-				if pivot is None:
-					raise RuntimeError('#1513 track pivot geometry is unavailable')
-				p['trackCenter'] = pivot['trackCenter']
-			raw_value = (ch.get('rotationSpeed') if isinstance(ch, dict)
-			             else getattr(ch, 'rotationSpeed', None))
-			if raw_value is None:
-				raise RuntimeError(
-					'#1513 chassis rotation speed is unavailable')
-			raw = float(raw_value)
-			# reader stores radians; tolerate a raw-degrees dump
-			p['rotSpd'] = math.radians(raw) if raw > 6.3 else raw
-	except (AttributeError, TypeError, ValueError) as error:
+		p['rotationIsAroundCenter'] = bool(
+			ch['rotationIsAroundCenter'] if isinstance(ch, dict)
+			else getattr(ch, 'rotationIsAroundCenter'))
+		if not p['rotationIsAroundCenter']:
+			pivot = track_pivot_descriptor_params(td)
+			if pivot is None:
+				raise RuntimeError('#1513 track pivot geometry is unavailable')
+			p['trackCenter'] = pivot['trackCenter']
+		raw_value = (ch.get('rotationSpeed') if isinstance(ch, dict)
+		             else getattr(ch, 'rotationSpeed', None))
+		if raw_value is None:
+			raise RuntimeError(
+				'#1513 chassis rotation speed is unavailable')
+		raw = float(raw_value)
+		# reader stores radians; tolerate a raw-degrees dump
+		p['rotSpd'] = math.radians(raw) if raw > 6.3 else raw
+	except (AttributeError, KeyError, TypeError, ValueError) as error:
 		raise RuntimeError(
 			'#1513 chassis rotation speed is invalid: %s' % error)
 	# VehicleParams composes terrain resistance as the crew factor times the
 	# descriptor's own rolling-friction factors, which is where the grousers
 	# live.
-	rolling = (1.0, 1.0, 1.0)
-	try:
-		if 'rollingFrictionFactors' in tdp:
-			values = tdp['rollingFrictionFactors']
-			rolling = (float(values[0]), float(values[1]), float(values[2]))
-	except (IndexError, TypeError, ValueError):
-		rolling = (1.0, 1.0, 1.0)
 	crew = _factor_list(factors or {}, 'chassis/terrainResistance')
 	p['terrainResist'] = tuple(
 		p['terrainResist'][index] * crew[index] * rolling[index]
@@ -1670,15 +1643,6 @@ def _rigid_point_height(state, point, rotation=None):
 	return float(state['height']) + (cp * (sr * x + cr * y) - sp * z)
 
 
-def _rigid_point_height_gradients(state, point, rotation=None):
-	if rotation is None:
-		rotation = _suspension_rotation(
-			state.get('pitch', 0.0), state.get('roll', 0.0))
-	x, y, z = float(point['x']), float(point.get('y', 0.0)), float(point['z'])
-	sp, cp, sr, cr = rotation
-	return (-sp * (sr * x + cr * y) - cp * z, cp * (cr * x - sr * y))
-
-
 def _suspension_contact_keys(params, state, ground_heights,
 		pseudo_ground_heights):
 	'''Return final geometric contacts, separated from within-step impacts.'''
@@ -1723,187 +1687,6 @@ def _suspension_contact_keys(params, state, ground_heights,
 	return contacts, left, right
 
 
-def _suspension_has_stable_support(params, state, contact_keys):
-	'''Only sleep when actual contacts surround this reduced body's origin.
-
-	Small angular speed is not equilibrium on a ledge. In particular a row
-	of rigid contacts can generate an impulse below the per-frame sleep
-	threshold forever. Sleeping it each slice erases gravity's accumulated
-	tipping motion. Use the posed contact polygon, including rigid contacts,
-	not uncompressed spring probes or an old fitted ground plane.
-	'''
-	rotation = _suspension_rotation(state['pitch'], state['roll'])
-	points = set()
-	for kind, index in contact_keys:
-		point = params['springs' if kind == 'spring' else 'pseudo_contacts'][index]
-		x, unused_y, z = _suspension_point_offset(point, rotation)
-		points.add((x, z))
-	points = sorted(points)
-	if len(points) < 3:
-		return False
-
-	def cross(a, b, c):
-		return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
-
-	lower, upper = [], []
-	for chain, ordered in ((lower, points), (upper, reversed(points))):
-		for point in ordered:
-			while len(chain) >= 2 and cross(chain[-2], chain[-1], point) <= 0.0:
-				chain.pop()
-			chain.append(point)
-	hull = lower[:-1] + upper[:-1]
-	return len(hull) >= 3 and all(cross(hull[index-1], point, (0.0, 0.0)) > 1.0e-10
-		for index, point in enumerate(hull))
-
-
-def suspension_limit_excess(params, state, ground_heights):
-	'''Return the largest compression beyond a projected hard limit.'''
-	rotation = None
-	maximum = 0.0
-	for index, spring in enumerate(params['springs']):
-		ground = ground_heights[index]
-		if ground is None:
-			continue
-		if rotation is None:
-			rotation = _suspension_rotation(
-				state.get('pitch', 0.0), state.get('roll', 0.0))
-		compression = (
-			spring['static_compression'] + float(ground) -
-			_rigid_point_height(state, spring, rotation))
-		maximum = max(maximum, compression - spring['max_compression'])
-	return maximum
-
-
-def _suspension_constraints(params, ground_heights, pseudo_ground_heights):
-	'''Prepare the fixed contacts of one immutable ground sample set.'''
-	constraints = []
-	for index, spring in enumerate(params['springs']):
-		ground = ground_heights[index]
-		if ground is not None:
-			constraints.append((
-				('spring', index), spring,
-				float(ground),
-				float(spring['max_compression']) -
-				float(spring['static_compression'])))
-	pseudo_ground_heights = pseudo_ground_heights or ()
-	for index, contact in enumerate(params.get('pseudo_contacts', ())):
-		ground = (pseudo_ground_heights[index]
-			if index < len(pseudo_ground_heights) else None)
-		if ground is not None:
-			constraints.append((
-				('pseudo', index), contact,
-				float(ground),
-				float(contact.get('penetration', ALLOWED_PENETRATION))))
-	return constraints
-
-
-def _project_suspension_limits(params, state, ground_heights,
-		pseudo_ground_heights=None, support_vertical_velocity=0.0,
-		support_height_offset=0.0, constraints=None, diagnostics=None):
-	'''Resolve hard limits with an order-independent worst-contact projection.'''
-	inv_mass = 1.0 / params['mass']
-	inv_pitch = 1.0 / params['pitch_inertia']
-	inv_roll = 1.0 / params['roll_inertia']
-	if constraints is None:
-		constraints = _suspension_constraints(
-			params, ground_heights, pseudo_ground_heights)
-	if not constraints:
-		return set()
-	if support_height_offset:
-		constraints = [(key, point, ground + support_height_offset, penetration)
-			for key, point, ground, penetration in constraints]
-	touched = set()
-	for unused_iteration in range(params['constraint_iterations']):
-		rotation = _suspension_rotation(
-			state.get('pitch', 0.0), state.get('roll', 0.0))
-		rows = []
-		maximum_excess = 0.0
-		for key, point, ground, penetration in constraints:
-			excess = (
-				ground - _rigid_point_height(state, point, rotation) - penetration)
-			if excess <= 1.0e-5:
-				continue
-			touched.add(key)
-			pitch_height, roll_height = _rigid_point_height_gradients(
-				state, point, rotation)
-			pitch_grad, roll_grad = -pitch_height, -roll_height
-			denominator = (inv_mass + pitch_grad * pitch_grad * inv_pitch +
-				roll_grad * roll_grad * inv_roll)
-			if denominator <= 1.0e-12:
-				continue
-			rows.append((
-				point, excess, pitch_grad, roll_grad, denominator, key))
-			maximum_excess = max(maximum_excess, excess)
-		if not rows:
-			break
-		# Project only the equally deepest contacts. Averaging every violated
-		# half-space makes a severe contact advance by roughly 1/N per pass and
-		# leaves centimetres of penetration at the fixed iteration budget. The
-		# maximum-residual (Motzkin) projection converges quickly; grouping ties
-		# and using fsum keeps symmetric axles/tracks and input order unbiased.
-		tie_tolerance = max(1.0e-10, maximum_excess * 1.0e-8)
-		selected = tuple(row for row in rows
-			if maximum_excess - row[1] <= tie_tolerance)
-		position_height = []
-		position_pitch = []
-		position_roll = []
-		velocity_height = []
-		velocity_pitch = []
-		velocity_roll = []
-		trace_before = dict(state) if diagnostics is not None else None
-		for point, excess, pitch_grad, roll_grad, denominator, unused_key in selected:
-			point_velocity = (
-				(float(state.get('vertical_velocity', 0.0)) +
-				-pitch_grad * float(state.get('pitch_velocity', 0.0)) +
-				-roll_grad * float(state.get('roll_velocity', 0.0))) -
-				support_vertical_velocity)
-			if point_velocity < 0.0:
-				velocity_impulse = -point_velocity / denominator
-				velocity_height.append(velocity_impulse * inv_mass)
-				velocity_pitch.append(
-					-velocity_impulse * pitch_grad * inv_pitch)
-				velocity_roll.append(
-					-velocity_impulse * roll_grad * inv_roll)
-			else:
-				velocity_height.append(0.0)
-				velocity_pitch.append(0.0)
-				velocity_roll.append(0.0)
-			impulse = excess / denominator
-			position_height.append(impulse * inv_mass)
-			position_pitch.append(-impulse * pitch_grad * inv_pitch)
-			position_roll.append(-impulse * roll_grad * inv_roll)
-		scale = 1.0 / float(len(selected))
-		state['vertical_velocity'] += math.fsum(velocity_height) * scale
-		state['pitch_velocity'] += math.fsum(velocity_pitch) * scale
-		state['roll_velocity'] += math.fsum(velocity_roll) * scale
-		state['height'] += math.fsum(position_height) * scale
-		state['pitch'] += math.fsum(position_pitch) * scale
-		state['roll'] += math.fsum(position_roll) * scale
-		if diagnostics is not None:
-			diagnostics.append(dict(iteration=unused_iteration, maximum_excess=maximum_excess,
-				selected=[dict(key=row[5], excess=row[1], denominator=row[4],
-					pitch_gradient=row[2], roll_gradient=row[3]) for row in selected],
-				before=trace_before, after=dict(state)))
-	# The nonlinear sine pose can leave a tiny residual after the bounded
-	# angular iterations. A final conservative heave is itself a real position
-	# projection (not a reported-value clamp) and satisfies every half-space at
-	# once without adding pitch/roll bias or another iterative sweep.
-	remaining_excess = 0.0
-	rotation = _suspension_rotation(
-		state.get('pitch', 0.0), state.get('roll', 0.0))
-	for key, point, ground, penetration in constraints:
-		excess = ground - _rigid_point_height(state, point, rotation) - penetration
-		if excess > 0.0:
-			remaining_excess = max(remaining_excess, excess)
-			touched.add(key)
-	if remaining_excess > 0.0:
-		state['height'] += remaining_excess + 1.0e-9
-	if diagnostics is not None:
-		diagnostics.append(dict(terminal='residual_heave', excess=remaining_excess,
-			after=dict(state)))
-	return touched
-
-
 _SUSPENSION_RESULT_KEYS = (
 	'height', 'vertical_velocity', 'pitch', 'pitch_velocity', 'roll',
 	'roll_velocity', 'contact_count', 'rigid_contact_count', 'airborne',
@@ -1913,19 +1696,6 @@ _SUSPENSION_RESULT_KEYS = (
 
 def _native_suspension_step(params, state, ground, dt, pseudo, support):
 	try:
-		from gui.mods.offline_lan_0922 import native_math
-	except ImportError:
-		return None
-	backend = native_math._load()
-	if (not hasattr(backend, 'release_suspension_step') or
-			type(params) is not dict or type(state) is not dict or
-			type(ground) not in (tuple, list) or
-			(pseudo is not None and type(pseudo) not in (tuple, list))):
-		return None
-	try:
-		if any(type(p) is not dict for p in
-				tuple(params['springs']) + tuple(params.get('pseudo_contacts', ()))):
-			return None
 		springs = tuple((p['x'], p.get('y', 0.0), p['z'], p['stiffness'],
 			p['damping'], p['static_compression'], p['max_compression'],
 			p['max_force'], -1 if p['side'] == 'left' else
@@ -1935,7 +1705,7 @@ def _native_suspension_step(params, state, ground, dt, pseudo, support):
 			-1 if p.get('side') == 'left' else 1 if p.get('side') == 'right' else 0,
 			int(p.get('kind') == 'rigid')) for p in params.get('pseudo_contacts', ()))
 		pseudo = (None,) * len(contacts) if pseudo is None else tuple(pseudo)
-		result = native_math.call('release_suspension_step',
+		arguments = (
 			(params['mass'], params['pitch_inertia'], params['roll_inertia'],
 			 params['fixed_step'], params['constraint_iterations']),
 			springs, contacts,
@@ -1947,7 +1717,10 @@ def _native_suspension_step(params, state, ground, dt, pseudo, support):
 			 FREEZE_VEL_EPSILON, FREEZE_ANG_ACCEL_EPSILON,
 			 FREEZE_ANG_VEL_EPSILON, SERVER_PHYSICS_MAX_SUBSTEPS))
 	except (KeyError, TypeError, ValueError, OverflowError):
+		# A sample that cannot be packed is rejected like any unsupported
+		# native input.
 		return None
+	result = _native('release_suspension_step', *arguments)
 	if result is None:
 		return None
 	result = dict(zip(_SUSPENSION_RESULT_KEYS, result))
@@ -1974,30 +1747,19 @@ def suspension_impact_velocity(before_airborne, before_velocity, solved):
 
 def damper_suspension_step(params, state, ground_heights, dt,
 		pseudo_ground_heights=None, support_vertical_velocity=0.0):
-	'''Use the current numeric law; adapters retain every engine/effect owner.'''
+	'''Advance the ten-spring heave/pitch/roll trial with the native solver.
+
+	Adapters retain every engine and effect owner. Returns None when the native
+	solve rejected this sample: the adapter then holds the tick pose with zero
+	speed, and nothing replays the solve.
+	'''
 	params = suspension_contact_params(params, ground_heights)
 	result = _native_suspension_step(params, state, ground_heights, dt,
 		pseudo_ground_heights, support_vertical_velocity)
-	if result is not None:
-		return result
-	return _reference_damper_suspension_step(params, state, ground_heights, dt,
-		pseudo_ground_heights, support_vertical_velocity)
-
-
-def suspension_replay_receipt(params, before, ground, dt, pseudo, support_speed, actual):
-	'''Capture the complete numeric solve without another world/native query.
-
-	The stage breakdown is explicitly a Python reference replay, not a claim
-	that those intermediates came from the shipping native solver. Compare its
-	terminal values with the actual result before using it to attribute a force.
-	Call only from an adapter's already bounded diagnostic emission.
-	'''
-	try:
-		return _suspension_replay_receipt(params, before, ground, dt, pseudo, support_speed, actual)
-	except Exception as error:
-		# Diagnostics cannot disable the real support solver or replace its result.
-		return dict(schema=1, scope='same_sample_reference_replay',
-			replay_error=type(error).__name__+': '+str(error))
+	if result is None:
+		_failed('release_suspension_step',
+			'the adapter holds the tick pose with zero speed')
+	return result
 
 
 def suspension_abnormal_step(before, after):
@@ -2005,30 +1767,6 @@ def suspension_abnormal_step(before, after):
 	return (abs(float(after['height'])-float(before['height'])) > .15 or
 		any(abs(float(after[key])-float(before[key])) > .15 or
 			abs(float(before[key])) > .8 for key in ('pitch','roll')))
-
-
-def _suspension_replay_receipt(params, before, ground, dt, pseudo, support_speed, actual):
-	stages = []
-	reference = _reference_damper_suspension_step(params, before, ground, dt,
-		pseudo, support_speed, diagnostics=stages)
-	differences = dict((key, float(actual[key])-float(reference[key]))
-		for key in _SUSPENSION_RESULT_KEYS[:6])
-	mismatches = []
-	for key in _SUSPENSION_RESULT_KEYS:
-		left, right = actual[key], reference[key]
-		if left is None or right is None:
-			matches = left is right
-		else:
-			matches = abs(float(left)-float(right))<=1.e-7*max(1.,abs(float(left)))
-		if not matches:
-			mismatches.append(key)
-	return dict(schema=1, scope='same_sample_reference_replay',
-		input=dict(params=params, state=before,
-			ground=[None if value is None else float(value) for value in ground],
-			pseudo_ground=list(pseudo), dt=dt, support_vertical_speed=support_speed),
-		actual=dict(actual), reference=reference, stages=stages,
-		terminal_delta=differences, output_mismatches=mismatches,
-		terminal_matches=not mismatches)
 
 
 def suspension_contact_receipt(params, before, ground, pseudo_ground, position, yaw,
@@ -2095,231 +1833,6 @@ def suspension_contact_recovery(params, before, after, ground, pseudo_ground,
 	return allowance > .62 and lift <= allowance + .02
 
 
-def _reference_damper_suspension_step(params, state, ground_heights, dt,
-		pseudo_ground_heights=None, support_vertical_velocity=0.0, diagnostics=None):
-	'''Advance the model-origin ten-spring heave/pitch/roll trial.
-
-	Both motion adapters own model-origin X/Z separately. Translating only
-	contact points and heave to a raised mass centre leaves that origin fixed
-	horizontally during rotation and creates repeated lift/recontact at edges.
-	Keep this reduced model coherent until a complete coupled translation,
-	velocity and world-contact solve can replace it.
-	'''
-	if not isinstance(state, dict):
-		raise ValueError('suspension state must be a dictionary')
-	if len(ground_heights) != len(params['springs']):
-		raise ValueError('suspension ground sample count mismatch')
-	pseudo_contacts = params.get('pseudo_contacts', ())
-	if pseudo_ground_heights is None:
-		pseudo_ground_heights = (None,) * len(pseudo_contacts)
-	if len(pseudo_ground_heights) != len(pseudo_contacts):
-		raise ValueError('pseudo-contact ground sample count mismatch')
-	constraints = _suspension_constraints(
-		params, ground_heights, pseudo_ground_heights)
-	try:
-		support_vertical_velocity = float(support_vertical_velocity)
-	except (TypeError, ValueError, OverflowError):
-		raise ValueError('support vertical velocity is invalid')
-	if (math.isnan(support_vertical_velocity) or
-			math.isinf(support_vertical_velocity)):
-		raise ValueError('support vertical velocity is not finite')
-	result = {
-		'height': float(state.get('height', 0.0)),
-		'vertical_velocity': float(state.get('vertical_velocity', 0.0)),
-		'pitch': float(state.get('pitch', 0.0)),
-		'pitch_velocity': float(state.get('pitch_velocity', 0.0)),
-		'roll': float(state.get('roll', 0.0)),
-		'roll_velocity': float(state.get('roll_velocity', 0.0)),
-	}
-	total = max(0.0, min(0.2, float(dt)))
-	steps = min(SERVER_PHYSICS_MAX_SUBSTEPS, max(
-		1, int(math.ceil(total / params['fixed_step']))))
-	step = total / float(steps) if steps else 0.0
-	touched_keys = set()
-	maximum_compression = 0.0
-	impact_speed = None
-	contact_transition_seen = False
-	vertical_acceleration = 0.0
-	pitch_acceleration = 0.0
-	roll_acceleration = 0.0
-	for substep_index in range(steps):
-		trace_before = dict(result) if diagnostics is not None else None
-		rotation = (_suspension_rotation(result['pitch'], result['roll'])
-			if constraints else None)
-		# Horizontal travel moves the reduced heave constraint from the
-		# previous sample position to the current one.  Forces are evaluated at
-		# the start of this semi-implicit substep; its hard projection is
-		# evaluated at the end.  Keeping those two support poses distinct avoids
-		# presenting a complete one-substep rise as instantaneous compression.
-		support_force_offset = -support_vertical_velocity * max(
-			0.0, total - step * float(substep_index))
-		support_projection_offset = -support_vertical_velocity * max(
-			0.0, total - step * float(substep_index + 1))
-		total_force = -params['mass'] * GRAVITY
-		pitch_torque = 0.0
-		roll_torque = 0.0
-		substep_contacts = 0
-		substep_vertical_speed = result['vertical_velocity']
-		substep_relative_speed = (
-			substep_vertical_speed - support_vertical_velocity)
-		for index, spring in enumerate(params['springs']):
-			ground = ground_heights[index]
-			if ground is None:
-				continue
-			ground = float(ground) + support_force_offset
-			compression = (
-				spring['static_compression'] + ground -
-				_rigid_point_height(result, spring, rotation))
-			if compression <= 0.0:
-				continue
-			maximum_compression = max(maximum_compression, compression)
-			key = ('spring', index)
-			touched_keys.add(key)
-			substep_contacts += 1
-			if (not contact_transition_seen and
-					substep_relative_speed < 0.0):
-				impact_speed = (substep_vertical_speed
-					if impact_speed is None else
-					min(impact_speed, substep_vertical_speed))
-			pitch_gradient, roll_gradient = _rigid_point_height_gradients(
-				result, spring, rotation)
-			relative_point_velocity = (
-				(float(result['vertical_velocity']) +
-				pitch_gradient * float(result['pitch_velocity']) +
-				roll_gradient * float(result['roll_velocity'])) -
-				support_vertical_velocity)
-			force = (spring['stiffness'] * compression -
-				spring['damping'] * relative_point_velocity)
-			if compression > spring['max_compression']:
-				excess = compression - spring['max_compression']
-				force += spring['stiffness'] * 8.0 * excess * (
-					1.0 + excess / max(spring['max_compression'], 0.01))
-			force = max(0.0, min(spring['max_force'], force))
-			total_force += force
-			pitch_torque += pitch_gradient * force
-			roll_torque += roll_gradient * force
-		for index, contact in enumerate(pseudo_contacts):
-			ground = pseudo_ground_heights[index]
-			if ground is None:
-				continue
-			ground = float(ground) + support_force_offset
-			gap = ground - _rigid_point_height(result, contact, rotation)
-			if gap < -CONTACT_PENETRATION:
-				continue
-			key = ('pseudo', index)
-			touched_keys.add(key)
-			substep_contacts += 1
-			if (not contact_transition_seen and
-					substep_relative_speed < 0.0):
-				impact_speed = (substep_vertical_speed
-					if impact_speed is None else
-					min(impact_speed, substep_vertical_speed))
-		if substep_contacts:
-			contact_transition_seen = True
-		if substep_contacts == 0:
-			decay = math.exp(-AIRBORNE_ANGULAR_DAMPING * step)
-			result['pitch_velocity'] = max(
-				-AIRBORNE_ANGULAR_SPEED_LIMIT,
-				min(AIRBORNE_ANGULAR_SPEED_LIMIT,
-					result['pitch_velocity'])) * decay
-			result['roll_velocity'] = max(
-				-AIRBORNE_ANGULAR_SPEED_LIMIT,
-				min(AIRBORNE_ANGULAR_SPEED_LIMIT,
-					result['roll_velocity'])) * decay
-		vertical_acceleration = total_force / params['mass']
-		pitch_acceleration = pitch_torque / params['pitch_inertia']
-		roll_acceleration = roll_torque / params['roll_inertia']
-		result['vertical_velocity'] += vertical_acceleration * step
-		result['pitch_velocity'] += pitch_acceleration * step
-		result['roll_velocity'] += roll_acceleration * step
-		result['height'] += result['vertical_velocity'] * step
-		result['pitch'] += result['pitch_velocity'] * step
-		result['roll'] += result['roll_velocity'] * step
-		pre_projection_speed = result['vertical_velocity']
-		pre_projection_pitch_speed = result['pitch_velocity']
-		pre_projection_roll_speed = result['roll_velocity']
-		trace_free = dict(result) if diagnostics is not None else None
-		projection_trace = [] if diagnostics is not None else None
-		projected = _project_suspension_limits(
-			params, result, ground_heights, pseudo_ground_heights,
-			support_vertical_velocity, support_projection_offset, constraints,
-			projection_trace)
-		if diagnostics is not None:
-			diagnostics.append(dict(index=substep_index, dt=step,
-				before=trace_before, free=trace_free, projected=dict(result),
-				force=total_force, pitch_torque=pitch_torque, roll_torque=roll_torque,
-				contacts=sorted(projected), constraint_iterations=projection_trace,
-				projection_delta=dict((key,result[key]-trace_free[key])
-					for key in _SUSPENSION_RESULT_KEYS[:6])))
-		if projected:
-			if step > 0.0:
-				# Hard contacts exert impulses too. Spring force alone cannot
-				# classify a rigid edge contact as static equilibrium.
-				vertical_acceleration += (
-					result['vertical_velocity'] - pre_projection_speed) / step
-				pitch_acceleration += (
-					result['pitch_velocity'] - pre_projection_pitch_speed) / step
-				roll_acceleration += (
-					result['roll_velocity'] - pre_projection_roll_speed) / step
-			if (not contact_transition_seen and
-					pre_projection_speed -
-					support_vertical_velocity < 0.0):
-				impact_speed = (pre_projection_speed if impact_speed is None else
-					min(impact_speed, pre_projection_speed))
-			contact_transition_seen = True
-			touched_keys.update(projected)
-	contact_keys, left_contact_keys, right_contact_keys = \
-		_suspension_contact_keys(
-			params, result, ground_heights, pseudo_ground_heights)
-	contact_count = len(contact_keys)
-	# A contact may begin during the final integration after the last force and
-	# hard-limit query. The final-pose query is then the first proof available
-	# in this outer step, so preserve its post-gravity/pre-contact CoM speed for
-	# the runtime's airborne-to-grounded landing gate.
-	if contact_keys and not contact_transition_seen:
-		if (result['vertical_velocity'] -
-				support_vertical_velocity < 0.0):
-			impact_speed = result['vertical_velocity']
-		contact_transition_seen = True
-	touched_keys.update(contact_keys)
-	if (contact_count and total > 0.0 and
-			_suspension_has_stable_support(params, result, contact_keys)):
-		if (abs(vertical_acceleration) < FREEZE_ACCEL_EPSILON and
-				abs(result['vertical_velocity'] -
-					support_vertical_velocity) < FREEZE_VEL_EPSILON):
-			result['vertical_velocity'] = support_vertical_velocity
-		if (abs(pitch_acceleration) < FREEZE_ANG_ACCEL_EPSILON and
-				abs(result['pitch_velocity']) < FREEZE_ANG_VEL_EPSILON):
-			result['pitch_velocity'] = 0.0
-		if (abs(roll_acceleration) < FREEZE_ANG_ACCEL_EPSILON and
-				abs(result['roll_velocity']) < FREEZE_ANG_VEL_EPSILON):
-			result['roll_velocity'] = 0.0
-	result['contact_count'] = contact_count
-	result['rigid_contact_count'] = sum(1 for key in contact_keys
-		if key[0] == 'pseudo' and
-		pseudo_contacts[key[1]].get('kind') == 'rigid')
-	result['airborne'] = contact_count == 0
-	result['left_flying'] = not bool(left_contact_keys)
-	result['right_flying'] = not bool(right_contact_keys)
-	result['contacted_this_step'] = bool(touched_keys)
-	result['touched_contact_count'] = len(touched_keys)
-	result['impact_speed'] = impact_speed
-	result['max_compression'] = maximum_compression
-	result['max_limit_excess'] = max(
-		0.0, suspension_limit_excess(params, result, ground_heights))
-	rotation = (_suspension_rotation(result['pitch'], result['roll'])
-		if constraints else None)
-	for index, contact in enumerate(pseudo_contacts):
-		ground = pseudo_ground_heights[index]
-		if ground is None:
-			continue
-		result['max_limit_excess'] = max(
-			result['max_limit_excess'], float(ground) -
-			_rigid_point_height(result, contact, rotation) -
-			float(contact.get('penetration', ALLOWED_PENETRATION)))
-	return result
-
-
 def longitudinal_slope_grip(slope_pitch):
 	'''Return #1513's terrain pulling grip for this fore/aft slope.
 
@@ -2381,29 +1894,28 @@ def engine_force(p, v, throttle, slope_pitch=0.0):
 	return f * throttle
 
 
-def steering_drive_scale(drive_intent, steering):
-	"""Keep 75% drive at full combined input; analogue corrections cost less.
-
-	This is a playtest allocation, not a recovered #1513 gearbox law.
-	The complementary contact torque budget prevents double-spending power.
-	"""
-	return 1.0 - 0.25 * min(1.0, abs(float(steering)))
+def _native(method, *args):
+    # Lazy: retain the stdlib-only import boundary.
+    from gui.mods.offline_lan_0922 import native_math
+    return native_math.call(method, *args)
 
 
-def steering_torque_scale(drive_intent):
-	"""Pure pivot owns full torque; full drive reserves 25% for steering."""
-	return 1.0 - 0.75 * min(1.0, abs(float(drive_intent)))
+_REPORTED_FAILURES = set()
+
+
+def _failed(operation, rule):
+    '''Report the first failure of one native operation and its basic rule.
+
+    native_math counts every rejection. The caller applies the same rule to
+    every failure; nothing replays the operation in Python.
+    '''
+    if operation not in _REPORTED_FAILURES:
+        _REPORTED_FAILURES.add(operation)
+        sys.stdout.write('[Offline LAN 0.9.22] native %s failed; %s\n' %
+                         (operation, rule))
 
 
 def _release_drive(op, params, values):
-    # Lazy: retain the stdlib-only import boundary.
-    try:
-        from gui.mods.offline_lan_0922 import native_math
-    except ImportError:
-        return None
-    operation = getattr(native_math._load(), 'release_drive', None)
-    if not callable(operation):
-        return None
     # Read current tuning and descriptor values; never cache mutable mechanics.
     tuning = (GRAVITY, GRAVITY_FACTOR, COHESION, COH_DECAY_Y,
         COH_DECAY_FACTOR, COH_DECAY_POW, SLOPE_COH_DECAY_Y, SLOPE_COH_DECAY,
@@ -2413,37 +1925,34 @@ def _release_drive(op, params, values):
         SLIDE_HOLD_TAN, SLIDE_KINETIC, SLIP_THRESHOLD_TAN, SLIP_DRAG,
         COAST_BRAKE_SHARE, OVERSPEED_MAX_FACTOR, ANG_ACCELERATION_TIME,
         SPEED_AFFECT_ROT_DECREASE)
-    return operation(op, params, values, tuning)
+    return _native('release_drive', op, params, values, tuning)
 
 
 def native_stopping_distance(p, speed, pitch, steering, epsilon, step):
-    return _release_drive(2, p, (speed, pitch, steering, epsilon, step))
+    '''Forward travel left after the throttle is released (native coast law).
+
+    A failed integral proves no finite stopping distance: return infinity so
+    traffic brakes instead of assuming a short stop.
+    '''
+    result = _release_drive(2, p, (speed, pitch, steering, epsilon, step))
+    if result is None:
+        _failed('release_drive 2', 'no finite stopping distance, traffic brakes')
+        return float('inf')
+    return result
 
 
 def contact_traverse(p, half_width, speed, turn, dt, drive_intent=0.0,
                      slope_pitch=0.0):
+    '''Return the commanded yaw rate and the shared-power track couple.
+
+    The native release drive splits power and traction between drive and
+    steer. A failed solve gives no yaw rate and no couple this tick.
+    '''
     result = _release_drive(3, p, (half_width, speed, turn, dt, drive_intent, slope_pitch))
-    if result is not None:
-        return result
-    return _reference_contact_traverse(p, half_width, speed, turn, dt, drive_intent, slope_pitch)
-
-
-def _reference_contact_traverse(p, half_width, speed, turn, dt, drive_intent=0.0,
-                     slope_pitch=0.0):
-	"""Return the commanded yaw rate and the shared-power track couple.
-
-	At full W+A/D, drive receives 75% and steer at most 25% of power and
-	traction. Pure A/D retains its previous budget. The faster track speed
-	bounds rotational work; longitudinal_step spends the matching drive share.
-	"""
-	if not turn or dt <= 0.0:
-		return 0.0, 0.0
-	omega = _traverse_step(p, 0.0, turn, speed,
-		max(dt, ANG_ACCELERATION_TIME), drive_intent=drive_intent)
-	track_speed = abs(speed)+abs(omega)*half_width
-	force = abs(engine_force(p, track_speed, turn, slope_pitch))
-	force *= steering_torque_scale(drive_intent)
-	return omega, force*half_width
+    if result is None:
+        _failed('release_drive 3', 'no traverse rate or track couple this tick')
+        return 0.0, 0.0
+    return result
 
 
 def fixed_contact_turn(p, shape, position, yaw, turn, speed, drive_intent,
@@ -2535,72 +2044,25 @@ def rolling_resist_force(p, terrainIdx=0, steering=False):
 	return f
 
 
-def brake_force(p, active, terrainIdx=0, slope_pitch=0.0):
-	'''Braking is GRIP-limited, like drive traction: the locked tracks can
-	only hold cohesion x normal force, and the normal force shrinks with slope
-	(cos theta) while cohesion decays on steep ground. So a hull braking on a
-	slope past the grip limit CANNOT hold and slides - the same ~50 deg limit
-	as the lateral fall-line slip, kept consistent on purpose.
-	active=True: opposite-throttle / hold lock-up. active=False: the requested
-	partial service brake, with rolling resistance included and retained as a
-	floor. longitudinal_step relieves added braking near the static perch
-	tangent, where gravity owns the descent.'''
-	ny = math.cos(slope_pitch)
-	grip_decel = slope_cohesion(ny) * GRAVITY * (ny if ny > 0.1 else 0.1)
-	brake = p['brakeDecel'] if p['brakeDecel'] < grip_decel else grip_decel
-	if active:
-		return p['mass'] * brake
-	return max(rolling_resist_force(p, terrainIdx, False),
-		p['mass'] * COAST_BRAKE_SHARE * brake)
-
-
 def _native_contact_ground(op, params, values):
-    try:
-        from gui.mods.offline_lan_0922 import native_math
-    except ImportError:
-        return None
-    operation = getattr(native_math._load(), 'contact_ground', None)
-    if not callable(operation):
-        return None
     tuning = (GRAVITY, GRAVITY_FACTOR, SLIDE_HOLD_TAN,
         SLOPE_GRIP_SDW_MIN_Y, SLOPE_GRIP_SDW_FULL_Y,
         SLOPE_GRIP_SDW_MIN, SLOPE_GRIP_SDW_FULL,
         SERVER_PHYSICS_CONSTRAINT_ITERATIONS)
-    return operation(op, params, values, tuning)
+    return _native('contact_ground', op, params, values, tuning)
 
 
 def contact_push_decel(p, rolling, terrainIdx=0, normal_y=1.0):
+    '''Return the (longitudinal, lateral) m/s^2 the tracks oppose an EXTERNAL
+    push with; the native ground law owns this anisotropic track budget.
+
+    Returns None when the native solve failed: no track hold is proved, so a
+    contact solver applies no hold and a push bleed zeroes that push speed.
+    '''
     result = _native_contact_ground(0, p, (rolling, terrainIdx, normal_y))
-    if result is not None:
-        return result
-    return _reference_contact_push_decel(p, rolling, terrainIdx, normal_y)
-
-
-def _reference_contact_push_decel(p, rolling, terrainIdx=0, normal_y=1.0):
-	'''Return the (longitudinal, lateral) m/s^2 the tracks oppose an EXTERNAL
-	push with. This is the ground reaction to another hull shoving this one, so
-	it is deliberately anisotropic: a track rolls along the hull and scrubs
-	across it.
-
-	rolling=True means this hull's own drivetrain is already turning (it has
-	throttle or road speed), so a shove along the hull only fights
-	rolling_resist_force. rolling=False is the parked/wrecked hull whose tracks
-	are held; it resists with the same static perch limit longitudinal_step uses
-	for a parked hull on a slope. Sideways there is no rolling case at all - the
-	tracks always scrub - so the lateral axis keeps the fall-line hold
-	slope_slide_speed already applies, scaled by the #1513 side-grip curve.
-
-	No constant here is new: the whole point is that being pushed uses the same
-	track laws as driving, braking and sliding.'''
-	ny = normal_y if normal_y > 0.1 else 0.1
-	roll = rolling_resist_force(p, terrainIdx, False) / (
-		p['mass'] if p['mass'] > 1.0 else 1.0)
-	hold = SLIDE_HOLD_TAN * GRAVITY * ny
-	longitudinal = roll if rolling else (hold if hold > roll else roll)
-	lateral = SLIDE_HOLD_TAN * lateral_slope_grip(normal_y) * GRAVITY * ny
-	if lateral < roll:
-		lateral = roll
-	return longitudinal, lateral
+    if result is None:
+        _failed('contact_ground 0', 'no track hold is proved this tick')
+    return result
 
 
 def _bleed(value, budget):
@@ -2616,91 +2078,38 @@ def _bleed(value, budget):
 
 def contact_push_step(p, push_x, push_z, yaw, dt, rolling=False,
                       terrainIdx=0, normal_y=1.0):
+    '''Advance one hull's external contact-push velocity by dt.
+
+    The native ground law spends the matching track budget on each hull axis.
+    A failed solve zeroes the push this tick.
+    '''
     dt = float(dt)
     if dt <= 0.0:
         return float(push_x), float(push_z)
     result = _native_contact_ground(1, p,
         (push_x, push_z, yaw, dt, rolling, terrainIdx, normal_y))
-    if result is not None:
-        return result
-    return _reference_contact_push_step(
-        p, push_x, push_z, yaw, dt, rolling, terrainIdx, normal_y)
-
-
-def _reference_contact_push_step(p, push_x, push_z, yaw, dt, rolling=False,
-                      terrainIdx=0, normal_y=1.0):
-	'''Advance one hull's external contact-push velocity by dt.
-
-	The push is a world-frame velocity a contact impulse gave this hull. Resolve
-	it into the hull frame, spend the matching track budget on each axis, and
-	rotate back. Dry friction removes a fixed amount of speed per second and
-	stops the hull dead, which is why a shove no longer creeps forever the way
-	an exponential decay did.'''
-	dt = float(dt)
-	if dt <= 0.0:
-		return float(push_x), float(push_z)
-	longitudinal, lateral = contact_push_decel(
-		p, rolling, terrainIdx, normal_y)
-	sine = math.sin(yaw)
-	cosine = math.cos(yaw)
-	forward = push_x * sine + push_z * cosine
-	right = push_x * cosine - push_z * sine
-	forward = _bleed(forward, longitudinal * dt)
-	right = _bleed(right, lateral * dt)
-	return (forward * sine + right * cosine,
-		forward * cosine - right * sine)
+    if result is None:
+        _failed('contact_ground 1', 'the contact push is zeroed this tick')
+        return 0.0, 0.0
+    return result
 
 
 def wreck_contact_step(p, vx, vz, omega, yaw, shape, dt,
                        normal_y=1.0, airborne=False):
+    '''Solve a wreck's translation and yaw against one passive track budget.
+
+    A failed native solve holds the wreck this tick: zero velocity and yaw
+    rate.
+    '''
     if airborne or dt <= 0.0:
         return vx, vz, omega
     width, length = shape[:2]
     result = _native_contact_ground(2, p,
         (vx, vz, omega, yaw, width, length, dt, normal_y, airborne))
-    if result is not None:
-        return result
-    return _reference_wreck_contact_step(
-        p, vx, vz, omega, yaw, shape, dt, normal_y, airborne)
-
-
-def _reference_wreck_contact_step(p, vx, vz, omega, yaw, shape, dt,
-		normal_y=1.0, airborne=False):
-	'''Solve translation and yaw against one shared passive track budget.
-
-	Use the existing uniform-track approximation: each track's two halves
-	carry equal load at their mean longitudinal arms. The old independent
-	linear bleed and full yaw brake spent the same ground friction twice.
-	Bounded contact impulses minimize kinetic energy, including each point's
-	linear/angular effective mass, without crossing a stopped contact for free.
-	'''
-	if airborne or dt <= 0.0:
-		return vx, vz, omega
-	width, length = shape[:2]
-	longitudinal, lateral = contact_push_decel(p, False, normal_y=normal_y)
-	inertia_per_mass = (width*width + length*length)/3.0
-	sine, cosine = math.sin(yaw), math.cos(yaw)
-	velocity = [vx*sine+vz*cosine, vx*cosine-vz*sine, omega]
-	rows = [(axis, lever, budget*dt/4.0) for x in (-width, width)
-		for z in (-length/2.0, length/2.0)
-		for axis, lever, budget in ((0, x, longitudinal), (1, -z, lateral))]
-	impulses = [0.0]*len(rows)
-	for unused in range(SERVER_PHYSICS_CONSTRAINT_ITERATIONS):
-		largest = 0.0
-		for index, (axis, lever, budget) in enumerate(rows):
-			slip = velocity[axis]+lever*velocity[2]
-			delta = -slip/(1.0+lever*lever/inertia_per_mass)
-			updated = max(-budget, min(budget, impulses[index]+delta))
-			delta = updated-impulses[index]
-			impulses[index] = updated
-			velocity[axis] += delta
-			velocity[2] += delta*lever/inertia_per_mass
-			largest = max(largest, abs(delta))
-		if largest < 1.0e-9:
-			break
-	velocity = [0.0 if abs(value) < 1.0e-9 else value for value in velocity]
-	return (velocity[0]*sine+velocity[1]*cosine,
-		velocity[0]*cosine-velocity[1]*sine, velocity[2])
+    if result is None:
+        _failed('contact_ground 2', 'the wreck holds this tick')
+        return 0.0, 0.0, 0.0
+    return result
 
 
 def predict_contact_velocity(p, state, shape, sample_time, now, impulses):
@@ -2736,8 +2145,10 @@ def predict_contact_velocity(p, state, shape, sample_time, now, impulses):
 					bool(state.get('rotation_dir', 0)), pitch, step, airborne,
 					service_brake=bool(state.get('service_brake', False)))
 				if not airborne:
-					right = _bleed(right, contact_push_decel(
-						p, bool(forward or throttle), normal_y=normal_y)[1]*step)
+					grip = contact_push_decel(
+						p, bool(forward or throttle), normal_y=normal_y)
+					# A failed budget zeroes the push, as contact_push_step does.
+					right = 0.0 if grip is None else _bleed(right, grip[1]*step)
 				vx, vz = forward*sine+right*cosine, forward*cosine-right*sine
 			elif not airborne:
 				vx, vz, omega = wreck_contact_step(
@@ -2757,13 +2168,6 @@ def _grip_decel(p, slope_pitch):
 	return slope_cohesion(ny) * GRAVITY * (ny if ny > 0.1 else 0.1)
 
 
-def _cap_grounded_speed(p, speed):
-	'''Apply the configured directional downhill envelope after forces.'''
-	limit = p['speedFwd'] if speed >= 0.0 else p['speedBwd']
-	maximum = limit * OVERSPEED_MAX_FACTOR
-	return max(-maximum, min(maximum, speed))
-
-
 def direction_brake(previous_command, active, command, speed):
 	'''Latch only an intentional change into the direction opposite travel.
 
@@ -2780,186 +2184,29 @@ def direction_brake(previous_command, active, command, speed):
 @observed('physics.longitudinal')
 def longitudinal_step(p, v, throttle, steering, slope_pitch, dt,
                       airborne=False, terrainIdx=0, handbrake=False, service_brake=False):
+    '''One integration step of forward (along-hull) speed; returns the new v.
+
+    slope_pitch is the fore/aft ground pitch (BigWorld: nose-up negative).
+    The native release drive owns the law. A failed step holds this tick
+    with zero longitudinal speed.
+    '''
     result = _release_drive(0, p, (v, throttle, steering, slope_pitch, dt,
         airborne, terrainIdx, handbrake, service_brake))
-    if result is not None:
-        return result
-    return _reference_longitudinal_step(p, v, throttle, steering, slope_pitch, dt,
-        airborne, terrainIdx, handbrake, service_brake)
-
-
-def _reference_longitudinal_step(p, v, throttle, steering, slope_pitch, dt,
-                      airborne=False, terrainIdx=0, handbrake=False, service_brake=False):
-	'''One integration step of forward (along-hull) speed. Returns the new v.
-	slope_pitch: fore/aft ground pitch (BigWorld: nose-up negative).
-
-	Gravity along the slope ALWAYS acts when grounded (even parked at v=0), so
-	a hull pointed up/down a slope too steep for its tracks slides off from a
-	standstill - the fix for "stuck where it should slide". The tracks resist
-	up to the grip limit (_grip_decel): below it they hold, past it the excess
-	drives the slide. The climb limit is emergent (grip-capped engine force vs
-	slope gravity), so there is no dead can-neither-climb-nor-slide band.'''
-	if airborne:
-		return v  # no track grip in the air; horizontal momentum kept as-is
-
-	grav_a = GRAVITY * math.sin(slope_pitch)      # signed accel along hull (+fwd downhill)
-	if service_brake and throttle*v < 0.0 and not handbrake:
-		# Brakes consume the installed brake force, not P/v from the engine.
-		# Stop at zero before engaging reverse drive; never brake in mid-air.
-		decel = brake_force(p, True, terrainIdx, slope_pitch)/p['mass']
-		nv = v + (grav_a - (decel if v > 0.0 else -decel))*dt
-		if v*nv <= 0.0:
-			return 0.0
-		return _cap_grounded_speed(p, nv)
-	if handbrake and not airborne:
-		# Locked tracks: full grip opposes any motion, and at a standstill the hull
-		# holds unless the slope beats the tracks outright. Grip-limited like every
-		# other brake here, so a cliff still wins - it is a parking brake, not glue.
-		_hb_grip = _grip_decel(p, slope_pitch)
-		if abs(v) < 0.05:
-			if abs(grav_a) <= _hb_grip:
-				return 0.0
-			_hb_nv = v + (grav_a -
-				(_hb_grip if grav_a > 0.0 else -_hb_grip)) * dt
-			return _cap_grounded_speed(p, _hb_nv)
-		_hb_a = grav_a - (_hb_grip if v > 0.0 else -_hb_grip)
-		_hb_nv = v + _hb_a * dt
-		if (v > 0.0) != (_hb_nv > 0.0):
-			return 0.0            # braked through zero: stop, do not crawl backwards
-		return _cap_grounded_speed(p, _hb_nv)
-	grip = _grip_decel(p, slope_pitch)            # max track hold, m/s^2
-	rr = rolling_resist_force(p, terrainIdx, steering) / p['mass']
-
-	if throttle != 0:
-		# Drive: engine force (power/traction limited) + slope gravity.
-		_ef = (engine_force(p, v, throttle, slope_pitch) *
-			steering_drive_scale(throttle, steering) / p['mass'])
-		# TRUE rolling-drag-aware climb limit: powering INTO a grade the pulling tracks
-		# cannot overcome (peak drive accel < gravity-along + rolling drag). There the
-		# drive is CUT and the hold dropped to the slide limit, so the hull slides BACK
-		# instead of the engine pinning it just under a fixed gate (the 'stuck at the
-		# foot of a descent' bug). Replaces the hard minPlaneNormalY gate the hull used
-		# to oscillate across.
-		_ny_c = math.cos(slope_pitch)
-		_max_climb = (longitudinal_slope_grip(slope_pitch) * GRAVITY *
-			(_ny_c if _ny_c > 0.1 else 0.1))
-		_cant_climb = throttle * grav_a < 0.0 and _max_climb < abs(grav_a) + rr
-		if _cant_climb:
-			_ef = 0.0                                  # can't power up -> cut drive; momentum does not drive the hull up a too-steep grade
-		accel = _ef + grav_a
-		# Rolling drag ramped smoothly through v=0 - a hard abs(v)>0.01 threshold made
-		# the hull judder / stick in a limit cycle wherever engine and gravity nearly
-		# balanced (e.g. at the foot of a climb).
-		_rrf = v / 0.08
-		if _rrf > 1.0:
-			_rrf = 1.0
-		elif _rrf < -1.0:
-			_rrf = -1.0
-		accel -= rr * _rrf
-		# (track-slip drag now runs for BOTH throttle states - see below)
-		if _cant_climb:
-			# Can't climb -> tracks slip; a LOW kinetic drag opposes the involuntary
-			# slide-back so the hull bleeds down the grade at a controlled speed and does
-			# NOT hang mid-slope. It is NOT held (no auto-brake) - it slides to the foot
-			# where the grade becomes climbable again, carrying momentum onto the flat.
-			if abs(v) > 0.05:
-				_kin = SLIDE_KINETIC * GRAVITY * (_ny_c if _ny_c > 0.1 else 0.1)
-				accel += _kin if v < 0.0 else -_kin
-		# Opposite velocity does not prove an intentional braking command:
-		# a collision or gravity can push a powered tank backwards. Its
-		# engine already opposes that motion above, with the installed power
-		# and traction limit. Adding automatic brakes here gave a weak engine
-		# almost full track holding force as soon as a stronger tank moved it.
-		# Direction changes and handbrake have explicit, separate intent.
-	else:
-		# Parked / coasting: static grip tries to hold against slope gravity.
-		if abs(v) < 0.02:
-			_ny_h = math.cos(slope_pitch)
-			_hold = SLIDE_HOLD_TAN * GRAVITY * (_ny_h if _ny_h > 0.1 else 0.1)   # static perch limit ~27 deg
-			if abs(grav_a) <= _hold:
-				return 0.0                        # tracks hold - no creep on ordinary hills
-			accel = grav_a - (_hold if grav_a > 0.0 else -_hold)   # slides off a too-steep parked slope
-		else:
-			# The requested share is TOTAL resistance, including rolling drag.
-			# Only the additional brake fades near the static perch limit;
-			# retain physical rolling drag and gravity-driven steep descents.
-			motion_sign = 1.0 if v > 0.0 else -1.0
-			downhill_tangent = max(0.0, math.tan(slope_pitch) * motion_sign)
-			fade_start = 0.8 * SLIDE_HOLD_TAN
-			fade = min(1.0, max(0.0, (downhill_tangent - fade_start) /
-			                    (SLIDE_HOLD_TAN - fade_start)))
-			target = COAST_BRAKE_SHARE * min(p['brakeDecel'], grip)
-			resist = rr + (1.0 - fade) * max(0.0, target - rr)
-			accel = grav_a - (resist if v > 0.0 else -resist)
-
-	# TRACK-SLIP DRAG: rolling UP a grade steeper than the tracks can pull, they
-	# slip and momentum bleeds far faster than gravity alone would take it.
-	# This used to sit inside the throttle != 0 branch only, so releasing the
-	# throttle removed it entirely: build speed on the flat, let go, and coast
-	# straight up a slope the engine flatly refuses. It must apply whenever the
-	# hull is moving INTO the grade, powered or not.
-	_grade = -slope_pitch if v > 0.0 else slope_pitch   # >0 = moving uphill
-	if not airborne and abs(v) > 0.5 and _grade > 0.0:
-		_tan = math.tan(_grade)
-		if _tan > SLIP_THRESHOLD_TAN:
-			_slip = SLIP_DRAG * (_tan - SLIP_THRESHOLD_TAN) * GRAVITY
-			accel -= _slip if v > 0.0 else -_slip
-
-	nv = v + accel * dt
-
-	# Coast/brake must not yank the hull backwards through zero into a reverse
-	# crawl (it should settle at rest) - but only when gravity itself can't hold
-	# a slide going (gentle ground); on a steep slope let it cross into reverse.
-	if throttle == 0 and abs(grav_a) <= grip and v != 0.0 and (v > 0.0) != (nv > 0.0):
-		nv = 0.0
-
-	# The descriptor speed limit governs powered acceleration, not gravity or
-	# momentum. Limit only the engine's contribution after integrating all other
-	# forces. This keeps ordinary flat-road drive at its installed limit without
-	# deleting downhill acceleration or snapping an overspeed hull back to it.
-	# No native high-speed drag curve is available; the user-authorized cap
-	# below is an offline approximation, not a recovered retail terminal law.
-	if throttle != 0.0 and _ef * throttle > 0.0:
-		drive_sign = 1.0 if throttle > 0.0 else -1.0
-		drive_limit = p['speedFwd'] if throttle > 0.0 else p['speedBwd']
-		passive_speed = v + (accel - _ef) * dt
-		powered_room = max(0.0, drive_limit - drive_sign * passive_speed)
-		nv = passive_speed + drive_sign * min(abs(_ef) * dt, powered_room)
-	return _cap_grounded_speed(p, nv)
+    if result is None:
+        _failed('release_drive 0', 'this tick holds with zero longitudinal speed')
+        return 0.0
+    return result
 
 
 @observed('physics.traverse')
 def traverse_step(p, omega, steer_dir, v, dt, terrainIdx=0, drive_intent=0.0):
+    '''One integration step of hull rotation speed (rad/s) in the native
+    release drive. A failed step holds this tick with zero traverse speed.'''
     result = _release_drive(1, p, (omega, steer_dir, v, dt, terrainIdx, drive_intent))
-    if result is not None:
-        return result
-    return _traverse_step(p, omega, steer_dir, v, dt, terrainIdx, drive_intent)
-
-
-def _traverse_step(p, omega, steer_dir, v, dt, terrainIdx=0, drive_intent=0.0):
-	'''One integration step of hull rotation speed (rad/s). WG 0.8.2: driving
-	speed does NOT slow the traverse (SPEED_AFFECT_ROT_DECREASE = 0.0) and the
-	rate ramps to full in ANG_ACCELERATION_TIME (50 ms). Medium/soft ground
-	scales by the terrain-resistance ratio (the sim couples the limit to
-	terrainResistance).'''
-	speed_ratio = abs(v) / max(p['speedFwd'], 0.1)
-	rot_mod = 1.0 / (1.0 + speed_ratio * SPEED_AFFECT_ROT_DECREASE)
-	ter_mod = p['terrainResist'][0] / p['terrainResist'][terrainIdx]
-	max_rot = p['rotSpd'] * rot_mod * ter_mod
-
-	# Steering sign follows the explicit drive command. Velocity can disagree
-	# while gravity, a collision or braking carries the hull the other way.
-	intent_sign = -1.0 if drive_intent < 0.0 else 1.0
-	target = steer_dir * intent_sign * max_rot
-	diff = target - omega
-	ramp = max_rot / ANG_ACCELERATION_TIME
-	if abs(diff) < ramp * dt:
-		omega = target
-	else:
-		omega += ramp * dt * (1 if diff > 0 else -1)
-	if steer_dir == 0 and abs(omega) < 0.01:
-		omega = 0.0
-	return omega
+    if result is None:
+        _failed('release_drive 1', 'this tick holds with zero traverse speed')
+        return 0.0
+    return result
 
 
 def track_pivot_descriptor_params(td):

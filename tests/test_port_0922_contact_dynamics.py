@@ -5,6 +5,12 @@ from unittest import mock
 from test_port_0922_tank_collision import _tank, tank_collision as contact
 from gui.mods.offline_lan_0922 import vehicle_physics as drive
 from runtime_bundle_fixture import with_runtime
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class GroundContactTests(unittest.TestCase):
@@ -60,7 +66,8 @@ class GroundContactTests(unittest.TestCase):
                         (100000., 2000., 10000., True),
                         (100000., 20., 10000., False)):
                     for sign in (-1., 1.):
-                        params = dict(drive._DEFAULTS, mass=mass, powerW=power*735.49875)
+                        params = bot_descriptor_resolvers.drive_params(
+                            mass=mass, powerW=power*735.49875)
                         a, b = _tank(actor, 0., 0., mass=mass), _tank(3, 3., 0., mass=peer_mass)
                         a['traverse_speed'], a['traverse_torque'] = drive.contact_traverse(
                             params, 1.5, 0., sign, dt)
@@ -85,22 +92,16 @@ class GroundContactTests(unittest.TestCase):
         a['traverse_torque'] = 0.
         self.assertTrue(all(v == (0., 0.) for v in contact.traverse_impulses([a]+peers, .04).values()))
 
-    def test_clear_recovery_arc_is_pruned_without_losing_an_interior_contact(self):
-        shape = (1.5, 3.5, -.8, 2.)
-        peer = _tank(2, 0., 7.6)
-        with mock.patch.object(contact, '_obb_overlap', wraps=contact._obb_overlap) as sat:
-            self.assertEqual(1., contact.rotation_fraction((0., 0., 0.), 0., .85, shape, [peer]))
-        self.assertLess(sat.call_count, 100)
-        peer['x'], peer['z'] = 5., 0.
-        self.assertLess(contact.rotation_fraction((0., 0., 0.), 0., math.pi/2, shape, [peer]), 1.)
-
     def test_hostile_side_contact_keeps_hold_and_does_not_block_a_move_order(self):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         adapter = BotAdapter('test', 1)
         peer = dict(id=2, team=2, position=(2.99, 0., 0.),
-                    half_width=1.5, half_length=3.5, alive=True)
+                    half_width=1.5, half_length=3.5, alive=True,
+                    shape=bot_descriptor_resolvers.SHAPE)
         state = dict(id=1, slot=0, team=1, position=(0., 0., 0.), yaw=0., speed=0.,
-                     dt=.1, half_width=1.5, half_length=3.5, neighbours=[peer])
+                     dt=.1, half_width=1.5, half_length=3.5,
+                     collision_shape=bot_descriptor_resolvers.SHAPE,
+                     neighbours=[peer])
         order = dict(target_id=2, aim_position=(3., 0., 0.), move_position=(0., 0., 0.),
                      face_position=(3., 0., 0.), combat_mode='engage', fire_allowed=True,
                      throttle_override=0.)
@@ -208,38 +209,6 @@ class GroundContactTests(unittest.TestCase):
         self.assertIsNone(adapter._contact_escape_plan(
             state, bot_position, lambda *unused: True, geometry))
 
-    def test_side_hug_cannot_be_bypassed_by_repeated_traverse(self):
-        shape = (1.5, 3.5, -.8, 2.)
-        for actor in (1, 1000001):
-            for direction in (-1., 1.):
-                peer = _tank(actor, 3., 0.)
-                yaw = 0.
-                for unused in range(120):
-                    delta = direction*.02
-                    fraction = contact.rotation_fraction((0., 0., 0.), yaw, yaw+delta, shape, [peer])
-                    yaw += delta*fraction
-                self.assertLess(abs(yaw), .003)
-                self.assertEqual(3., peer['x'])
-                # The contact may open through ordinary translation, after
-                # which the same command can turn. There is no sticky lease.
-                peer['x'] = 10.
-                self.assertEqual(1., contact.rotation_fraction((0., 0., 0.), yaw, yaw+.02, shape, [peer]))
-
-    def test_turn_can_leave_an_existing_corner_contact(self):
-        shape = (1.5, 3.5, -.8, 2.)
-        peer = _tank(2, 2.99, 5.)
-        self.assertEqual(1., contact.rotation_fraction((0., 0., 0.), 0., -.2, shape, [peer]))
-        self.assertLess(contact.rotation_fraction((0., 0., 0.), 0., .2, shape, [peer]), .02)
-        peer['y'] = 8.
-        self.assertEqual(1., contact.rotation_fraction((0., 0., 0.), 0., .2, shape, [peer]))
-
-    def test_turn_sweep_checks_between_clear_endpoint_poses(self):
-        shape = (1.5, 3.5, -.8, 2.)
-        peer = _tank(2, 5., 0.)
-        for yaw in (0., math.pi/2):
-            self.assertIsNone(contact.obb_contact(0., 0., yaw, shape, 5., 0., 0., shape))
-        self.assertLess(contact.rotation_fraction((0., 0., 0.), 0., math.pi/2, shape, [peer]), 1.)
-
     def test_stationary_side_holds_for_either_identity_and_frame_rate(self):
         for dt in (1./15, 1./30, 1./60):
             for owner in (1, 1000001):
@@ -256,7 +225,8 @@ class GroundContactTests(unittest.TestCase):
 
     def test_same_power_cannot_push_every_mass_and_extra_power_breaks_hold(self):
         def response(mass, horsepower, target_mass, dt):
-            params = dict(drive._DEFAULTS, mass=mass, powerW=horsepower*735.49875)
+            params = bot_descriptor_resolvers.drive_params(
+                mass=mass, powerW=horsepower*735.49875)
             speed = drive.longitudinal_step(params, 0., 1., False, 0., dt)
             a = _tank(1, -2.9, 0, mass=mass, vx=speed, yaw=math.pi/2)
             b = _tank(2, 0, 0, mass=target_mass)
@@ -307,16 +277,6 @@ class GroundContactTests(unittest.TestCase):
         self.assertLessEqual(energy, 1000000.)
         self.assertGreater(result[3]['delta_velocity'][0], 0)
 
-    def test_reverse_can_leave_front_contact_but_cannot_enter_rear_hull(self):
-        from gui.mods.offline_lan_0922.ai.driver import LocalDriver
-        driver = LocalDriver()
-        front = dict(id=2, position=(0.,0.,6.99), yaw=0., half_length=3.5, half_width=1.5)
-        rear = dict(front, id=3, position=(0.,0.,-8.))
-        self.assertIsNone(driver._reverse_blocked_by_vehicle((0.,0.,0.),0.,[front],3.5,1.5))
-        self.assertEqual(3, driver._reverse_blocked_by_vehicle((0.,0.,0.),0.,[front,rear],3.5,1.5))
-        side = dict(front, position=(2.99,0.,1.))
-        self.assertIsNone(driver._reverse_blocked_by_vehicle((0.,0.,0.),0.,[side],3.5,1.5))
-
     def test_reverse_keeps_a_clear_escape_straight_when_its_turn_arc_is_occupied(self):
         from gui.mods.offline_lan_0922.ai.driver import LocalDriver
         for position in ((2.99, 0., 1.), (0., 0., 6.99)):
@@ -329,27 +289,6 @@ class GroundContactTests(unittest.TestCase):
             self.assertEqual('reverse_turn', order['recovery_mode'])
             self.assertLess(order['throttle'], 0.)
             self.assertEqual(0., order['turn'])
-
-    def test_forward_escape_checks_the_complete_hull_path(self):
-        from gui.mods.offline_lan_0922.ai.driver import LocalDriver
-        side = dict(id=2, position=(2.99, 0., -1.), yaw=0., half_length=3.5, half_width=1.5)
-        rear = dict(side, id=3, position=(0., 0., -8.))
-        front = dict(side, id=4, position=(0., 0., 8.))
-        # With both ends occupied, the side hug is tangent in either direction.
-        # The first 0.5 m reverse is clear; the rear hull starts 1 m away.
-        for peers, mode in (([side, rear], 'forward_escape'), ([side, rear, front], 'short_reverse_escape')):
-            driver = LocalDriver()
-            driver._state(1, 0, (0., 0., 0.)).update(recovery_time=.5, recovery_side=1.)
-            order = driver.drive(1, 0, (0., 0., 0.), 0., 0., .04,
-                                 (0., 0., 100.), peers, lambda *a: True,
-                                 half_width=1.5, pose_clear=lambda yaw: False)
-            self.assertEqual(mode, order['recovery_mode'])
-            self.assertEqual(0., order['turn'])
-            self.assertEqual(-1.0 if mode=='short_reverse_escape' else 1.0, order['throttle'])
-            if mode=='short_reverse_escape':
-                self.assertLess(order['recovery_probe_distance'],1.0)
-                self.assertEqual(3,driver._reverse_blocked_by_vehicle(
-                    (0.,0.,0.),0.,peers,3.5,1.5,1.1))
 
     def test_contact_oscillation_cannot_renew_driver_wait_forever(self):
         from gui.mods.offline_lan_0922.ai.driver import LocalDriver

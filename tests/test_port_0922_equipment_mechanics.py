@@ -96,8 +96,8 @@ class EquipmentStateTests(unittest.TestCase):
         from unittest import mock
         sys.path.insert(0, str(ROOT / 'server'))
         import lan_battle_server as server
-        battle = server.BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
-        player = server.Player(player_id=1, name='Review', conn=None, address=None)
+        battle = server.BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        player = server.Player(player_id=1, name='Review', conn=None, address=None, vehicle='ussr:R11_MS-1')
         player.connected = player.participating = player.alive = True
         player.critical = {'fire': True}
         equipment = equipment_mechanics.EquipmentState(

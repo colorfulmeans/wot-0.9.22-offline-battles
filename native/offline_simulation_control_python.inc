@@ -41,50 +41,16 @@ std::vector<ActorKey> keys(PyObject *value) {
     result.push_back(key(items(value)[i]));
   return result;
 }
+// Sight is the visibility frontier's binding (battle_visibility.Frontier.bind).
 SightProbe sight(const std::shared_ptr<SimulationContext> &context,
                  PyObject *dispatcher) {
-  if (sequence(dispatcher)) {
-    require_sequence(dispatcher, 8, true);
-    return [context, dispatcher](const SightRequest &request) {
-      if (context->closed)
-        throw Unsupported();
-      auto reply = visibility_control_sight(dispatcher, request);
-      if (context->closed)
-        throw Unsupported();
-      return reply;
-    };
-  }
+  require_sequence(dispatcher, 8, true);
   return [context, dispatcher](const SightRequest &request) {
-    NativeProfilePhase bridge(NativePhase::Pack);
     if (context->closed)
       throw Unsupported();
-    OwnedTuple args(6);
-    args.set(0, key(request.observer));
-    args.set(1, key(request.target));
-    args.set(2, float_new(request.now));
-    args.set(3, integer_result(request.fire_sequence));
-    const auto &d = request.detection;
-    double values[] = {d.distance,   d.view,           d.camo_moving,
-                       d.camo_still, double(d.moving), double(d.fired),
-                       d.additive,   d.multiplier,     d.shot_factor};
-    args.set(4, world_numbers(values, 9));
-    args.set(5, int_new(0));
-    WorldObject arguments(args.release());
-    WorldObject output(profiled_object_call(NativeCallback::ControlSight, "control.sight", 0, 1, dispatcher, arguments.get()));
-    bridge.input();
+    auto reply = visibility_control_sight(dispatcher, request);
     if (context->closed)
       throw Unsupported();
-    require_sequence(output.get(), 5, true);
-    auto row = items(output.get());
-    const int status = index_value(row[0]);
-    if (status < 0 || status > 3)
-      throw Unsupported();
-    SightReply reply;
-    reply.status = static_cast<QueryStatus>(status);
-    reply.has_detection = index_value(row[1]) != 0;
-    reply.detected = index_value(row[2]) != 0;
-    reply.foliage = finite_number(row[3]);
-    reply.sampled_at = finite_number(row[4]);
     return reply;
   };
 }
@@ -94,7 +60,7 @@ SightProbe sight(const std::shared_ptr<SimulationContext> &context,
     return 0;                                                                  \
   }                                                                            \
   catch (...) { profile.fail();                                                \
-    return fallback();                                                         \
+    return rejected();                                                         \
   }
 PyObject *WOT_CDECL sim_control_configure(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_control_configure);
@@ -110,35 +76,33 @@ PyObject *WOT_CDECL sim_control_configure(PyObject *, PyObject *args) {
       offline_simulation::control::ActorConfig c;
       c.key = sim_control_bridge::key(items(row)[0]);
       c.python_hash = identity(items(row)[1]);
-      double n[19] = {};
+      double n[17] = {};
       auto config = items(row)[2];
       require_sequence(config, 0);
-      if (size(config) != 18 && size(config) != 19)
+      if (size(config) != 16 && size(config) != 17)
         throw Unsupported();
       world_array(config, n, size(config));
       c.team = int(n[0]);
       c.slot = int(n[1]);
-      c.half_length = n[2];
-      c.half_width = n[3];
-      c.view_moving = n[4];
-      c.view_still = n[5];
-      c.view_delay = n[6];
-      c.camo_still = n[7];
-      c.camo_moving = n[8];
-      c.camo_add = n[9];
-      c.camo_net_add = n[10];
-      c.camo_multiplier = n[11];
-      c.camo_net_multiplier = n[12];
-      c.camo_shot = n[13];
-      c.camo_net_delay = n[14];
-      c.radio = n[15];
-      c.relay = n[16];
-      if (n[17] != 0. && (n[17] < 10. || n[17] > 14.))
+      c.view_moving = n[2];
+      c.view_still = n[3];
+      c.view_delay = n[4];
+      c.camo_still = n[5];
+      c.camo_moving = n[6];
+      c.camo_add = n[7];
+      c.camo_net_add = n[8];
+      c.camo_multiplier = n[9];
+      c.camo_net_multiplier = n[10];
+      c.camo_shot = n[11];
+      c.camo_net_delay = n[12];
+      c.radio = n[13];
+      c.relay = n[14];
+      if (n[15] != 0. && (n[15] < 10. || n[15] > 14.))
         throw Unsupported();
-      c.designated_duration = n[17] == 0. ? 12. : n[17];
-      if (n[18] != 0. && (n[18] < 2. || n[18] > 5.))
+      c.designated_duration = n[15] == 0. ? 12. : n[15];
+      if (n[16] != 0. && (n[16] < 2. || n[16] > 5.))
         throw Unsupported();
-      c.last_effort_duration = n[18] == 0. ? 2. : n[18];
+      c.last_effort_duration = n[16] == 0. ? 2. : n[16];
       result.push_back(c);
     }
     profile.run(&offline_simulation::control::Store::configure, &context->control, result);
@@ -180,7 +144,7 @@ PyObject *WOT_CDECL sim_control_update(PyObject *, PyObject *args) {
 PyObject *WOT_CDECL sim_control_begin(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_control_begin);
   try {
-    require_sequence(args, 7, true);
+    require_sequence(args, 6, true);
     auto v = items(args);
     auto context = simulation_context(identity(v[0]));
     double time = finite_number(v[2]);
@@ -190,8 +154,7 @@ PyObject *WOT_CDECL sim_control_begin(PyObject *, PyObject *args) {
         context->round, context->generation, identity(v[1]),
         static_cast<std::int64_t>(time * 1000000.)};
     profile.run(&offline_simulation::control::Store::begin, &context->control, token, sim_control_bridge::keys(v[3]),
-                           index_value(v[4]), index_value(v[5]) != 0,
-                           index_value(v[6]) != 0, time);
+                           index_value(v[4]), index_value(v[5]) != 0, time);
     return int_new(1);
   }
   CONTROL_CATCH
@@ -214,7 +177,7 @@ PyObject *WOT_CDECL sim_control_contacts(PyObject *, PyObject *args) {
                          (int(c.fresh) << 2)));
       row.set(2, float_new(c.remaining));
       row.set(3, float_new(c.sampled_at));
-      row.set(4, c.has_pose ? sim_control_bridge::pose(c.pose) : fallback());
+      row.set(4, c.has_pose ? sim_control_bridge::pose(c.pose) : rejected());
       result.set(i, row.release());
     }
     return result.release();
@@ -315,26 +278,6 @@ PyObject *WOT_CDECL sim_control_observations(PyObject *, PyObject *args) {
       row.set(2, float_new(o.sampled_at));
       row.set(3, float_new(o.duration));
       row.set(4, sim_control_bridge::pose(o.pose));
-      result.set(i, row.release());
-    }
-    return result.release();
-  }
-  CONTROL_CATCH
-}
-PyObject *WOT_CDECL sim_control_team_contacts(PyObject *, PyObject *args) {
-    NATIVE_PROFILE_ENTRY(sim_control_team_contacts);
-  try {
-    require_sequence(args, 1, true);
-    auto context = simulation_context(identity(items(args)[0]));
-    auto rows = profile.run(&offline_simulation::control::Store::team_contacts, &context->control);
-    OwnedTuple result(rows.size());
-    for (size_t i = 0; i < rows.size(); ++i) {
-      const auto &o = rows[i];
-      OwnedTuple row(4);
-      row.set(0, int_new(o.team));
-      row.set(1, sim_control_bridge::key(o.target));
-      row.set(2, float_new(o.remaining));
-      row.set(3, sim_control_bridge::pose(o.pose));
       result.set(i, row.release());
     }
     return result.release();
@@ -450,7 +393,7 @@ PyObject *snapshot(const PerceptionSnapshot &s) {
   for (const auto &s : s.observer_slots) {
     OwnedTuple row(4);
     row.set(0, int_new(s.state));
-    row.set(1, s.state == 1 ? key(s.key) : fallback());
+    row.set(1, s.state == 1 ? key(s.key) : rejected());
     row.set(2, float_new(static_cast<double>(s.hash >> 32)));
     row.set(3, float_new(static_cast<double>(s.hash & 0xffffffffULL)));
     slots.set(i++, row.release());
@@ -618,7 +561,7 @@ PyObject *WOT_CDECL sim_control_radio(PyObject *, PyObject *args) {
     OwnedTuple row(3);
     row.set(0, float_new(c.remaining));
     row.set(1, int_new(c.fresh));
-    row.set(2, c.has_pose ? sim_control_bridge::pose(c.pose) : fallback());
+    row.set(2, c.has_pose ? sim_control_bridge::pose(c.pose) : rejected());
     return row.release();
   }
   CONTROL_CATCH
@@ -706,8 +649,6 @@ PyObject *WOT_CDECL sim_control_source_still(PyObject *, PyObject *args) {
        "Advance human direct observations."},                                  \
       {"sim_control_observations", sim_control_observations, 1,                \
        "Consume direct observation events."},                                  \
-      {"sim_control_team_contacts", sim_control_team_contacts, 1,              \
-       "Export team presentation leases."},                                    \
       {"sim_control_finish", sim_control_finish, 1,                            \
        "Carry unfinished visibility debt."},                                   \
       {"sim_control_forget", sim_control_forget, 1,                            \

@@ -37,7 +37,7 @@ PyObject *WOT_CDECL control_pose(PyObject *,PyObject *args) {
         for(int i=0;i<13;++i)numbers.set(i,float_new(values[i]));
         out.set(0,xyz.release());out.set(1,numbers.release());out.set(2,int_new(mask));return out.release();
     }catch(const PythonAllocationFailed &){profile.fail();return 0;}
-     catch(...){profile.fail();return fallback();}
+     catch(...){profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL control_observation_rows(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(control_pose);
@@ -103,7 +103,7 @@ PyObject *WOT_CDECL control_observation_rows(PyObject *, PyObject *args) {
     } catch (const PythonAllocationFailed &) {
         profile.fail(); return 0;
     } catch (...) {
-        profile.fail(); return fallback();
+        profile.fail(); return rejected();
     }
 }
 PyObject *WOT_CDECL contact_materialize(PyObject *,PyObject *args) {
@@ -159,5 +159,5 @@ PyObject *WOT_CDECL contact_materialize(PyObject *,PyObject *args) {
             OwnedTuple out(2);out.set(0,targets.release());out.set(1,visible.release());return out.release();
         });
     }catch(const PythonAllocationFailed &){profile.fail();return 0;}
-     catch(...){profile.fail();return fallback();}
+     catch(...){profile.fail();return rejected();}
 }

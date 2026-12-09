@@ -31,12 +31,9 @@ def run(module, spaceID, pos, yaw, vel, td=None, airborne=False, dt=0.04,
         commit_enabled=True, motion_yaw=None, pitch=0.0, roll=0.0,
         trace=None, exact_footprint=False, departing_contact=None, query_owner=None):
     from . import native_math
-    if not native_math.world_available():
-        return None
     import BigWorld, Math
     query = None
-    backend = native_math._load()
-    if query_owner is not None and hasattr(backend, 'world_run_native'):
+    if query_owner is not None:
         from .native_engine_query import EngineQuery
         query = query_owner._native_world_query
         if query is not None:
@@ -45,13 +42,11 @@ def run(module, spaceID, pos, yaw, vel, td=None, airborne=False, dt=0.04,
             except RuntimeError:
                 query = None
         if query is None:
-            query = EngineQuery(query_owner, backend)
+            query = EngineQuery(query_owner, native_math._load())
             query_owner._native_world_query = query
         if query._runtime.bigworld is not BigWorld or query._runtime.math is not Math or query._space != spaceID:
             raise RuntimeError('World query owner does not match its live engine')
     bounds, heights = module._vehicle_motion_geometry(td)
-    if bounds is None:
-        bounds = (-1.5, 1.5, 3.5, 3.5)
     left, right, back, front = bounds
     if trace is not None:
         trace.clear()

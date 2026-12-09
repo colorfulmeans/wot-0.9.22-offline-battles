@@ -16,6 +16,23 @@ from gui.mods.offline_lan_0922 import gun_mechanics
 
 class BurstMechanicsTests(unittest.TestCase):
 
+    def native_burst(self, first_shot_seq, count, interval, shell_index):
+        """Trigger a Bot burst in a real native weapon store (five rounds).
+
+        The store numbers the group after the Bot's last physical shot and
+        arms the loaded round, as BotRuntime._fire triggers it. Return the
+        burst clock and the edges due at the trigger.
+        """
+        from test_port_0922_bot_ammo import (
+            _load_bot_runtime, _descriptor, _profile, _native_weapon_state)
+        unused_gun, unused_ammo, weapons = _native_weapon_state(
+            self, _load_bot_runtime(), _descriptor(60, clip=(5, 0.1)),
+            _profile(), {'id': 11, 'fire_seq': first_shot_seq - 1},
+            lambda gun, ammo: setattr(gun, 'elapsed', 10.0))
+        weapons.prepare(11, 0.0, 1.0, shell_index)
+        return (weapons.actors[11].burst,
+                weapons.begin(11, count, interval, 1.0))
+
     @staticmethod
     def _gun(count=3, interval=0.1):
         return types.SimpleNamespace(
@@ -34,10 +51,8 @@ class BurstMechanicsTests(unittest.TestCase):
             burst_mechanics.planned_count(self._gun(5), 0, 5))
 
     def test_every_crossed_interval_produces_a_unique_physical_sequence(self):
-        clock = burst_mechanics.BurstClock()
-        self.assertTrue(clock.start(41, 5, 0.1, 2))
+        clock, first = self.native_burst(41, 5, 0.1, 2)
 
-        first = clock.advance(0.0)
         crossed = clock.advance(0.205)
 
         self.assertEqual([41], [edge['shot_seq'] for edge in first])
@@ -49,10 +64,9 @@ class BurstMechanicsTests(unittest.TestCase):
         self.assertTrue(clock.active)
 
     def test_last_round_finishes_the_group_at_the_exact_cadence(self):
-        clock = burst_mechanics.BurstClock()
-        clock.start(9, 3, 0.1, 0)
+        clock, first = self.native_burst(9, 3, 0.1, 0)
 
-        edges = clock.advance(0.2)
+        edges = first + clock.advance(0.2)
 
         self.assertEqual([9, 10, 11], [edge['shot_seq'] for edge in edges])
         self.assertFalse(clock.active)
@@ -60,9 +74,7 @@ class BurstMechanicsTests(unittest.TestCase):
         self.assertEqual(0.0, clock.time_left)
 
     def test_cancelled_tail_keeps_the_group_contract_already_on_the_wire(self):
-        clock = burst_mechanics.BurstClock()
-        clock.start(20, 5, 0.1, 0)
-        clock.advance(0.0)
+        clock, unused_first = self.native_burst(20, 5, 0.1, 0)
 
         self.assertTrue(clock.cancel(1))
         wire = {}
@@ -99,7 +111,9 @@ class BurstMechanicsTests(unittest.TestCase):
             turret={'maxAmmo': 10}, maxAmmo=10,
             activeGunShotIndex=0)
         state = gun_mechanics.GunState(
-            descriptor, ammo_layout={7: 10})
+            descriptor, {'reload_factor': 1.0, 'aim_time_factor': 1.0,
+                         'dispersion_factor': 1.0},
+            ammo_layout={7: 10})
         state.clip = 5
         state.reload_time = 0.0
         state.reload_duration = 4.0

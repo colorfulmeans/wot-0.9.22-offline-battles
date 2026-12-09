@@ -267,7 +267,10 @@ Angular angular_response(const Body &a,const Body &b,const Hit &hit,double ia,do
 }
 // Four sequential passes update private poses and velocities. Position-fixed
 // hulls still move in this private solver; only their published correction is held.
-std::vector<Result> solve(std::vector<Body> bodies,double dt) {
+bool stacked_pair(const std::set<offline_contact::IdPair> &stacked,int64_t a,int64_t b) {
+    return !stacked.empty() && stacked.count({std::min(a,b),std::max(a,b)});
+}
+std::vector<Result> solve(std::vector<Body> bodies,double dt,const std::set<offline_contact::IdPair> &stacked) {
     NATIVE_PROFILE_STAGE(contact_solve);
     std::stable_sort(bodies.begin(),bodies.end(),[](const Body &a,const Body &b){return a.id<b.id;});
     std::vector<Result> results; results.reserve(bodies.size());
@@ -281,6 +284,7 @@ std::vector<Result> solve(std::vector<Body> bodies,double dt) {
         for(uint32_t j=i+1;j<bodies.size();++j) {
             const Body &b=bodies[j];
             if(a.has(Player) && b.has(Player)) continue;
+            if(stacked_pair(stacked,a.id,b.id)) continue;
             const double reach=radii[i]+radii[j]+PADDING;
             if(square(a.x-b.x)+square(a.z-b.z)<=reach*reach && vertical_overlap(a,b))
                 pairs.push_back(Pair{i,j,projection(a,b)});
@@ -390,7 +394,8 @@ bool traverse_point(const Body &a,const Body &b,const Hit &hit,double omega,Vec 
 }
 // Traverse uses original geometry with the normal solver's velocity/angular
 // deltas, matching post_contact_velocity_bodies without publishing corrected poses.
-void traverse(const std::vector<Body> &original,double dt,std::vector<Result> &physical) {
+void traverse(const std::vector<Body> &original,double dt,std::vector<Result> &physical,
+              const std::set<offline_contact::IdPair> &stacked) {
     if (dt<=0.) return;
     auto bodies=original;
     std::stable_sort(bodies.begin(),bodies.end(),[](const Body &a,const Body &b){return a.id<b.id;});
@@ -411,6 +416,7 @@ void traverse(const std::vector<Body> &original,double dt,std::vector<Result> &p
         for (size_t bi=0;bi<bodies.size();++bi) {
             const auto &b=bodies[bi];
             if (ai==bi || !a.has(Impulse) || !b.has(Impulse) || budget<=0.) continue;
+            if (stacked_pair(stacked,a.id,b.id)) continue;
             const double reach=radii[ai]+radii[bi]+SLOP;
             if (square(a.x-b.x)+square(a.z-b.z)>reach*reach || !vertical_overlap(a,b)) continue;
             if (!physical_contact(a,b,projection(a,b)).valid) continue;
@@ -480,9 +486,11 @@ Cell bucket(const Body &body,double size) {
 }
 }
 std::vector<Row> resolve(const std::vector<Body> &bodies,const std::vector<int64_t> &owners,
-                         double dt,const std::vector<std::pair<int64_t,int64_t>> &previous) {
-    auto physical=solve(bodies,dt);
-    traverse(bodies,dt,physical);
+                         double dt,const std::vector<IdPair> &previous,
+                         const std::vector<IdPair> &stacked_pairs) {
+    const std::set<IdPair> stacked(stacked_pairs.begin(),stacked_pairs.end());
+    auto physical=solve(bodies,dt,stacked);
+    traverse(bodies,dt,physical,stacked);
     std::unordered_map<int64_t,size_t> input_index,physical_index;
     double maximum_radius=4.;
     std::vector<double> radii;radii.reserve(bodies.size());
@@ -516,6 +524,7 @@ std::vector<Row> resolve(const std::vector<Body> &bodies,const std::vector<int64
             for (size_t bi:nearby->second) {
                 if (ai==bi) continue;
                 const auto &other=bodies[bi];
+                if (stacked_pair(stacked,a.id,other.id)) continue;
                 const double dx=a.x-other.x,dz=a.z-other.z,reach=radii[ai]+radii[bi]+PADDING;
                 if (dx*dx+dz*dz>reach*reach) continue;
                 row.has_peers=true;

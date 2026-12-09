@@ -27,7 +27,6 @@ import struct
 from gui.mods.offline_lan_0922 import native_math
 
 
-DEFAULT_SHAPE = (1.5, 3.5, -0.8, 2.0)
 POSITION_SLOP = 0.01
 # A native collision callback and the copied authority pose can straddle one
 # presentation frame.  Keep contact receipts inside a bounded one-frame body
@@ -155,12 +154,13 @@ def chassis_shape(type_descriptor):
         # index it exactly as both retail physics_shared and current 0.8.2 do.
         minimum = chassis_box[0]
         maximum = chassis_box[1]
+        # An unreadable coordinate is an invalid descriptor, not zero.
         half_width = max(
-            abs(_coord(minimum, 0)), abs(_coord(maximum, 0)), 0.8)
+            abs(_coord(minimum, 0, None)), abs(_coord(maximum, 0, None)), 0.8)
         half_length = max(
-            abs(_coord(minimum, 2)), abs(_coord(maximum, 2)), 1.0)
-        lower_y = _coord(minimum, 1, DEFAULT_SHAPE[2])
-        upper_y = _coord(maximum, 1, DEFAULT_SHAPE[3])
+            abs(_coord(minimum, 2, None)), abs(_coord(maximum, 2, None)), 1.0)
+        lower_y = _coord(minimum, 1, None)
+        upper_y = _coord(maximum, 1, None)
 
         hull = _value(type_descriptor, 'hull')
         if hull is None:
@@ -171,7 +171,7 @@ def chassis_shape(type_descriptor):
             raise RuntimeError('#1513 chassis hull position is unavailable')
         upper_y = max(
             upper_y,
-            _coord(hull_position, 1) + _coord(hull_box[1], 1))
+            _coord(hull_position, 1, None) + _coord(hull_box[1], 1, None))
         shape = (half_width, half_length, lower_y, upper_y)
         # Retain the descriptor so CPython cannot reuse its id for another
         # vehicle descriptor while this long-running client is alive.
@@ -734,9 +734,22 @@ def rotation_fraction(position, yaw, candidate_yaw, shape, others,
     into the other hull and asking positional separation to move it for free.
     Existing overlap may decrease; neither player nor Bot identity changes
     this geometry rule.
-    Sample the whole swept angle at less than half the existing penetration
-    slop per corner, then refine the first blocked interval. End poses alone
-    miss a hull swept through during a late callback.
+    The native extension sweeps the whole swept angle and refines the first
+    blocked interval; end poses alone miss a hull swept through during a late
+    callback. A rejected sweep is not proved, so the turn is blocked this
+    tick (0.0); nothing replays it.
+    """
+    fraction = rotation_sweep(position, yaw, candidate_yaw, shape, others,
+                              pivot_offset, translation)
+    return 0.0 if fraction is None else fraction
+
+
+def rotation_sweep(position, yaw, candidate_yaw, shape, others,
+                   pivot_offset=0.0, translation=(0.0, 0.0)):
+    """rotation_fraction, but None when the native sweep rejects its input.
+
+    A caller that reports why a turn was refused tells a rejected sweep from
+    a hull that blocks it.
     """
     delta = (candidate_yaw-yaw+math.pi) % (2.0*math.pi)-math.pi
     radius = math.hypot(shape[0], shape[1])
@@ -744,60 +757,9 @@ def rotation_fraction(position, yaw, candidate_yaw, shape, others,
     travel = abs(delta)*(radius+abs(pivot_offset)) + linear_travel
     if travel <= 1e-9:
         return 1.0
-    native = native_math.call('rotation_fraction', position, yaw,
-                              candidate_yaw, shape, others, pivot_offset,
-                              translation)
-    if native is not None:
-        return native
-    samples = max(1, int(math.ceil(travel/(POSITION_SLOP*0.5))))
-    fraction = 1.0
-    for other in others:
-        where = other.get('position')
-        if where is None:
-            where = (other['x'], other.get('y', 0.0), other['z'])
-        other_shape = _tank_shape(other)
-        reach = (radius+math.hypot(other_shape[0], other_shape[1]) +
-                 abs(pivot_offset)*abs(delta) + linear_travel)
-        if ((position[0]-where[0])**2+(position[2]-where[2])**2 > reach*reach or
-                not vertical_overlap(position[1], shape, where[1], other_shape)):
-            continue
-        other_yaw = other.get('yaw', 0.0)
-        def depth(at):
-            angle = yaw+delta*at
-            px = position[0]+pivot_offset*(math.cos(yaw)-math.cos(angle))+translation[0]*at
-            pz = position[2]+pivot_offset*(math.sin(angle)-math.sin(yaw))+translation[1]*at
-            hit = _obb_overlap(px, pz, angle, shape,
-                              where[0], where[2], other_yaw, other_shape)
-            return hit[2]
-        allowed = max(POSITION_SLOP, depth(0.0))
-        # Each SAT projection changes by at most this distance per radian.
-        # Reject whole clear intervals using that bound, preserving every
-        # sample and the first-contact refinement of the former dense scan.
-        # Planning a large recovery turn beside a hull no longer performs
-        # hundreds of redundant trigonometric/SAT queries each callback.
-        lipschitz = (reach + abs(pivot_offset) +
-                     math.hypot(position[0]-where[0], position[2]-where[2]))
-        def first_blocked(lo, hi, dl, dh):
-            span = (hi-lo)*fraction/float(samples)
-            if max(dl, dh)+(lipschitz*abs(delta)+linear_travel)*span*.5 <= allowed+1e-9:
-                return None
-            if hi-lo == 1:
-                return (lo, hi) if dh > allowed+1e-9 else None
-            mid = (lo+hi)//2
-            dm = depth(mid*fraction/float(samples))
-            return (first_blocked(lo, mid, dl, dm) or
-                    first_blocked(mid, hi, dm, dh))
-        blocked = first_blocked(0, samples, depth(0.0), depth(fraction))
-        if blocked is not None:
-            low, high = (i*fraction/float(samples) for i in blocked)
-            while (high-low)*travel > 1e-6:
-                middle = (low+high)*.5
-                if depth(middle) > allowed+1e-9:
-                    high = middle
-                else:
-                    low = middle
-            fraction = low
-    return fraction
+    return native_math.call('rotation_fraction', position, yaw,
+                            candidate_yaw, shape, others, pivot_offset,
+                            translation)
 
 
 def post_contact_velocity_bodies(tanks, results):
@@ -1121,216 +1083,49 @@ def grounded_inverse_masses(contact, first, second, inverse_a, inverse_b, dt):
 def translation_fraction(body, movement, others, contacts=None, contact_ids=None):
     """Sweep one translated OBB, retaining only the existing contact slop.
 
-    An endpoint test can miss an entire intervening hull. Intersect the four
-    SAT time intervals instead. Existing overlap may escape or slide, but
-    cannot deepen or pass through the neighbour's centre plane.
+    An endpoint test can miss an entire intervening hull; the native sweep
+    intersects the four SAT time intervals instead. Existing overlap may
+    escape or slide, but cannot deepen or pass through the neighbour's centre
+    plane. With ``contacts`` the native receipt also lists each first contact
+    as ``(actor, fraction)``; ``contact_ids`` limits what is appended.
+    A rejected sweep is not proved, so the movement is blocked this tick
+    (0.0, no contacts); nothing replays it.
     """
     from .vehicle_stack import planar_pair
     others = [other for other in others if planar_pair(body,other)]
     mx, mz = movement
     if abs(mx) + abs(mz) <= 1.0e-12:
         return 1.0
-    if contacts is not None:
-        receipt = native_math.call('translation_contacts', body, movement, others)
-        if receipt is not None:
-            fraction, hits = receipt
-            contacts.extend((actor, at) for actor, at in hits
-                            if contact_ids is None or actor in contact_ids)
-            return fraction
-        native = None
-    else:
+    if contacts is None:
         native = native_math.call('translation_fraction', body, movement, others)
-    if native is not None:
-        return native
-    shape = _tank_shape(body)
-    axes = _axes(body['yaw'])
-    body_radius = math.hypot(*shape[:2])
-    fraction = 1.0
-    for other in others:
-        if body['id'] == other['id']:
-            continue
-        peer_shape = _tank_shape(other)
-        reach = body_radius + math.hypot(*peer_shape[:2])
-        if (other['x'] < body['x']+min(0.0, mx)-reach or
-                other['x'] > body['x']+max(0.0, mx)+reach or
-                other['z'] < body['z']+min(0.0, mz)-reach or
-                other['z'] > body['z']+max(0.0, mz)+reach):
-            continue
-        if not vertical_overlap(
-                body.get('y'), shape, other.get('y'), peer_shape,
-                pitch_a=body.get('pitch', 0.0), roll_a=body.get('roll', 0.0),
-                pitch_b=other.get('pitch', 0.0), roll_b=other.get('roll', 0.0)):
-            continue
-        dx, dz = body['x']-other['x'], body['z']-other['z']
-        contact = _obb_overlap(body['x'], body['z'], body['yaw'], shape,
-                               other['x'], other['z'], other['yaw'], peer_shape)
-        contact = _owner_oriented_contact(contact, dx, dz, body['id'], other['id'])
-        if contact[2] >= POSITION_SLOP - 1.0e-9:
-            if mx*contact[0] + mz*contact[1] < -1.0e-9:
-                fraction = 0.0
-                if contacts is not None and (contact_ids is None or other['id'] in contact_ids):
-                    contacts.append((other['id'], 0.0))
-            continue
-        peer_axes = _axes(other['yaw'])
-        entry, leave = 0.0, 1.0
-        for nx, nz in axes + peer_axes:
-            axis_radius = sum(s[i]*abs(nx*a[i][0]+nz*a[i][1])
-                         for s, a in ((shape, axes), (peer_shape, peer_axes))
-                         for i in (0, 1)) - POSITION_SLOP
-            offset, travel = dx*nx + dz*nz, mx*nx + mz*nz
-            if abs(travel) <= 1.0e-12:
-                if abs(offset) >= axis_radius:
-                    entry = 2.0
-                    break
-                continue
-            first, last = sorted(((-axis_radius-offset)/travel,
-                                  (axis_radius-offset)/travel))
-            entry, leave = max(entry, first), min(leave, last)
-            if entry > leave:
-                break
-        if entry <= leave and leave >= 0.0:
-            candidate = max(0.0, entry)
-            fraction = min(fraction, candidate)
-            if (contacts is not None and candidate < 1.0 and
-                    (contact_ids is None or other['id'] in contact_ids)):
-                contacts.append((other['id'], candidate))
-    return fraction
-
-
-def _slide_peers(body, others):
-    """Freeze vertical/shape data only for this synchronous translation."""
-    from .vehicle_stack import planar_pair
-    others = [other for other in others if planar_pair(body,other)]
-    shape = _tank_shape(body)
-    radius = math.hypot(*shape[:2])
-    peers = []
-    for other in others:
-        if body['id'] == other['id']:
-            continue
-        peer_shape = _tank_shape(other)
-        if not vertical_overlap(
-                body.get('y'), shape, other.get('y'), peer_shape,
-                pitch_a=body.get('pitch', 0.0), roll_a=body.get('roll', 0.0),
-                pitch_b=other.get('pitch', 0.0), roll_b=other.get('roll', 0.0)):
-            continue
-        reach = radius + math.hypot(*peer_shape[:2])
-        peers.append([other['id'], other['x'], other['z'], reach,
-                      None, None, other['yaw'], peer_shape])
-    return peers
-
-
-def _slide_projection(body, peer):
-    """Prepare fixed SAT geometry on the first nearby segment only."""
-    if peer[4] is None:
-        shape, peer_shape = _tank_shape(body), peer[7]
-        axes, peer_axes = _axes(body['yaw']), _axes(peer[6])
-        peer[4] = _obb_pair_projection(body['yaw'], shape, peer[6], peer_shape)
-        sweep = []
-        for nx, nz in axes + peer_axes:
-            # Keep the sweep's original four-term addition order.
-            axis_radius = sum(s[i]*abs(nx*a[i][0]+nz*a[i][1])
-                         for s, a in ((shape, axes), (peer_shape, peer_axes))
-                         for i in (0, 1)) - POSITION_SLOP
-            sweep.append((nx, nz, axis_radius))
-        peer[5] = tuple(sweep)
-    return peer[4], peer[5]
-
-
-def _slide_fraction(body, movement, peers):
-    mx, mz = movement
-    if abs(mx) + abs(mz) <= 1.0e-12:
-        return 1.0
-    fraction = 1.0
-    for peer in peers:
-        other_id, ox, oz, reach = peer[:4]
-        if (ox < body['x']+min(0.0, mx)-reach or
-                ox > body['x']+max(0.0, mx)+reach or
-                oz < body['z']+min(0.0, mz)-reach or
-                oz > body['z']+max(0.0, mz)+reach):
-            continue
-        projection, sweep = _slide_projection(body, peer)
-        dx, dz = body['x']-ox, body['z']-oz
-        contact = _obb_contact_projected(body['x'], body['z'], ox, oz, projection)
-        contact = _owner_oriented_contact(contact, dx, dz, body['id'], other_id)
-        if contact is not None and contact[2] >= POSITION_SLOP - 1.0e-9:
-            if mx*contact[0] + mz*contact[1] < -1.0e-9:
-                fraction = 0.0
-            continue
-        entry, leave = 0.0, 1.0
-        for nx, nz, axis_radius in sweep:
-            offset, travel = dx*nx + dz*nz, mx*nx + mz*nz
-            if abs(travel) <= 1.0e-12:
-                if abs(offset) >= axis_radius:
-                    entry = 2.0
-                    break
-                continue
-            first, last = sorted(((-axis_radius-offset)/travel,
-                                  (axis_radius-offset)/travel))
-            entry, leave = max(entry, first), min(leave, last)
-            if entry > leave:
-                break
-        if entry <= leave and leave >= 0.0:
-            fraction = min(fraction, max(0.0, entry))
+        return 0.0 if native is None else native
+    receipt = native_math.call('translation_contacts', body, movement, others)
+    if receipt is None:
+        return 0.0
+    fraction, hits = receipt
+    contacts.extend((actor, at) for actor, at in hits
+                    if contact_ids is None or actor in contact_ids)
     return fraction
 
 
 def slide_translation(body, movement, others, first_fraction=None):
-    """Retain tangential travel and sweep every projected segment.
+    """Retain tangential travel and sweep every projected segment natively.
 
-    The caller may reuse the first fraction for this exact body, movement and
-    roster. Geometry prepared after a blocked segment belongs only to this
-    call; each segment still tests its current position in roster order.
+    The caller may pass the first fraction it already swept for this exact
+    body, movement and roster; a movement it admitted completely needs no
+    slide. A rejected slide is not proved, so it is blocked this tick (no
+    displacement); nothing replays it.
     """
     from .vehicle_stack import planar_pair
     others = [other for other in others if planar_pair(body,other)]
-    current = dict(body)
-    remaining = tuple(movement)
-    total = [0.0, 0.0]
-    if (first_fraction is None or first_fraction < 1.0) and (
-            abs(remaining[0]) + abs(remaining[1]) > 1.0e-12):
-        native = native_math.call('slide_translation', body, remaining,
-                                  others, first_fraction)
-        if native is not None:
-            return native
-    peers = None
-    for segment in range(4):
-        if segment == 0:
-            fraction = (first_fraction if first_fraction is not None else
-                        translation_fraction(current, remaining, others))
-        else:
-            fraction = _slide_fraction(current, remaining, peers)
-        accepted = (remaining[0]*fraction, remaining[1]*fraction)
-        for i, key in enumerate(('x', 'z')):
-            current[key] += accepted[i]
-            total[i] += accepted[i]
-        if fraction >= 1.0:
-            break
-        if peers is None:
-            peers = _slide_peers(body, others)
-        remaining = (remaining[0]*(1.0-fraction), remaining[1]*(1.0-fraction))
-        changed = False
-        for peer in peers:
-            other_id, ox, oz, reach = peer[:4]
-            # A positive SAT overlap requires intersecting circumcircles.
-            # This bound is evaluated at the actual current pose, never a
-            # predicted maximum path; the exact SAT slop below is unchanged.
-            if (abs(current['x']-ox) > reach + 1.0e-7 or
-                    abs(current['z']-oz) > reach + 1.0e-7):
-                continue
-            projection, unused_sweep = _slide_projection(body, peer)
-            contact = _obb_contact_projected(current['x'], current['z'], ox, oz, projection)
-            contact = _owner_oriented_contact(contact, current['x']-ox,
-                current['z']-oz, current['id'], other_id)
-            if contact is None or contact[2] < POSITION_SLOP-1.0e-7:
-                continue
-            entering = remaining[0]*contact[0]+remaining[1]*contact[1]
-            if entering < -1.0e-9:
-                remaining = (remaining[0]-entering*contact[0],
-                             remaining[1]-entering*contact[1])
-                changed = True
-        if not changed or math.hypot(*remaining) <= 1.0e-9:
-            break
-    return tuple(total)
+    movement = tuple(movement)
+    if first_fraction is not None and first_fraction >= 1.0:
+        return (movement[0]*first_fraction, movement[1]*first_fraction)
+    if abs(movement[0]) + abs(movement[1]) <= 1.0e-12:
+        return (float(movement[0]), float(movement[1]))
+    native = native_math.call('slide_translation', body, movement,
+                              others, first_fraction)
+    return (0.0, 0.0) if native is None else native
 
 
 def obb_vertices(body):
@@ -1637,7 +1432,7 @@ def _tank_shape(tank):
     descriptor = _tank_value(tank, 'descriptor')
     if descriptor is not None:
         return chassis_shape(descriptor)
-    return DEFAULT_SHAPE
+    raise ValueError('vehicle collision shape is unavailable')
 
 
 def _same_team(first, second):
@@ -1910,10 +1705,17 @@ _tank_resolve = resolve_tank
 
 
 def contact_roster(tanks, owner_ids, dt, previous_ram_contacts):
-    if any(body.get('stack_carrier') for body in tanks):
-        return None
-    """Return native contact rows or None for the existing Python chain."""
-    return native_math.contact_roster(tanks, owner_ids, dt, previous_ram_contacts)
+    """Return native contact rows, or None when native rejected the roster.
+
+    A proved roof contact is not a horizontal penetration
+    (vehicle_stack.planar_pair): the native roster skips the separation,
+    traverse and ram steps of each stacked pair. The caller applies its own
+    basic rule to None; nothing replays the roster in Python.
+    """
+    from .vehicle_stack import stacked_pairs
+    return native_math.contact_roster(tanks, owner_ids, dt,
+                                      previous_ram_contacts,
+                                      stacked_pairs(tanks))
 
 
 def finalize_contact_row(tank, by_id, row, now=None, active_ram_contacts=None,

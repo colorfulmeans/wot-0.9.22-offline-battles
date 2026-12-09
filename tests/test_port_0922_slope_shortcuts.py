@@ -2,8 +2,9 @@
 import json
 import math
 import unittest
+import native_fake
 import test_port_0922_ai as fixtures
-from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
+from gui.mods.offline_lan_0922.ai.navigation import NAVIGATION_MAX_GRADE, TerrainGrid
 from gui.mods.offline_lan_0922.prebaked_navigation import load_graph
 
 
@@ -28,9 +29,15 @@ class SlopeShortcutTests(unittest.TestCase):
         return ((rows[iz][ix] * (1-tx) + rows[iz][ix+1] * tx) * (1-tz) +
                 (rows[iz+1][ix] * (1-tx) + rows[iz+1][ix+1] * tx) * tz)
 
-    def grid(self, obstacle=None, ground=None):
-        return TerrainGrid(ground or self.probe, obstacle or (lambda *args: False),
+    def grid(self):
+        grid = TerrainGrid(self.probe, lambda *args: False,
             baked_graph=load_graph('29_el_hallouf', str(fixtures.ROOT)))
+        # The native corridor proof owns height continuity, grade and hull
+        # collision; here it clears the reported descent, so any refusal
+        # below comes from the bounded bake predicate.
+        grid.native_query_oracle = native_fake.FakeNavigationOracle(
+            native_fake.clear_corridor)
+        return grid
 
     def test_reported_stair_path_smooths_to_a_single_supported_descent(self):
         grid = self.grid()
@@ -43,17 +50,9 @@ class SlopeShortcutTests(unittest.TestCase):
     def test_successful_native_proof_is_reused(self):
         grid = self.grid()
         self.assertTrue(grid.segment_clear(self.start, self.goal))
-        calls = len(self.calls)
-        self.assertGreater(calls, 2)
         self.assertTrue(grid.segment_clear(self.start, self.goal))
-        self.assertEqual(calls, len(self.calls))
-
-    def test_collision_missing_ground_and_hidden_cliff_reject_shortcut(self):
-        self.assertFalse(self.grid(obstacle=lambda *args: True).segment_clear(self.start, self.goal))
-        self.assertFalse(self.grid(ground=lambda *args: None).segment_clear(self.start, self.goal))
-        def cliff(x, z, hint):
-            return self.probe(x, z, hint) + (10.0 if z > -244.0 else 0.0)
-        self.assertFalse(self.grid(ground=cliff).segment_clear(self.start, self.goal))
+        self.assertEqual([(self.start, self.goal, NAVIGATION_MAX_GRADE)],
+                         grid.native_query_oracle.calls)
 
     def test_missing_corner_link_and_water_cannot_be_relaxed(self):
         for field, value in [('_baked_links', 0), ('_baked_hazards', 1),

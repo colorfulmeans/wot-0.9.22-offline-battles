@@ -10,6 +10,12 @@ sys.path.insert(0, str(ROOT / 'src' / 'res' / 'scripts' / 'client'))
 from gui.mods.offline_lan_0922 import vehicle_physics
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver, WAYPOINT_ARRIVAL_RADIUS
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class DriverArrivalTests(unittest.TestCase):
@@ -49,7 +55,9 @@ class DriverArrivalTests(unittest.TestCase):
             navigation_target=lambda bot,position,*args:position)
         adapter.driver._state(17,1,(0.,0.,0.))['arrival_trace']={'local_distance':123.}
         command=adapter.decide_with_order(dict(id=17,team=2,slot=1,
-            position=(0.,0.,0.),yaw=0.,speed=0.,dt=.15,navigation_status='pending'),
+            position=(0.,0.,0.),yaw=0.,speed=0.,dt=.15,navigation_status='pending',
+            half_length=3.5,half_width=1.7,
+            collision_shape=bot_descriptor_resolvers.SHAPE),
             dict(combat_mode='route',move_position=(0.,0.,200.)),lambda *args:True)
         self.assertEqual('nav_wait',command['recovery_mode'])
         self.assertEqual({},command['control_trace']['arrival'])
@@ -109,10 +117,11 @@ class DriverArrivalTests(unittest.TestCase):
         # gives atan2(dx, dz), and (new_yaw-old_yaw)/dt is exactly -26 deg/s.
         # Unpublished speed caps/pivot settings use the copied-physics fixture
         # defaults; the short report replays stay below either speed cap.
-        return dict(vehicle_physics._DEFAULTS, mass=49045.0, powerW=514850.0,
-                    terrainResist=(1.3422818563357068, 1.4381591562799616,
-                                   2.2051773272447597),
-                    rotSpd=math.radians(rate))
+        return bot_descriptor_resolvers.drive_params(
+            mass=49045.0, powerW=514850.0,
+            terrainResist=(1.3422818563357068, 1.4381591562799616,
+                           2.2051773272447597),
+            rotSpd=math.radians(rate))
 
     def _follow(self, target, position=(0.0, 0.0, 0.0), yaw=0.0,
                 speed=0.0, rate=26.0, duration=12.0, known_rate=True,
@@ -134,6 +143,7 @@ class DriverArrivalTests(unittest.TestCase):
                      'yaw': yaw, 'speed': speed, 'dt': control_step,
                      'half_length': 3.409619092941284,
                      'half_width': 1.6861989498138428,
+                     'collision_shape': bot_descriptor_resolvers.SHAPE,
                      'turn_speed_limit': params['rotSpd'] if known_rate else None}
             command = adapter.decide_with_order(state, order, lambda *unused: True)
             commands.append(command)
@@ -327,12 +337,14 @@ class DriverArrivalTests(unittest.TestCase):
         adapter = BotAdapter('airfield', 11,
                              navigation_target=lambda *unused: target)
         state = {'id': 17, 'team': 2, 'slot': 1, 'position': (0.0, 0.0, 0.0),
-                 'half_length': 3.4, 'speed': 0.0, 'dt': 0.1,
+                 'half_length': 3.4, 'half_width': 1.7,
+                 'collision_shape': bot_descriptor_resolvers.SHAPE,
+                 'speed': 0.0, 'dt': 0.1,
                  'decision_horizon': 0.2}
         order = {'combat_mode': 'route', 'move_position': (0.0, 0.0, 200.0)}
         probes = []
 
-        def wall_at_six_metres(yaw, maximum_distance=None):
+        def wall_at_six_metres(yaw, maximum_distance=None, *unused):
             # The range is callback-visible before LocalDriver asks its first
             # candidate. Runtime can keep its ordinary vehicle-blocker check,
             # then bound the native ray instead of seeing the wall past arrival.

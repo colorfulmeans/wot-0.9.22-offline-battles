@@ -33,7 +33,10 @@ from gui.mods.offline_lan_0922 import battle_feedback, bot_runtime, \
     prebaked_foliage, prebaked_navigation, tank_collision, vehicle_physics
 import bot_descriptor_resolvers
 import bot_tactics_fixture
+import effective_params_fixture
 from runtime_bundle_fixture import with_runtime
+import native_fake
+import native_host
 
 
 class BattleRuntime(NativeBattleRuntime):
@@ -85,6 +88,10 @@ from gui.mods.offline_lan_0922.entities.native_remote_vehicle import \
     set_draw_visibility
 from gui.mods.offline_lan_0922.entities import native_remote_vehicle as \
     native_remote_vehicle_module
+import native_fake
+
+def setUpModule():
+    native_host.install_module()
 
 
 class _Vector(object):
@@ -526,6 +533,37 @@ def _two_shell_descriptor():
         activeGunShotIndex=0)
 
 
+# The worker's navigation oracle class, patched where BattleRuntime imports it.
+_ORACLE = 'gui.mods.offline_lan_0922.native_navigation_query.Oracle'
+
+
+def _ammo(descriptor, count=24):
+    """The installed {shell compactDescr: count} layout of a fixture gun."""
+    return dict((int(shot.shell.compactDescr), count)
+                for shot in descriptor.gun.shots)
+
+
+# The accepted loadout bundle of a fixture gun whose crew and artefacts leave
+# the descriptor's reload, aiming time and dispersion unchanged.
+_GUN_LOADOUT = {
+    'reload_factor': 1.0, 'aim_time_factor': 1.0, 'dispersion_factor': 1.0}
+
+
+def _refuse_spring_trial(unused_descriptor):
+    raise ValueError('the ten-spring trial is not under test')
+
+
+def _basic_support(test):
+    """Run ``test`` with the ten-spring trial refusing the player's descriptor.
+
+    A complete #1513 descriptor starts the trial. These tests drive the basic
+    support path, which owns the player's vertical motion when the trial
+    refuses a descriptor or the hull is hydraulic.
+    """
+    return mock.patch.object(
+        vehicle_physics, 'derive_suspension_params', _refuse_spring_trial)(test)
+
+
 class _Descriptor(object):
     def __init__(self, name='ussr:R11_MS-1', loaded=True):
         self.name = name
@@ -555,7 +593,8 @@ class _Descriptor(object):
                 _Vector(-1.0, -0.4, -1.0),
                 _Vector(1.0, 0.8, 1.0), loaded))
         self.radio = types.SimpleNamespace(distance=400.0)
-        self.physics = {'speedLimits': (14.0, 7.0), 'trackCenterOffset': 1.5}
+        self.physics = bot_descriptor_resolvers.physics(
+            speedLimits=(14.0, 7.0), trackCenterOffset=1.5)
         self.type = types.SimpleNamespace(name=name, tags=('lightTank',))
         self.chassis = _Strict1513Component(
             itemTypeName='vehicleChassis',
@@ -579,6 +618,10 @@ class _Descriptor(object):
 
     def makeCompactDescr(self):
         return self.name
+
+    def computeBaseInvisibility(self, crew_factor, camouflage_id):
+        # #1513 VehicleDescriptor method; this fixture hull has no camouflage.
+        return (0.0, 0.0)
 
     def getHitTesters(self):
         return (self.chassis.hitTester, self.hull.hitTester,
@@ -2191,8 +2234,7 @@ def _worker_carrier():
 
 def _start_hidden_worker(battle, runtime, start, client):
     """Start one worker round through the entity-load barrier."""
-    from gui.mods.offline_lan_0922.native_navigation_query import Oracle
-    with mock.patch.object(Oracle, 'create', return_value=object()):
+    with mock.patch(_ORACLE, return_value=object()):
         started = battle.start({
             'map': '01_karelia', 'vehicle': 'ussr:R11_MS-1',
             'name': 'Worker', 'worker_mode': True}, start, client)
@@ -2246,8 +2288,7 @@ def _effective_params_snapshot(mass=25000.0, reload_factor=1.0,
     return {
         'version': 1,
         'loadout': {
-            'crew_level': 100.0, 'commander_level': 100.0,
-            'effective_crew_level': 100.0, 'crew_multiplier': 1.0,
+            'crew_multiplier': 1.0,
             'crew_factor': 1.0, 'gun_rotation_factor': 1.0,
             'reload_factor': float(reload_factor),
             'aim_time_factor': 1.0, 'dispersion_factor': 1.0,
@@ -2272,8 +2313,6 @@ def _effective_params_snapshot(mass=25000.0, reload_factor=1.0,
             'nativePowerRatio': 1.0, 'rotationIsAroundCenter': True,
         },
         'spotting': {
-            'commander_level': 100.0, 'recon_level': 0.0,
-            'situational_level': 0.0, 'camouflage_level': 0.0,
             'binocular_factor': 1.0, 'binocular_delay': 3.0,
             'camouflage_net_bonus': 0.0, 'camouflage_net_delay': 3.0,
             'has_binoculars': False, 'has_camouflage_net': False,
@@ -2342,7 +2381,21 @@ def _effective_params_snapshot(mass=25000.0, reload_factor=1.0,
                 },
             } for row in ammo_rows],
         },
+        'factors': {
+            'crewLevelIncrease': 0.0,
+            'gun/reloadTime': float(reload_factor),
+            'engine/power': 1.0,
+            'vehicle/rotationSpeed': 1.0,
+            'chassis/terrainResistance': [1.0, 1.0, 1.0],
+        },
     }
+
+
+def _descriptor_effective_params(descriptor):
+    """An accepted row whose physics follow the test descriptor itself."""
+    snapshot = _effective_params_snapshot()
+    snapshot['physics'] = vehicle_physics.derive_params(descriptor)
+    return snapshot
 
 
 def _human_gun_checkpoint(reload_time=0.0, clip=1, clip_size=1,
@@ -2383,30 +2436,10 @@ def _mounted_current_vehicle_module():
 
 
 def _plain_bot_factors(unused_descriptor, crew_level=None):
-    """Exact-client factor shape for unrelated pure-Python startup tests.
-
-    ``crew_level`` follows the Bot skill tier's trained crew, exactly like
-    ``effective_params_fixture.bot_default_crew_factors``.
-    """
-    level = (100.0 if crew_level is None else
-             max(50.0, min(100.0, float(crew_level))))
-    crew_factor = 0.57 + 0.0043 * level * 1.1
-    crew_multiplier = 1.0 / crew_factor
-    return {
-        'turret/rotationSpeed': crew_factor,
-        'gun/rotationSpeed': crew_factor,
-        'gun/reloadTime': crew_multiplier,
-        'gun/aimingTime': crew_multiplier,
-        'shotDispersion': (crew_multiplier,),
-        'repairSpeed': 0.57,
-        'vehicle/rotationSpeed': 1.0,
-        'engine/power': 1.0,
-        'chassis/terrainResistance': (1.0, 1.0, 1.0),
-        'radio/distance': 1.0,
-        'circularVisionRadius': crew_factor / (0.57 + 0.0043 * 110.0),
-        'camouflage': 0.57,
-    }
-
+    """The recorded #1513 default-crew factors for startup tests; see
+    ``effective_params_fixture.bot_default_crew_factors``."""
+    return effective_params_fixture.bot_default_crew_factors(
+        unused_descriptor, crew_level=crew_level)
 
 class _ShellPriceSection(object):
     """One ``shells.xml`` shell subsection: only the price probe is used.
@@ -4457,6 +4490,15 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         self.assertIsNone(vehicle.appearance._bound_effects)
         self.assertEqual(2, effects.destroy.call_count)
 
+    def install_fashion_modules(self, outfit, stickers):
+        # The #1513 Outfit and VehicleStickers classes the worker imports.
+        modules = mock.patch.dict(sys.modules, {
+            'gui.shared.gui_items.customization.outfit':
+                types.SimpleNamespace(Outfit=outfit),
+            'VehicleStickers': types.SimpleNamespace(VehicleStickers=stickers)})
+        modules.start()
+        self.addCleanup(modules.stop)
+
     def test_remote_outfit_updates_model_fashions(self):
         runtime = _runtime()
         fashions = [types.SimpleNamespace(movementInfo=None)]
@@ -4468,10 +4510,10 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         stickers = types.SimpleNamespace(
             setClanID=mock.Mock(), attach=mock.Mock(), detach=mock.Mock())
         stickers_factory = mock.Mock(return_value=stickers)
+        self.install_fashion_modules(outfit_factory, stickers_factory)
         factory = RemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            camouflages=camouflages, outfit_factory=outfit_factory,
-            vehicle_stickers_factory=stickers_factory)
+            camouflages=camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {
                 'team': 2, 'name': 'Remote', 'marksOnGun': 0,
@@ -4506,10 +4548,10 @@ class RemoteVehicleFactoryTests(unittest.TestCase):
         stickers = types.SimpleNamespace(
             setClanID=mock.Mock(), attach=mock.Mock(), detach=mock.Mock())
         stickers_factory = mock.Mock(return_value=stickers)
+        self.install_fashion_modules(outfit_factory, stickers_factory)
         factory = RemoteVehicleFactory(
             runtime.bigworld, runtime.math, runtime.model_assembler, 7,
-            camouflages=camouflages, outfit_factory=outfit_factory,
-            vehicle_stickers_factory=stickers_factory)
+            camouflages=camouflages)
         vehicle_id = factory.create(_Descriptor(), {
             'publicInfo': {
                 'team': 2, 'name': 'Remote', 'outfit': b'bad'},
@@ -7030,10 +7072,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 'aim_writes': 29, 'aim_skips': 58,
             },
             'bot_diagnostics': {
-                'visibility_queue_depth': 3,
-                'visibility_queue_max_depth': 8,
-                'visibility_oldest_stale_age_ms': 400,
-                'visibility_oldest_stale_max_age_ms': 900,
                 'shot_lane_pending_pairs': 31,
                 'shot_lane_pending_max_pairs': 404,
                 'shot_lane_oldest_due_age_ms': 200,
@@ -7067,8 +7105,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertIn('logical_probe_ms_avg_max', payloads[0])
         self.assertIn('logical_probe_ms_per_s_total', payloads[0])
         self.assertIn('worker control_steps=9 catchup=2', payloads[0])
-        self.assertIn('visibility_queue_depth_max=3/8', payloads[0])
-        self.assertIn('visibility_oldest_ms_max=400/900', payloads[0])
+        self.assertNotIn('visibility_queue_depth_max', payloads[0])
         self.assertIn('shot_lane_pending_max=31/404', payloads[0])
         self.assertIn('shot_lane_oldest_due_ms_max=200/1700', payloads[0])
         self.assertIn('shot_lane_completed_deferred=420/5000', payloads[0])
@@ -7689,7 +7726,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'state': {'id': 11, 'x': 300.0, 'y': 0.0, 'z': 300.0}}
         # No guessed radius may turn a missing shape into a proved miss.
         with self.assertRaisesRegex(RuntimeError, 'descriptor is unavailable'):
-            battle._contact_tanks((0., 0., 0.), tank_collision.DEFAULT_SHAPE)
+            battle._contact_tanks((0., 0., 0.), bot_descriptor_resolvers.SHAPE)
 
     def test_contact_candidates_use_presented_pose_and_keep_active_episodes(self):
         runtime = _runtime()
@@ -7911,7 +7948,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                       'yaw': math.pi, 'speed': 0.0, 'alive': True,
                       'team': 2}}}
         battle._bots = types.SimpleNamespace(
-            replica_contact_params=battle_runtime_module.BotRuntime(
+            replica_contact_params=native_host.bot_runtime(self, battle_runtime_module.BotRuntime,
                 battle.client.player_id, **bot_descriptor_resolvers.resolvers()).replica_contact_params, states={11: {
             'id': 11, 'mass': 25000.0,
             'collision_shape': (1.5, 3.5, 0.0, 1.0),
@@ -7999,7 +8036,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                       'team': 2}}
         battle._records = {'bot:11': record}
         battle._bots = types.SimpleNamespace(
-            replica_contact_params=battle_runtime_module.BotRuntime(
+            replica_contact_params=native_host.bot_runtime(self, battle_runtime_module.BotRuntime,
                 battle.client.player_id, **bot_descriptor_resolvers.resolvers()).replica_contact_params, states={11: {
             'id': 11, 'mass': 25000.0, 'speed': 0.0,
             'collision_shape': (1.5, 3.5, 0.0, 1.0),
@@ -8953,7 +8990,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'state': state,
         }}
         battle._bots = types.SimpleNamespace(
-            replica_contact_params=battle_runtime_module.BotRuntime(
+            replica_contact_params=native_host.bot_runtime(self, battle_runtime_module.BotRuntime,
                 battle.client.player_id, **bot_descriptor_resolvers.resolvers()).replica_contact_params, states={11: state})
         battle._local_physics = _effective_params_snapshot()['physics']
         battle._local_speed = 0.0
@@ -9191,11 +9228,44 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 'CurrentVehicle': current_vehicle}):
             self.assertEqual({101: 30, 102: 12}, battle._local_ammo_layout())
 
-    def test_battle_directives_reach_the_local_reload_factor_chain(self):
+    def test_battle_directives_reach_the_donated_reload_factor_chain(self):
         # The fourth slot is not part of regularConsumables.  WZ-132's
         # improved rammer, improved ventilation, Brothers in Arms and food
         # therefore stayed at 5.94 s unless battleBoosterConsumables was
         # captured separately and supplied to the native factor builder.
+        # The crew answers are the real #1513 VehicleDescrCrew's for this
+        # WZ-132 crew, recorded from the client bytecode; the stand-in only
+        # replays them.
+        recorded = json.loads((
+            ROOT / 'tests/fixtures/wz132_crew_answers_1513.json').read_text())
+        test = self
+
+        def decode(value):
+            if isinstance(value, dict):
+                if set(value) == {'tuple'}:
+                    return tuple(decode(item) for item in value['tuple'])
+                return dict((key, decode(item)) for key, item in value.items())
+            if isinstance(value, list):
+                return [decode(item) for item in value]
+            return value
+
+        def same(left, right):
+            if type(left) is not type(right):
+                return False
+            if isinstance(left, float):
+                return left.hex() == right.hex()
+            if isinstance(left, (list, tuple)):
+                return len(left) == len(right) and all(
+                    same(a, b) for a, b in zip(left, right))
+            if isinstance(left, dict):
+                return set(left) == set(right) and all(
+                    same(left[key], right[key]) for key in left)
+            return left == right
+
+        defaults = decode(recorded['default_factors'])
+        crew_descrs = tuple(
+            bytes.fromhex(value) for value in recorded['crew_compact_descrs'])
+
         class NativeArtefact(object):
             def __init__(self, name, int_cd, crew_increase=0.0,
                          reload_factor=1.0, hook_crew_increase=0.0):
@@ -9214,47 +9284,40 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 factors['gun/reloadTime'] *= self.reload_factor
                 factors['crewLevelIncrease'] += self.hook_crew_increase
 
-        class NativeCrew(object):
+        class RecordedCrew(object):
+            """Replay the recorded #1513 crew answers; compute nothing."""
             _skillProcessors = {}
 
             def __init__(self, descriptor, compact_descrs,
                          unused_main_skill_bonuses, activityFlags=None,
                          isFire=False):
-                del activityFlags, isFire
-                self.descriptor = descriptor
-                self.compact_descrs = tuple(compact_descrs)
-                self.camouflageFactor = 1.0
+                test.assertEqual(crew_descrs, tuple(compact_descrs))
+                self.prefix = '%s|fire=%d|vehicleCLI=%r' % (
+                    ''.join('T' if flag else 'F' for flag in activityFlags),
+                    int(isFire), descriptor.miscAttrs['crewLevelIncrease'])
+                self.answer = None
+                self.camouflageFactor = None
 
             def boostSkillBy(self, unused_equipment):
-                return None
+                raise AssertionError('boostSkillBy has no recorded answer')
 
             def onCollectFactors(self, factors):
-                # The native #1513 crew law applies the mounted descriptor's
-                # 7.5-point improved-vent bonus, food/directive equipment
-                # increases and the all-crew Brothers in Arms bonus before
-                # the commander's ten-percent share.
-                brotherhood = (5.0 if self.compact_descrs and all(
-                    value == 'bia' for value in self.compact_descrs) else 0.0)
-                crew_level = (
-                    100.0 + self.descriptor.miscAttrs['crewLevelIncrease'] +
-                    factors['crewLevelIncrease'] + brotherhood)
-                crew_factor = 0.57 + 0.0043 * crew_level * 1.1
-                crew_multiplier = 1.0 / crew_factor
-                factors['gun/reloadTime'] *= crew_multiplier
-                factors.update({
-                    'turret/rotationSpeed': crew_factor,
-                    'gun/rotationSpeed': crew_factor,
-                    'gun/aimingTime': crew_multiplier,
-                    'repairSpeed': 0.57,
-                    'vehicle/rotationSpeed': 1.0,
-                    'radio/distance': 1.0,
-                    'circularVisionRadius': 1.0,
-                    'chassis/terrainResistance': (1.0, 1.0, 1.0),
-                    'invisibility': (0.0, 1.0),
-                })
+                key = '%s|entryCLI=%r' % (
+                    self.prefix, factors['crewLevelIncrease'])
+                self.answer = recorded['crew'][key]
+                for entry in self.answer['collect']:
+                    received = dict(defaults)
+                    received.update(decode(entry['received']))
+                    if same(factors, received):
+                        factors.update(decode(entry['result']))
+                        self.camouflageFactor = decode(
+                            self.answer['camouflage'])
+                        return
+                raise AssertionError('no recorded #1513 answer for %s' % key)
 
             def onCollectShotDispersionFactors(self, factors):
-                factors[0] = 1.0 / factors[0]
+                test.assertTrue(same([1.0, 0.0], factors))
+                factors[:] = decode(self.answer['shot_dispersion'])
 
         class NativeQualifiers(object):
             def __init__(self, unused_qualifiers, unused_descriptor):
@@ -9263,44 +9326,48 @@ class BattleRuntimeContractTests(unittest.TestCase):
             def __getitem__(self, unused_key):
                 return ()
 
-        def default_factors():
-            return {'gun/reloadTime': 1.0}
-
         utils = types.SimpleNamespace(
-            makeDefaultVehicleAttributeFactors=default_factors,
+            makeDefaultVehicleAttributeFactors=lambda: decode(
+                recorded['default_factors']),
             generateDefaultCrew=mock.Mock(return_value=()))
         native_modules = (
             utils, types.SimpleNamespace(MAX_SKILL_LEVEL=100), object(),
             types.SimpleNamespace(DEFAULT=0, WHEN_STILL=1),
-            types.SimpleNamespace(MAIN_SKILL=0), NativeCrew,
+            types.SimpleNamespace(MAIN_SKILL=0), RecordedCrew,
             NativeQualifiers)
         crew = tuple(types.SimpleNamespace(
-            strCD='bia', skills=(types.SimpleNamespace(
+            strCD=descr, skills=(types.SimpleNamespace(
                 name='brotherhood', level=100.0, isActive=True,
-                isEnable=True),)) for unused in range(4))
+                isEnable=True),)) for descr in crew_descrs)
         ration = NativeArtefact('improvedCombatRations', 401, 10.0)
         regular_slots = types.SimpleNamespace(
             getInstalledItems=lambda: (ration,))
         cases = (
-            ('no_directive', None, 1.0, 0.0, 5.94),
-            ('rammer_directive', 'rammerBattleBooster',
-             0.971, 0.0, 5.77),
-            ('ventilation_directive',
-             'improvedVentilationBattleBooster', 1.0, 2.5, 5.88),
+            ('no_directive', None, 1.0, 0.0, 5.94,
+             0.7612501903125476, 10.0, 0.8700002175000544,
+             0.8700002175000544),
+            ('rammer_directive', 'rammerBattleBooster', 0.971, 0.0, 5.77,
+             0.7391739347934837, 10.0, 0.8447702111925528,
+             0.8700002175000544),
+            ('ventilation_directive', 'improvedVentilationBattleBooster',
+             1.0, 2.5, 5.88,
+             0.7534983853606029, 12.5, 0.861141011840689,
+             0.861141011840689),
         )
 
         for (label, booster_name, booster_reload_factor,
-             booster_hook_crew_increase, expected) in cases:
+             booster_hook_crew_increase, expected, reload_factor,
+             crew_level_increase, gun_reload, terrain) in cases:
             with self.subTest(directive=label):
                 ration.update_calls = 0
-                descriptor = _Descriptor()
+                descriptor = _Descriptor(recorded['vehicle'])
                 descriptor.gun.reloadTime = 7.8
                 descriptor.miscAttrs = {
                     'gunReloadTimeFactor': 0.875,
                     'crewLevelIncrease': 7.5,
                 }
-                descriptor.type.crewRoles = (
-                    ('commander',), ('gunner',), ('driver',), ('loader',))
+                descriptor.type.crewRoles = tuple(
+                    tuple(roles) for roles in recorded['crew_roles'])
                 descriptor.gun.invisibilityFactorAtShot = 0.1
                 descriptor.computeBaseInvisibility = (
                     lambda unused_factor, unused_camouflage: (0.171, 0.228))
@@ -9326,30 +9393,12 @@ class BattleRuntimeContractTests(unittest.TestCase):
                         equipment=types.SimpleNamespace(
                             regularConsumables=regular_slots,
                             battleBoosterConsumables=booster_slots)))
-                battle = with_runtime(BattleRuntime(), _runtime())
 
-                with mock.patch.dict(sys.modules, {
-                        'CurrentVehicle': current_vehicle}), \
-                        mock.patch.object(
-                            battle_runtime_module.loadout_law,
-                            '_client_modules', return_value=native_modules):
-                    local_loadout = battle._local_loadout(descriptor)
-
-                state = gun_mechanics.GunState(descriptor, local_loadout)
-                snapshot = battle._garage_loadout_snapshot()
-                self.assertEqual(expected, round(state.reload, 2))
-                self.assertTrue(local_loadout['has_rations'])
-                self.assertTrue(local_loadout['has_brotherhood'])
-                self.assertEqual(boosters, snapshot['battle_boosters'])
-                self.assertFalse(utils.generateDefaultCrew.called)
-                self.assertEqual(2, ration.update_calls)
-                if boosters:
-                    self.assertEqual(2, boosters[0].update_calls)
-
-                # Exercise the actual garage donation path too.  Only the
+                # Exercise the actual garage donation path.  Only the
                 # unrelated physics, spotting and critical projections are
-                # isolated; attribute_factors, modifiers and canonicalization
-                # remain the production implementations.
+                # isolated; attribute_factors, both native factor updates,
+                # modifiers and canonicalization remain the production
+                # implementations.
                 fixture = _effective_params_snapshot()
                 critical = {
                     'devices': [{
@@ -9383,20 +9432,39 @@ class BattleRuntimeContractTests(unittest.TestCase):
                             return_value=critical):
                     accepted = lan_session._selected_vehicle_effective_params()
 
-                self.assertIsNotNone(accepted)
-                self.assertEqual(expected, round(
-                    descriptor.gun.reloadTime *
-                    accepted['loadout']['reload_factor'], 2))
+                self.assertEqual(
+                    reload_factor, accepted['loadout']['reload_factor'])
+                self.assertEqual({
+                    'crewLevelIncrease': crew_level_increase,
+                    'gun/reloadTime': gun_reload,
+                    'engine/power': 1.0,
+                    'vehicle/rotationSpeed': 1.0,
+                    'chassis/terrainResistance': [terrain, terrain, terrain],
+                }, accepted['factors'])
+                self.assertTrue(accepted['loadout']['has_rations'])
+                self.assertTrue(accepted['loadout']['has_brotherhood'])
+                self.assertFalse(utils.generateDefaultCrew.called)
+                # One healthy and 32 dynamic crew states, each built for both
+                # #1513 attribute aspects.
+                self.assertEqual(66, ration.update_calls)
+                if boosters:
+                    self.assertEqual(66, boosters[0].update_calls)
+                    self.assertEqual(
+                        {'compact_descr': 501, 'skill_overrides': {}},
+                        accepted['battle_booster'])
+                else:
+                    self.assertNotIn('battle_booster', accepted)
                 # The visible battle gun must consume the same immutable
                 # directive-adjusted loadout after the lobby Account retires.
                 visible = with_runtime(BattleRuntime(), _runtime())
                 visible._local_effective_params = accepted
                 visible_loadout = visible._local_loadout(descriptor)
                 visible_state = gun_mechanics.GunState(
-                    descriptor, visible_loadout)
+                    descriptor, visible_loadout,
+                    ammo_layout=_ammo(descriptor))
                 self.assertEqual(expected, round(visible_state.reload, 2))
                 self.assertEqual(
-                    local_loadout['reload_factor'],
+                    accepted['loadout']['reload_factor'],
                     visible_loadout['reload_factor'])
 
     def test_visible_gun_uses_the_server_accepted_directive_loadout(self):
@@ -9404,9 +9472,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
         accepted = _effective_params_snapshot()
         accepted['loadout']['reload_factor'] = 0.7391739347
         battle._local_effective_params = accepted
-        battle._garage_loadout = {
-            'crew': (), 'equipments': (), 'battle_boosters': (),
-        }
 
         with mock.patch.object(
                 battle_runtime_module.loadout_law,
@@ -9475,27 +9540,63 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'binocular_delay': 3.0, 'binocular_factor': 1.25,
             'invisibility_moving': (0.0, 1.0),
             'invisibility_still': (0.0, 1.0),
-            'recon_level': 0.0, 'camouflage_level': 0.0,
             'camouflage_factor': 1.0, 'vision_factor': 1.0,
         }
         battle._local_loadout = lambda unused: {
             'from_client_factors': True,
             'crew_factor': 1.1376, 'gun_rotation_factor': 1.1376,
             'repair_factor': 1.0, 'has_big_kit': False,
-            'radio_factor': 1.0, 'crew_level': 120.0,
-            'effective_crew_level': 132.0, 'has_rammer': True,
+            'radio_factor': 1.0,
+            'has_rammer': True,
             'has_ventilation': True, 'has_brotherhood': True,
             'has_rations': True, 'reload_factor': 0.791133,
         }
-        battle._garage_loadout_snapshot = lambda: {
-            'equipments': (types.SimpleNamespace(
-                descriptor=types.SimpleNamespace(crewLevelIncrease=10.0)),),
-            'camouflage_id': None,
+        battle._garage_loadout_snapshot = lambda: {'camouflage_id': None}
+        accepted = _effective_params_snapshot()
+        accepted['factors'].update({
+            'crewLevelIncrease': 10.0, 'gun/reloadTime': 0.879507})
+        battle._local_effective_params = accepted
+        battle._base_invisibility = lambda *unused: (0.0, 0.0)
+        battle._shot_invisibility_factor = lambda unused: 1.0
+        battle._vision_radius = lambda *unused, **unused_kwargs: 400.0
+        physics = {
+            'rotSpd': 0.75, 'terrainResist': (1.0, 1.0, 1.0),
+            'powerW': 735498.75, 'speedFwd': 10.0, 'speedBwd': 5.0,
         }
-        battle._local_factors = lambda unused: {
-            'crewLevelIncrease': 10.0,
-            'gun/reloadTime': 0.879507,
+
+        with mock.patch.object(
+                vehicle_physics, 'derive_params',
+                return_value=physics) as derive, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertTrue(battle._log_effective_parameters(descriptor))
+
+        derive.assert_called_once_with(descriptor, accepted['factors'])
+        self.assertIn('PARAMS view=400.0 ', output.getvalue())
+        self.assertIn(
+            'PARAMS reload_chain base_reload=7.500s '
+            'device_rammer_factor=0.900000 '
+            'native_crew_level_increase=10.00 '
+            'native_gun_reload_factor=0.879507 '
+            'final_reload_factor=0.791133 final_reload=5.934s',
+            output.getvalue())
+
+    def test_parameter_log_reads_the_rammer_factor_from_the_descriptor(self):
+        battle = with_runtime(BattleRuntime(), _runtime())
+        descriptor = _Descriptor()
+        descriptor.gun.reloadTime = 7.5
+        descriptor.miscAttrs = {}
+        battle._gun_state = types.SimpleNamespace(
+            reload=7.5, aim_time=1.0, base_dispersion=0.0037)
+        battle._spotting_profile = lambda unused, local=False: {
+            'binocular_delay': 3.0, 'binocular_factor': 1.0,
+            'invisibility_moving': (0.0, 1.0),
+            'invisibility_still': (0.0, 1.0),
+            'camouflage_factor': 1.0, 'vision_factor': 1.0,
         }
+        accepted = _effective_params_snapshot()
+        accepted['loadout'].update(has_rammer=True, reload_factor=1.0)
+        battle._local_effective_params = accepted
+        battle._garage_loadout_snapshot = lambda: {'camouflage_id': None}
         battle._base_invisibility = lambda *unused: (0.0, 0.0)
         battle._shot_invisibility_factor = lambda unused: 1.0
         battle._vision_radius = lambda *unused, **unused_kwargs: 400.0
@@ -9509,14 +9610,54 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertTrue(battle._log_effective_parameters(descriptor))
 
-        self.assertIn(
-            'PARAMS reload_chain base_reload=7.500s '
-            'device_rammer_factor=0.900000 '
-            'native_crew_level_increase=10.00 '
-            'snapshot_crew_level_increase=10.00 '
-            'native_gun_reload_factor=0.879507 '
-            'final_reload_factor=0.791133 final_reload=5.934s',
-            output.getvalue())
+        # A mounted rammer name alone carries no reload factor.
+        self.assertIn('device_rammer_factor=1.000000 ', output.getvalue())
+
+    def test_visible_loadout_requires_the_accepted_server_row(self):
+        battle = with_runtime(BattleRuntime(), _runtime())
+        battle.client = _Client()
+        battle.client._published_player_effective_params = {}
+
+        with mock.patch.object(
+                battle_runtime_module.loadout_law,
+                'attribute_factors') as factors:
+            with self.assertRaisesRegex(
+                    RuntimeError, 'effective vehicle parameters'):
+                battle._local_loadout(_Descriptor())
+
+        factors.assert_not_called()
+        self.assertIsNone(battle._local_loadout_cache)
+
+    def test_hidden_worker_has_no_local_loadout(self):
+        battle = with_runtime(BattleRuntime(), _runtime())
+        battle._worker_mode = True
+        battle._local_effective_params = _effective_params_snapshot()
+
+        with self.assertRaisesRegex(RuntimeError, 'hidden worker'):
+            battle._local_loadout(_Descriptor())
+
+    def test_remote_spotting_without_factors_uses_the_bare_rule(self):
+        battle = with_runtime(BattleRuntime(), _runtime())
+        descriptor = _Descriptor()
+        notices = set()
+
+        with mock.patch.object(
+                battle_runtime_module.loadout_law, 'attribute_factors',
+                return_value=None) as factors, \
+                mock.patch.object(
+                    battle_runtime_module.loadout_law,
+                    '_BARE_FACTOR_NOTICES', notices), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            profile = battle._spotting_profile(descriptor)
+            self.assertIs(profile, battle._spotting_profile(descriptor))
+
+        factors.assert_called_once_with(descriptor)
+        self.assertFalse(profile['from_client_factors'])
+        self.assertEqual(1.0, profile['vision_factor'])
+        self.assertEqual(1.0, profile['camouflage_factor'])
+        self.assertEqual(1, output.getvalue().count(
+            'remote vehicle ussr:R11_MS-1 has no #1513 attribute factors; '
+            'using its bare descriptor factors'))
 
     def test_bot_consumables_are_resolved_from_the_exact_client_cache(self):
         runtime = _runtime()
@@ -9548,23 +9689,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(
             ('extinguisher', 'medkit', 'repairkit'),
             tuple(value['kind'] for value in contracts))
-
-    def test_removed_rpm_limiter_is_not_a_permanent_passive_factor(self):
-        runtime = _runtime()
-        battle = with_runtime(BattleRuntime(), runtime)
-        limiter = types.SimpleNamespace(name='removedRpmLimiter')
-        oil = types.SimpleNamespace(name='lendLeaseOil')
-        battle._garage_loadout = {
-            'crew': (), 'equipments': (limiter, oil)}
-
-        with mock.patch.object(
-                battle_runtime_module.loadout_law, 'attribute_factors',
-                return_value={'engine/power': 1.05}) as factors:
-            self.assertEqual(
-                {'engine/power': 1.05},
-                battle._local_factors(_Descriptor()))
-
-        self.assertEqual((oil,), factors.call_args[0][2])
 
     def test_worker_replica_rebuilds_equipment_from_canonical_snapshot(self):
         descriptor = types.SimpleNamespace(
@@ -9736,7 +9860,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'state': {'equipment_states': snapshots},
         }
         descriptor = bot_descriptor_resolvers.device_pool_descriptor()
-        bot_descriptor_resolvers.present(battle, record['state'], descriptor)
+        bot_descriptor_resolvers.present(
+            battle, record['state'], descriptor,
+            factors=effective_params_fixture.DEFAULT_CREW_FACTORS)
         battle._resolve_bot_fitted_descriptor = lambda *unused: descriptor
 
         self.assertTrue(battle._install_critical_equipment_effects(
@@ -9885,7 +10011,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle = with_runtime(BattleRuntime(), runtime)
         battle._local_effective_params = _effective_params_snapshot()
         state = gun_mechanics.GunState(
-            _two_shell_descriptor(), ammo_layout={101: 20, 102: 10})
+            _two_shell_descriptor(), _GUN_LOADOUT,
+            ammo_layout={101: 20, 102: 10})
         state.reload_time = 0.0
         state.clip = 1
         battle._gun_state = state
@@ -9931,7 +10058,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         # A zero native aiming circle fires exactly along the barrel ray.
         battle._avatar.gunRotator._VehicleGunRotator__dispersionAngles[0] = 0.0
         battle._gun_state = gun_mechanics.GunState(
-            descriptor, ammo_layout={101: 20, 102: 10})
+            descriptor, _GUN_LOADOUT, ammo_layout={101: 20, 102: 10})
         battle._gun_state.reload_time = 0.0
         battle._gun_state.clip = clip_size if clip is None else clip
         battle._roll_loader_intuition = mock.Mock(return_value=False)
@@ -9981,7 +10108,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         descriptor = _two_shell_descriptor()
         descriptor.gun.clip = (3, 1.0)
         state = gun_mechanics.GunState(
-            descriptor, ammo_layout={101: 20, 102: 10})
+            descriptor, _GUN_LOADOUT, ammo_layout={101: 20, 102: 10})
         state.reload_time = 0.0
         state.clip = 2
         battle._gun_state = state
@@ -10142,7 +10269,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         descriptor.gun.clip = (3, 1.0)
         battle = with_runtime(BattleRuntime(), runtime)
         state = gun_mechanics.GunState(
-            descriptor, ammo_layout={101: 20, 102: 10})
+            descriptor, _GUN_LOADOUT, ammo_layout={101: 20, 102: 10})
         state.reload = 6.0
         state.clip = 2
         state.reload_time = 0.75
@@ -10191,7 +10318,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._local_effective_params = _effective_params_snapshot()
         descriptor = _two_shell_descriptor()
         state = gun_mechanics.GunState(
-            descriptor, ammo_layout={101: 20, 102: 10})
+            descriptor, _GUN_LOADOUT, ammo_layout={101: 20, 102: 10})
         state.reload = 6.0
         state.clip = 0
         state.reload_time = 3.0
@@ -11004,7 +11131,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._local_matrix = object()
         battle._select_local_siege_pose = mock.Mock(return_value=True)
         battle._local_physics = {'speedFwd': 19.0}
-        battle._local_factors = mock.Mock(return_value={'engine/power': 1.0})
+        battle._local_effective_params = _effective_params_snapshot()
         battle._targeting_signature = ('old',)
         battle._report_local_siege_edge = mock.Mock()
         record = {'engine_id': 10, 'local': True}
@@ -11022,7 +11149,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._select_local_siege_pose.assert_called_once_with(vehicle, False)
         battle._gun_state.adopt_descriptor.assert_called_once_with(descriptor)
         derive.assert_called_once_with(
-            descriptor, {'engine/power': 1.0})
+            descriptor, battle._local_effective_params['factors'])
         self.assertEqual({'speedFwd': 5.0 / 3.6}, battle._local_physics)
         self.assertIsNone(battle._targeting_signature)
         battle._report_local_siege_edge.assert_called_once_with(
@@ -11460,14 +11587,14 @@ class BattleRuntimeContractTests(unittest.TestCase):
         entries = {
             1: types.SimpleNamespace(
                 level=8, tags=frozenset(('heavyTank',)),
-                name='ussr:heavy'),
+                name='ussr:R54_KV-5'),
             2: types.SimpleNamespace(
                 level=8, tags=frozenset(('mediumTank',)),
-                name='ussr:medium'),
+                name='ussr:R60_Object416'),
         }
         runtime.vehicles.g_list = types.SimpleNamespace(
             getList=lambda unused_nation_id: entries)
-        descriptor = _Descriptor('china:Ch22_113P')
+        descriptor = _Descriptor('ussr:R19_IS-3')
         descriptor.type.level = 8
         # The human reservation needs a usable same-class opponent in this
         # deliberately small catalogue, just as it does in the full client.
@@ -11493,8 +11620,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
         assignments = battle._bot_vehicle_assignments
         self.assertEqual(4, len(assignments))
-        self.assertIn('ussr:heavy', assignments.values())
-        self.assertIn('ussr:medium', assignments.values())
+        self.assertIn('ussr:R54_KV-5', assignments.values())
+        self.assertIn('ussr:R60_Object416', assignments.values())
         self.assertNotIn(descriptor.name, assignments.values())
         self.assertNotIn('_BOT_POOL_BY_TIER', vars(sys.modules[
             'gui.mods.offline_lan_0922.battle_runtime']))
@@ -11506,19 +11633,19 @@ class BattleRuntimeContractTests(unittest.TestCase):
         entries = {
             1: types.SimpleNamespace(
                 level=8, tags=frozenset(('heavyTank',)),
-                name='ussr:heavy'),
+                name='ussr:R54_KV-5'),
             2: types.SimpleNamespace(
                 level=8, tags=frozenset(('mediumTank',)),
-                name='ussr:medium'),
+                name='ussr:R60_Object416'),
             3: types.SimpleNamespace(
                 level=8, tags=frozenset(('AT-SPG',)),
-                name='ussr:td'),
+                name='ussr:R58_SU-101'),
         }
         runtime.vehicles.g_list = types.SimpleNamespace(
             getList=lambda unused_nation_id: entries)
-        first_descriptor = _Descriptor('ussr:first')
+        first_descriptor = _Descriptor('ussr:R107_LTB')
         first_descriptor.type.level = 8
-        second_descriptor = _Descriptor('ussr:second')
+        second_descriptor = _Descriptor('ussr:R98_T44_85M')
         second_descriptor.type.level = 8
         descriptors = {
             first_descriptor.name: first_descriptor,
@@ -12487,7 +12614,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'round_id': 1, 'map': '01_karelia',
             'bot_authority_id': -1, 'players': [], 'bots': []}
 
-        from gui.mods.offline_lan_0922.native_navigation_query import Oracle
         oracle = object()
 
         def bind_oracle(owner):
@@ -12496,7 +12622,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             self.assertIsNotNone(owner._avatar)
             return oracle
 
-        with mock.patch.object(Oracle, 'create', side_effect=bind_oracle) as create:
+        with mock.patch(_ORACLE, side_effect=bind_oracle) as create:
             self.assertTrue(battle.start({
                 'map': '01_karelia', 'vehicle': 'ussr:R11_MS-1',
                 'name': 'Worker', 'worker_mode': True}, start, client))
@@ -12509,7 +12635,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual('running', battle.state)
         # The role alone selects the presentation: compounds on the worker.
         self.assertIs(RemoteVehicleFactory, type(battle._remote_factory))
-        self.assertTrue(battle._bots._fixed_control)
         self.assertEqual(
             bot_runtime.WORKER_CONTROL_SECONDS,
             battle._bots._control_seconds)
@@ -12540,7 +12665,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             runtime.bigworld.callbacks.pop(0)()
         self.assertIsNone(battle._lobby_restore_token)
         start['round_id'] = 2
-        with mock.patch.object(Oracle, 'create', side_effect=bind_oracle):
+        with mock.patch(_ORACLE, side_effect=bind_oracle):
             self.assertTrue(battle.start({
                 'map': '01_karelia', 'vehicle': 'ussr:R11_MS-1',
                 'name': 'Worker', 'worker_mode': True}, start, client))
@@ -12746,8 +12871,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 'id': 11, 'team': 2, 'slot': 0, 'name': 'Enemy 1'}, {
                 'id': 12, 'team': 2, 'slot': 1, 'name': 'Enemy 2'}]}
 
-        from gui.mods.offline_lan_0922.native_navigation_query import Oracle
-        with mock.patch.object(Oracle, 'create', return_value=object()):
+        with mock.patch(_ORACLE, return_value=object()):
             self.assertTrue(battle.start({
                 'map': '01_karelia', 'vehicle': 'ussr:R11_MS-1',
                 'name': 'Worker', 'worker_mode': True}, start, client))
@@ -13386,9 +13510,10 @@ class BattleRuntimeContractTests(unittest.TestCase):
         selected = battle._bot_aim_point(source, target)
         self.assertAlmostEqual(2.5, selected['aim_position'][1])
 
-        bots = bot_runtime.BotRuntime(
+        bots = native_host.bot_runtime(self, bot_runtime.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), direct_launch_origin_probe=battle._bot_direct_launch_origin,
             direct_aim_point_probe=battle._bot_aim_point)
+        native_host.open_simulation(self, bots)
         solution = bots._local_ballistic_solution(source, target, descriptor, 0)
         self.assertIsNotNone(solution)
         self.assertAlmostEqual(2.5, solution['aim_position'][1])
@@ -14670,6 +14795,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         battle.client = types.SimpleNamespace(player_id=1)
+        battle._local_effective_params = _effective_params_snapshot()
         battle._avatar = runtime.bigworld.avatar
         entity = _Vehicle(10, _Descriptor(), _Vector(), (0, 0, 0),
                           {'health': 500})
@@ -15032,6 +15158,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             server_capabilities=(
                 battle_runtime_module.lan_protocol.
                 RAM_CONTACT_LEDGER_CAPABILITY,))
+        battle._local_effective_params = _effective_params_snapshot()
         battle._avatar = runtime.bigworld.avatar
         battle._server = types.SimpleNamespace(vehicle_id=10)
         battle._binding = mock.Mock()
@@ -15093,6 +15220,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         runtime.constants.VEHICLE_MISC_STATUS.DESTROYED_DEVICE_IS_REPAIRING = 17
         battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
+        battle._local_effective_params = _effective_params_snapshot()
         descriptor = _Descriptor()
         extra = types.SimpleNamespace(name='leftTrackHealth')
         descriptor.extrasDict = {'leftTrackHealth': extra}
@@ -15121,6 +15249,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             DESTROYED_DEVICE_IS_REPAIRING = 17
         battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
+        battle._local_effective_params = _effective_params_snapshot()
         descriptor = _Descriptor()
         extra = types.SimpleNamespace(name='leftTrackHealth')
         descriptor.extrasDict = {'leftTrackHealth': extra}
@@ -16588,7 +16717,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
             activateWhenStillSec=3.0),)
         battle._local_descriptor = descriptor
         battle._local_position = (0.0, 0.0, 0.0)
-        battle._garage_loadout = {'crew': (), 'equipments': ()}
         local = _Vehicle(
             10, descriptor, _Vector(), (0.0, 0.0, 0.0),
             {'health': 500})
@@ -16613,18 +16741,17 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._set_record_spot_visibility = mock.Mock()
         battle._publish_spotted_targets = mock.Mock()
 
-        # Exact #1513 factors include the still stereoscope.  The loadout law
-        # divides it out until the three-second stationary gate has elapsed.
-        factors = {
-            'circularVisionRadius': 1.06 * (1.25 / 1.1),
-        }
-        with mock.patch.object(
-                battle_runtime_module.loadout_law, 'attribute_factors',
-                return_value=factors):
-            runtime.bigworld.now = 10.0
-            self.assertFalse(battle._update_spotting(10.0, hud_only=True))
-            runtime.bigworld.now = 13.0
-            self.assertFalse(battle._update_spotting(13.0, hud_only=True))
+        # The accepted row keeps the still stereoscope apart from the crew
+        # factor; it applies only after the three-second stationary gate.
+        accepted = _effective_params_snapshot()
+        accepted['spotting'].update(
+            vision_factor=1.06, binocular_factor=1.25 / 1.1,
+            has_binoculars=True, binocular_delay=3.0)
+        battle._local_effective_params = accepted
+        runtime.bigworld.now = 10.0
+        self.assertFalse(battle._update_spotting(10.0, hud_only=True))
+        runtime.bigworld.now = 13.0
+        self.assertFalse(battle._update_spotting(13.0, hud_only=True))
 
         radii = [update['circularVisionRadius']
                  for update in battle._avatar.attr_updates]
@@ -17822,7 +17949,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
             update[0] == runtime.constants.ARENA_UPDATE.AVATAR_READY
             for update in avatar.arena_updates))
 
+    @_basic_support
     def test_copied_player_physics_pose_is_published_to_lan(self):
+        native_host.install(self)
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         client = _Client()
@@ -18159,6 +18288,30 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertIs(
             battle._local_matrix, battle._local_stabilised_matrix.a)
 
+    def test_hidden_worker_prepares_its_pose_without_a_player_row(self):
+        runtime = _runtime()
+        battle = with_runtime(BattleRuntime(), runtime)
+        battle.client = _Client()
+        battle.client._published_player_effective_params = {}
+        battle._avatar = runtime.bigworld.avatar
+        descriptor = _Descriptor()
+        entity = _Vehicle(
+            10, descriptor, _Vector(2, 3, 4), (0, 0, 0),
+            {'health': 500})
+        runtime.bigworld.entities[10] = entity
+        battle._server = types.SimpleNamespace(vehicle_id=10)
+        battle._local_position = (2.0, 3.0, 4.0)
+        battle._local_descriptor = descriptor
+
+        with self.assertRaisesRegex(
+                RuntimeError, 'player effective vehicle parameters'):
+            battle._prepare_local_presentation(entity)
+
+        battle._local_matrix = None
+        battle._worker_mode = True
+        self.assertTrue(battle._prepare_local_presentation(entity))
+        self.assertIsNone(battle._local_physics)
+
     def test_local_siege_waits_for_native_vehicle_enter_to_finish(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -18344,6 +18497,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(1.0, battle._local_autorotation_turn(
             entity, 0.0, tracks_blocked=False))
 
+    @_basic_support
     def test_limited_traverse_autorotation_uses_copied_traverse_physics(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -18388,7 +18542,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(0.0, step.call_args.args[2])
         self.assertEqual(0.0, battle._local_yaw)
 
+    @_basic_support
     def test_autorotation_closes_yaw_error_only_without_a_drive_command(self):
+        native_host.install(self)
         for throttle in (-1.0, -0.25, 0.0, 0.25, 1.0):
             for aim_yaw in (-0.75, 0.75):
                 with self.subTest(throttle=throttle, aim_yaw=aim_yaw):
@@ -18424,7 +18580,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
                         self.assertLess(abs(aim_yaw - battle._local_yaw),
                                         abs(aim_yaw))
 
+    @_basic_support
     def test_drowning_countdown_keeps_movement_until_the_vehicle_drowns(self):
+        native_host.install(self)
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         battle.client = _Client()
@@ -18454,6 +18612,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(0.0, battle._sender.forward)
 
     def test_player_pose_publication_preserves_thirty_hz_phase(self):
+        native_host.install(self)
         for frame_rate in (40, 45, 50, 60, 75, 120):
             runtime = _runtime()
             battle = with_runtime(BattleRuntime(), runtime)
@@ -19071,17 +19230,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
             diagnostic_totals=lambda: {
                 'alive_bot_ticks': 29,
                 'suspension_param_failures': 2,
-                'visibility_queue_depth': 3,
-                'visibility_queue_max_depth': 8,
-                'visibility_oldest_stale_age_ms': 400,
-                'visibility_oldest_stale_max_age_ms': 900,
-                'visibility_admitted': 10,
-                'visibility_completed': 8,
-                'visibility_deferred': 4,
-                'visibility_selected_services': 3,
-                'visibility_fire_services': 2,
-                'visibility_new_services': 4,
-                'visibility_ordinary_services': 1,
                 'shot_lane_pending_pairs': 31,
                 'shot_lane_pending_max_pairs': 404,
                 'shot_lane_oldest_due_age_ms': 200,
@@ -19109,11 +19257,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(29, sample['alive_bot_ticks'])
         self.assertEqual(
             2, sample['bot_diagnostics']['suspension_param_failures'])
-        self.assertEqual(
-            3, sample['bot_diagnostics']['visibility_queue_depth'])
-        self.assertEqual(
-            900, sample['bot_diagnostics'][
-                'visibility_oldest_stale_max_age_ms'])
         self.assertEqual(
             31, sample['bot_diagnostics']['shot_lane_pending_pairs'])
         self.assertEqual(
@@ -19782,26 +19925,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual((296.49, 0.0, 0.0), battle._local_position)
         self.assertEqual('arena', battle._local_motion_kinds)
 
-    def test_rotation_interval_bbox_covers_every_intermediate_hull_corner(self):
-        bbox = ((-1.7, -0.2, -3.1), (1.4, 1.4, 3.8))
-        half_angle = 0.23
-
-        swept = battle_runtime_module._destructible_rotation_interval_bbox(
-            bbox, half_angle)
-
-        for sample in range(101):
-            angle = -half_angle + 2.0 * half_angle * sample / 100.0
-            cosine = math.cos(angle)
-            sine = math.sin(angle)
-            for local_x in (bbox[0][0], bbox[1][0]):
-                for local_z in (bbox[0][2], bbox[1][2]):
-                    midpoint_x = cosine * local_x + sine * local_z
-                    midpoint_z = -sine * local_x + cosine * local_z
-                    self.assertLessEqual(swept[0][0], midpoint_x)
-                    self.assertGreaterEqual(swept[1][0], midpoint_x)
-                    self.assertLessEqual(swept[0][2], midpoint_z)
-                    self.assertGreaterEqual(swept[1][2], midpoint_z)
-
     def test_pose_sweep_retains_crush_tokens_before_and_with_hard_slice(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -20051,6 +20174,50 @@ class BattleRuntimeContractTests(unittest.TestCase):
         body_reader.assert_not_called()
         probe.assert_not_called()
 
+    def test_disabled_destructibles_still_recast_the_static_world(self):
+        runtime = _runtime()
+        battle = with_runtime(BattleRuntime(), runtime)
+        battle._avatar = runtime.bigworld.avatar
+        battle._local_pitch = battle._local_roll = 0.0
+        battle._destructibles = None
+        body_bbox = ((-1.7, -0.4, -3.5), (1.7, 1.8, 3.2), None)
+
+        with mock.patch(
+                'gui.mods.offline_lan_0922.destructibles_sensor.'
+                '_vehicle_body_bbox', return_value=body_bbox), \
+                mock.patch(
+                    'gui.mods.offline_lan_0922.battle_runtime.'
+                    'world_collision.check_horizontal_collision') as probe:
+            # Without a static recast there is no replacement BSP to find.
+            self.assertTrue(battle._native_world_rotation_is_clear(
+                (2.0, 3.0, 4.0), 0.0, 0.08, _Descriptor()))
+            probe.assert_not_called()
+            # A wreck turn still meets the static world.
+            probe.return_value = 'hard'
+            self.assertFalse(battle._native_world_rotation_is_clear(
+                (2.0, 3.0, 4.0), 0.0, 0.08, _Descriptor(),
+                include_static=True))
+        self.assertTrue(probe.called)
+        self.assertEqual('hard', battle._local_motion_status)
+
+    def test_a_body_without_a_box_cannot_prove_a_turn_clear(self):
+        runtime = _runtime()
+        battle = with_runtime(BattleRuntime(), runtime)
+        battle._avatar = runtime.bigworld.avatar
+        battle._local_pitch = battle._local_roll = 0.0
+        battle._destructibles = types.SimpleNamespace(
+            native_replacement_bsp_active=lambda: True,
+            _vehicle_body_bbox=lambda unused: None)
+
+        with mock.patch(
+                'gui.mods.offline_lan_0922.battle_runtime.'
+                'world_collision.check_horizontal_collision') as probe:
+            self.assertFalse(battle._native_world_rotation_is_clear(
+                (2.0, 3.0, 4.0), 0.0, 0.08, _Descriptor()))
+        probe.assert_not_called()
+        self.assertEqual('hard', battle._local_motion_status)
+        self.assertEqual('world', battle._local_motion_kinds)
+
     def test_bot_pivot_recasts_damaged_bsp_with_authoritative_pose(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -20246,7 +20413,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._local_position = (2.0, 3.0, 4.0)
         battle._local_yaw = 0.0
         battle._local_descriptor = entity.typeDescriptor
-        battle._local_physics = _effective_params_snapshot()['physics']
+        battle._local_effective_params = _descriptor_effective_params(
+            entity.typeDescriptor)
         battle._attach_local_presentation()
         battle._destructibles = types.SimpleNamespace(
             _vehicle_body_bbox=lambda unused_descriptor:
@@ -20309,6 +20477,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
     def test_player_pivot_sends_tree_and_catalog_contacts_before_yaw_advance(
             self):
+        native_host.install(self)
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         battle.client = _Client()
@@ -20332,6 +20501,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._local_position = (2.0, 3.0, 4.0)
         battle._local_yaw = 0.0
         battle._local_descriptor = entity.typeDescriptor
+        battle._local_effective_params = _descriptor_effective_params(
+            entity.typeDescriptor)
         battle._attach_local_presentation()
         token = ((22, 37, None),)
         tree_token = ((22, 38, None),)
@@ -20423,7 +20594,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._local_position = (2.0, 3.0, 4.0)
         battle._local_yaw = 0.0
         battle._local_descriptor = entity.typeDescriptor
-        battle._local_physics = _effective_params_snapshot()['physics']
+        battle._local_effective_params = _descriptor_effective_params(
+            entity.typeDescriptor)
         battle._attach_local_presentation()
 
         def proposal(unused_space, unused_position, unused_yaw,
@@ -21353,6 +21525,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         clear_prediction.assert_not_called()
 
     def test_drive_sends_new_destructible_before_advancing_safe_pose(self):
+        native_host.install(self)
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         battle.client = _Client()
@@ -21465,6 +21638,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
     def test_drive_retries_irreversible_contact_after_immediate_send_failure(
             self):
+        native_host.install(self)
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         battle.client = _Client()
@@ -22121,7 +22295,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
-        bots = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        bots = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         bots.states = {11: {
             'movement_dir': 1, 'rotation_dir': 0,
             'airborne': False,
@@ -22396,6 +22570,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(0.0, turn.call_args[0][1])
         self.assertEqual(0.0, turn.call_args.kwargs['drive_intent'])
 
+    @_basic_support
     def test_siege_request_locks_drive_until_ack_but_keeps_world_physics(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -22503,6 +22678,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual(1.0, traverse.call_args[0][2])
         self.assertEqual(1.0, traverse.call_args.kwargs['drive_intent'])
 
+    @_basic_support
     def test_yellow_tracks_keep_full_local_drive_and_traverse(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -22564,6 +22740,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertFalse(drive.call_args[0][8])
         self.assertEqual(0.0, turn.call_args[0][2])
 
+    @_basic_support
     def test_live_critical_factors_scale_throttle_and_traverse(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -22614,7 +22791,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._local_position = (2.0, 3.0, 4.0)
         battle._local_yaw = -1.606
         battle._local_descriptor = entity.typeDescriptor
-        battle._gun_state = gun_mechanics.GunState(entity.typeDescriptor)
+        battle._gun_state = gun_mechanics.GunState(
+            entity.typeDescriptor, _GUN_LOADOUT,
+            ammo_layout=_ammo(entity.typeDescriptor))
         camera = battle._avatar.inputHandler.\
             _AvatarInputHandler__curCtrl.camera
         stale_matrix = camera.vehicleMProv
@@ -22744,7 +22923,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
                           {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
-        battle._gun_state = gun_mechanics.GunState(entity.typeDescriptor)
+        battle._gun_state = gun_mechanics.GunState(
+            entity.typeDescriptor, _GUN_LOADOUT,
+            ammo_layout=_ammo(entity.typeDescriptor))
         battle._config = {
             'prebattleCountdownSeconds': 15.0,
             'battleDurationSeconds': 900.0,
@@ -22956,6 +23137,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._server = types.SimpleNamespace(vehicle_id=10)
         battle._local_position = (2.0, 3.0, 4.0)
         battle._local_descriptor = entity.typeDescriptor
+        battle._local_effective_params = _descriptor_effective_params(
+            entity.typeDescriptor)
         battle._attach_local_presentation()
         handler = battle._avatar.inputHandler
         calculator = handler.steadyVehicleMatrixCalculator
@@ -23273,6 +23456,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
         battle._local_position = (2.0, 3.0, 4.0)
+        battle._local_effective_params = _descriptor_effective_params(
+            entity.typeDescriptor)
 
         battle._attach_local_presentation()
         provider = battle._avatar._PlayerAvatar__ownVehicleStabMProv
@@ -23594,7 +23779,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertFalse(enemy.model.visible)
         self.assertTrue(enemy.model.visibleAttachments)
 
+    @_basic_support
     def test_native_reverse_sample_preserves_yaw_component_order(self):
+        native_host.install(self)
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         client = _Client()
@@ -23630,6 +23817,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertAlmostEqual(yaw, direction.z)
 
     def test_local_pose_tracks_successive_copied_physics_steps(self):
+        native_host.install(self)
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
         client = _Client()
@@ -23653,6 +23841,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertGreater(battle._local_position[2], first_z)
         self.assertEqual([], entity.teleports)
 
+    @_basic_support
     def test_copied_integrator_owns_player_collision_and_vertical_motion(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -24854,8 +25043,11 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._terrain_support = mock.Mock(return_value=(0.0, 0.0))
+        descriptor = _Descriptor()
+        # Hull bottom at the chassis origin: no ground clearance for springs.
+        descriptor.chassis.hullPosition = _Vector(0.0, 0.2, 0.0)
         entity = _Vehicle(
-            10, _Descriptor(), _Vector(), (0, 0, 0), {'health': 500})
+            10, descriptor, _Vector(), (0, 0, 0), {'health': 500})
 
         position = battle._update_vertical_motion(
             entity, (0.0, 0.0, 0.0), 0.0, 0.04)
@@ -25090,6 +25282,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             battle._terrain_support(
                 (0.0, 0.0, 0.0), 0.0, _Descriptor(), maximum_y=0.62))
 
+    @_basic_support
     def test_trench_upper_support_does_not_rollback_clear_horizontal_drive(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -25126,6 +25319,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             0.62,
             battle._terrain_support.call_args_list[1].kwargs['maximum_y'])
 
+    @_basic_support
     def test_first_streamed_ground_snaps_spawn_without_fall_damage(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -25142,6 +25336,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertFalse(battle._local_airborne)
         self.assertEqual(500, entity.health)
 
+    @_basic_support
     def test_first_ground_support_rise_is_still_a_spawn_snap(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -25157,6 +25352,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertTrue(battle._local_fall_armed)
         self.assertFalse(battle._local_support_rise_blocked)
 
+    @_basic_support
     def test_grounded_hull_uses_real_gap_for_remote_edge_support(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -25189,6 +25385,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertEqual((0.0, 0.0, 0.0), position)
         self.assertFalse(battle._local_airborne)
 
+    @_basic_support
     def test_high_speed_cliff_pitch_does_not_snap_to_lower_ground(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -25227,6 +25424,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                     self.assertFalse(battle._local_airborne)
                     self.assertAlmostEqual(ground, position[1])
 
+    @_basic_support
     def test_armed_ledge_fall_only_queues_an_impact_observation(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -25707,7 +25905,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertLess(uphill, 0.0)
         # A parkable descent now brakes on coast like the flat, so the sign
         # contract shows through gravity's offset against the brake share.
-        params = dict(vehicle_physics._DEFAULTS)
+        params = bot_descriptor_resolvers.drive_params()
         flat = vehicle_physics.longitudinal_step(
             params, 5.0, 0.0, False, 0.0, 0.1)
         self.assertGreater(vehicle_physics.longitudinal_step(
@@ -28138,44 +28336,6 @@ class BattleRuntimeContractTests(unittest.TestCase):
         # six blocked target checkpoints. Open rays short-circuit sooner.
         self.assertEqual([18] * 10, per_update)
 
-    def test_the_client_casts_the_hidden_worker_authority_ray(self):
-        runtime = _runtime()
-        battle = with_runtime(BattleRuntime(), runtime)
-        battle._avatar = runtime.bigworld.avatar
-        rays = []
-
-        def collide(unused_space, start, end, mask, *filters):
-            rays.append(((start.x, start.y, start.z),
-                         (end.x, end.y, end.z), mask, len(filters)))
-            return None
-
-        runtime.bigworld.wg_collideSegment = collide
-        observer = _Descriptor()
-        target = _Descriptor()
-        target.computeBaseInvisibility = lambda *unused: (0.0, 0.0)
-        observer_position = (0.0, 1.0, 0.0)
-        target_position = (250.0, 3.0, 0.0)
-
-        battle._records = {'bot:11': {'engine_id': 11},
-                           'player:12': {'engine_id': 12}}
-        battle._server_entity = lambda identity: types.SimpleNamespace(
-            typeDescriptor=observer if identity == 11 else target)
-
-        battle._bot_visibility(
-            {'id': 11, 'x': observer_position[0], 'y': observer_position[1],
-             'z': observer_position[2]},
-            {'kind': 'human', 'network_id': 12, 'position': target_position})
-        battle._spot_line_of_sight(
-            (observer_position, observer, None), target_position,
-            target, False, False)
-
-        # One ray each, same endpoints: a client ray that reached further than
-        # the worker's would draw an enemy the authority never spotted.
-        self.assertEqual(2, len(rays))
-        self.assertEqual(rays[0], rays[1])
-        self.assertEqual(((0.0, 3.0, 0.0), (250.0, 5.0, 0.0), 128, 0),
-                         rays[0])
-
     def test_a_spotting_ray_carries_one_prepared_broken_skin_filter(self):
         runtime = _runtime()
         battle = with_runtime(BattleRuntime(), runtime)
@@ -28199,10 +28359,10 @@ class BattleRuntimeContractTests(unittest.TestCase):
         source = {'x': 0.0, 'y': 0.0, 'z': 0.0}
         target = {'position': (200.0, 0.0, 0.0)}
 
-        battle._bot_visibility(source, target)
-        battle._bot_visibility(source, target)
+        battle._spot_geometry(source, target)
+        battle._spot_geometry(source, target)
         clock[0] += battle_runtime_module.SIGHT_COLLISION_FILTER_SECONDS
-        battle._bot_visibility(source, target)
+        battle._spot_geometry(source, target)
 
         # A destroyed fence keeps its native skin all round, so every ray
         # carries the filter; preparing one per ray would cost more than the
@@ -28225,7 +28385,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             sight_collision_filter=lambda: keep,
             collide_sight_segment=recast, report_sight_contact=report)
 
-        self.assertTrue(battle._bot_visibility(
+        self.assertTrue(battle._spot_geometry(
             {'position': (0.0, 0.0, 0.0)},
             {'position': (100.0, 0.0, 0.0)})['line_of_sight'])
         self.assertEqual(1, recast.call_count)
@@ -28233,6 +28393,31 @@ class BattleRuntimeContractTests(unittest.TestCase):
             self.assertIs(keep, args.args[3])
             self.assertIs(runtime.bigworld.wg_collideSegment, args.args[4])
         report.assert_not_called()
+
+    def test_unavailable_native_sight_fails_the_frame_without_python_sight(self):
+        # The native visibility map rejects its input: no service opens.
+        from gui.mods.offline_lan_0922 import battle_visibility
+        backend = native_fake.install(self)
+        battle = object.__new__(BattleRuntime)
+        battle._foliage = None
+        battle._generation = 3
+        battle._bots = types.SimpleNamespace(round_id=7)
+        battle._avatar = types.SimpleNamespace(spaceID=1)
+        battle._native_visibility = None
+        battle._native_visibility_owner = None
+        battle._spot_geometry = mock.Mock(
+            side_effect=AssertionError('Python sight is gone'))
+        control = types.SimpleNamespace(
+            runtime=types.SimpleNamespace(sight_owner=battle),
+            _visibility_frontier=None)
+        for unused in range(2):
+            with self.assertRaisesRegex(
+                    RuntimeError, 'native sight frontier unavailable'):
+                battle_visibility.bind_visibility(control)
+        # The control frame fails; the next frame tries to open the service
+        # again.
+        self.assertEqual(2, backend.calls['vis_open'])
+        self.assertIsNone(battle._native_visibility)
 
     def test_spotting_uses_descriptor_camouflage_and_shot_factor(self):
         runtime = _runtime()
@@ -28255,8 +28440,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
             sight, target_position, target, False, False))
         self.assertTrue(battle._spot_line_of_sight(
             sight, target_position, target, False, True))
-        # VehicleDescrCrew._processSkills: 0.57 with no camouflage skill.
-        self.assertAlmostEqual(0.57, crew_factors[0][0])
+        # The harness has no #1513 factor chain, so the bare descriptor rule
+        # passes a crew camouflage factor of 1.0.
+        self.assertAlmostEqual(1.0, crew_factors[0][0])
         self.assertIsNone(crew_factors[0][1])
 
     def test_damaged_optics_and_crew_reduce_observer_view_range(self):
@@ -28558,7 +28744,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._avatar = runtime.bigworld.avatar
         battle._server = types.SimpleNamespace(vehicle_id=10)
         battle._sender = _LANInputSender(battle)
-        battle._gun_state = gun_mechanics.GunState(descriptor)
+        battle._gun_state = gun_mechanics.GunState(
+            descriptor, _GUN_LOADOUT, ammo_layout=_ammo(descriptor))
         battle._gun_state.reload_time = 1.25
         battle._gun_state.reload_duration = 1.5
         battle._gun_state.clip = 0
@@ -30505,6 +30692,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                           {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
+        battle._local_effective_params = _effective_params_snapshot()
         battle._garage_loadout_snapshot()
         battle._garage_loadout['shells'] = {101: 999999}
 
@@ -30537,6 +30725,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             10, _Descriptor(), _Vector(), (0, 0, 0), {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
+        battle._local_effective_params = _effective_params_snapshot()
 
         battle._ammo_tick()
         battle._ammo_tick()
@@ -30562,6 +30751,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._avatar = runtime.bigworld.avatar
         battle._server = types.SimpleNamespace(vehicle_id=10)
         battle._sender = mock.Mock()
+        battle._local_effective_params = _effective_params_snapshot()
         runtime.bigworld.entities[10] = _Vehicle(
             10, _Descriptor(), _Vector(), (0, 0, 0), {'health': 500})
 
@@ -30589,6 +30779,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 return 0.25
 
         runtime.bigworld.avatar.gunRotator = ReadOnlyGunRotator()
+        battle._local_effective_params = _effective_params_snapshot()
 
         battle._ammo_tick()
 
@@ -30605,16 +30796,18 @@ class BattleRuntimeContractTests(unittest.TestCase):
                           {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
+        accepted = _effective_params_snapshot()
+        accepted['loadout'].update(dispersion_factor=0.9, aim_time_factor=0.8)
+        battle._local_effective_params = accepted
 
         battle._ammo_tick()
 
         targeting = runtime.bigworld.avatar.targeting
-        crew_multiplier = 1.0 / (0.57 + 0.0043 * 110.0)
-        self.assertAlmostEqual(crew_multiplier, targeting[4])
+        self.assertAlmostEqual(0.9, targeting[4])
         self.assertEqual(0.1, targeting[5])
         self.assertEqual(0.14, targeting[6])
         self.assertEqual(0.14, targeting[7])
-        self.assertAlmostEqual(crew_multiplier, targeting[8])
+        self.assertAlmostEqual(descriptor.gun.aimingTime * 0.8, targeting[8])
 
     def test_damaged_turret_rotator_scales_native_traverse_speed(self):
         runtime = _runtime()
@@ -30626,6 +30819,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
                           {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
+        accepted = _effective_params_snapshot()
+        accepted['loadout']['crew_factor'] = 1.1
+        battle._local_effective_params = accepted
 
         def factor(unused_entity, stat):
             return 0.5 if stat == 'turret_speed' else 1.0
@@ -30638,7 +30834,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         # updateTargetingInfo takes the final speed, so the gunner factor is
         # applied on top of the damage factor.
         self.assertAlmostEqual(
-            descriptor.turret.rotationSpeed * 0.5 * (0.57 + 0.0043 * 110.0),
+            descriptor.turret.rotationSpeed * 0.5 * 1.1,
             runtime.bigworld.avatar.targeting[2])
 
     def test_ammo_rack_penalty_rescales_the_current_reload_progress(self):
@@ -30652,7 +30848,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             10, descriptor, _Vector(), (0, 0, 0), {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
-        state = gun_mechanics.GunState(descriptor)
+        state = gun_mechanics.GunState(
+            descriptor, _GUN_LOADOUT, ammo_layout=_ammo(descriptor))
         state.reload = 4.0
         state.clip = 0
         state.reload_time = 2.0
@@ -30697,6 +30894,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                           {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
+        battle._local_effective_params = _effective_params_snapshot()
 
         battle._ammo_tick()
 
@@ -30733,7 +30931,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             state = gun_mechanics.GunState(
                 descriptor,
                 battle_runtime_module.loadout_law.modifiers(
-                    descriptor, factors=client_factors))
+                    descriptor, factors=client_factors),
+                ammo_layout=_ammo(descriptor))
             entity = _Vehicle(
                 10, descriptor, _Vector(), (0, 0, 0), {'health': 500})
 
@@ -30754,6 +30953,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
                           {'health': 500})
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
+        accepted = _effective_params_snapshot()
+        accepted['loadout']['gun_rotation_factor'] = 1.2
+        battle._local_effective_params = accepted
 
         battle._ammo_tick()
         battle._ammo_tick()
@@ -30764,8 +30966,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         battle._ammo_tick()
         self.assertEqual(2, len(runtime.bigworld.avatar.targeting_updates))
         self.assertAlmostEqual(
-            0.75 * (0.57 + 0.0043 * 110.0),
-            runtime.bigworld.avatar.targeting_updates[-1][3])
+            0.75 * 1.2, runtime.bigworld.avatar.targeting_updates[-1][3])
 
     def test_ammo_tick_keeps_local_marker_and_native_dispersion(self):
         runtime = _runtime()
@@ -30778,6 +30979,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         runtime.bigworld.entities[10] = entity
         battle._server = types.SimpleNamespace(vehicle_id=10)
         battle.client = types.SimpleNamespace(player_id=1, authority_epoch=4)
+        battle._local_effective_params = _effective_params_snapshot()
         battle._start_message = {'round_id': 7}
         battle._last_snapshot = {
             'round_id': 7, 'authority_epoch': 4,
@@ -30946,7 +31148,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
         params = fixtures.effective_params()
         params['equipment'] = [battle._equipment_state[0].contract]
-        state = fixtures.BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = fixtures.BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = state.add_player(
             fixtures._Connection(), ('127.0.0.1', 2000),
             fixtures._hello(params))
@@ -32746,7 +32948,13 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
     @staticmethod
     def _pending_manifest_outbox(payload, round_id=7, authority_id=-1):
-        outbox = bot_runtime.BotRuntime(authority_id, **bot_descriptor_resolvers.resolvers())
+        built = []
+        outbox = bot_runtime.BotRuntime(
+            authority_id, **bot_descriptor_resolvers.resolvers(),
+            **bot_descriptor_resolvers.probes(),
+            **bot_descriptor_resolvers.composed_probes(built),
+            baked_graph=bot_descriptor_resolvers.navigation_graph('01_karelia'))
+        built.append(outbox)
         outbox.round_id = round_id
         outbox.authority_id = authority_id
         outbox._pending_manifest = copy.deepcopy(payload)
@@ -33041,10 +33249,29 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 self.assertEqual(
                     0.0, battle._bot_manifest_retry_deadline)
 
+    def _native_launch_outbox(self, bot_ids=(11,)):
+        """A Bot outbox whose Bots are installed in the native weapon store."""
+        import test_port_0922_bot_runtime as bot_tests
+        fixture = bot_tests.BotRuntimeTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        fixture.runtime.battle_start(dict(fixture.start, bots=[
+            {'id': bot_id, 'team': 2, 'slot': slot, 'name': 'Bot %d' % bot_id}
+            for slot, bot_id in enumerate(bot_ids)]))
+        return fixture.runtime
+
+    @staticmethod
+    def _bot_launch(bot_id, fire_seq, shot_yaw=0.0):
+        """A complete physical launch record from the production builder."""
+        return bot_runtime._local_launch_record(dict(
+            id=bot_id, fire_seq=fire_seq, shot_yaw=shot_yaw, shot_pitch=0.0,
+            x=0.0, y=0.0, z=0.0, yaw=0.0, pitch=0.0, roll=0.0,
+            profile={'class_tag': 'mediumTank'}), fire_seq * 1000)
+
     def test_bot_launch_outbox_survives_bot_state_enqueue_failure(self):
         battle = with_runtime(BattleRuntime(), _runtime())
-        outbox = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-        launch = {'id': 11, 'fire_seq': 1, 'shot_yaw': 0.25}
+        outbox = self._native_launch_outbox()
+        launch = self._bot_launch(11, 1, shot_yaw=0.25)
         self.assertTrue(outbox._queue_pending_launch(launch))
         launch['shot_yaw'] = 1.0
         battle._bots = outbox
@@ -33075,11 +33302,10 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
     def test_bot_launch_outbox_retries_from_first_failed_launch(self):
         battle = with_runtime(BattleRuntime(), _runtime())
-        outbox = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        outbox = self._native_launch_outbox()
         for fire_seq in (1, 2, 3):
-            self.assertTrue(outbox._queue_pending_launch({
-                'id': 11, 'fire_seq': fire_seq,
-            }))
+            self.assertTrue(outbox._queue_pending_launch(
+                self._bot_launch(11, fire_seq)))
         battle._bots = outbox
         outbox.authority_id = 1
         battle._send_bot_message = mock.Mock(return_value=True)
@@ -33131,11 +33357,10 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
     def test_bot_launch_failure_blocks_only_that_shooters_tail(self):
         battle = with_runtime(BattleRuntime(), _runtime())
-        outbox = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        outbox = self._native_launch_outbox((11, 12))
         for bot_id, fire_seq in ((11, 1), (11, 2), (12, 1)):
-            self.assertTrue(outbox._queue_pending_launch({
-                'id': bot_id, 'fire_seq': fire_seq,
-            }))
+            self.assertTrue(outbox._queue_pending_launch(
+                self._bot_launch(bot_id, fire_seq)))
         battle._bots = outbox
         outbox.authority_id = 1
         battle._send_bot_message = mock.Mock(return_value=True)
@@ -33187,7 +33412,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
 
     def test_malformed_frozen_bot_launch_fails_the_worker_boundary(self):
         battle = with_runtime(BattleRuntime(), _runtime())
-        battle._bots = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        battle._bots = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         battle._send_bot_message = mock.Mock(return_value=True)
         battle._launch_bot_projectile = mock.Mock()
 
@@ -33563,8 +33788,13 @@ class BattleRuntimeContractTests(unittest.TestCase):
             bots._probe_started = lambda: None
             bots._probe_finished = lambda index, started: None
             bots._physics_ground_probe = lambda x, z, hint: 2.0
-            bots._physics_ground_limit_probe = None
-            bots._turret_motion_probe = None
+            # BattleRuntime layers the same support column and always passes
+            # a turret sweep; this flat world has no turret obstacle.
+            bots._physics_ground_limit_probe = (
+                lambda x, z, hint, maximum, bots=bots:
+                bot_descriptor_resolvers.layered_ground(
+                    bots._physics_ground_probe, x, z, hint, maximum))
+            bots._turret_motion_probe = lambda *unused: True
             bots.set_camera_position((0.0, 0.0, 0.0))
             for step in range(20):
                 state['x'] += 0.5
@@ -33671,7 +33901,9 @@ class StunStateTests(unittest.TestCase):
         battle._server = types.SimpleNamespace(vehicle_id=10)
         battle._projectile_server_time_ms = 15000
         battle._projectile_server_local_time = 100.0
-        battle._gun_state = gun_mechanics.GunState(entity.typeDescriptor)
+        battle._gun_state = gun_mechanics.GunState(
+            entity.typeDescriptor, _GUN_LOADOUT,
+            ammo_layout=_ammo(entity.typeDescriptor))
         battle._gun_state.reload = 10.0
         battle._gun_state.reload_duration = 10.0
         battle._gun_state.reload_time = 6.0

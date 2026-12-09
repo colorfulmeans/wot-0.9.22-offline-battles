@@ -6,6 +6,11 @@ from gui.mods.offline_lan_0922 import arena_boundary as boundary
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
 import test_port_0922_bot_runtime as fixture
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class BoundaryPolicyTests(unittest.TestCase):
@@ -68,7 +73,7 @@ class BoundaryPolicyTests(unittest.TestCase):
         bad=(start,(-20.,0.,60.),(20.,0.,60.),goal)
         nav.paths[key]=bad;nav.path_times[key]=0.
         nav.path_hull_revisions[key]=nav.grid.static_hull_revision
-        unused,path=nav._path(('route',1,'road',0),start,goal,1.,())
+        unused,path=nav._path(('route',1,'road',0),start,goal,1.)
         self.assertNotEqual(bad,path)
         self.assertTrue(path)
         self.assertTrue(all(not nav.bot_segment_penalized(7,a,b,1.) for a,b in zip(path,path[1:])))
@@ -80,9 +85,9 @@ class BoundaryPolicyTests(unittest.TestCase):
                             for edge in nav.grid._edge_keys_for_segment(start,end)))
         self.assertFalse(nav.bot_segment_penalized(7,start,end,0.))
         nav._boundary_actor=7
-        key,path=nav._path(('route',1,'edge',0),start,end,0.,())
+        key,path=nav._path(('route',1,'edge',0),start,end,0.)
         self.assertEqual((start,end),path)
-        self.assertIs(path,nav._path(('route',1,'edge',0),start,end,1.,())[1])
+        self.assertIs(path,nav._path(('route',1,'edge',0),start,end,1.)[1])
 
     def test_final_outward_guard_replans_the_invalid_leg_once(self):
         harness=fixture.BotRuntimeTests();harness.setUp()

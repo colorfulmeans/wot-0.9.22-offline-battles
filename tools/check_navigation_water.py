@@ -48,6 +48,13 @@ def main():
             assert all(v&after['links'][i]==v for i,v in enumerate(before['links']))
             changed=[i for i in range(len(after['heights_mm'])) if any(
                 before[k][i]!=after[k][i] for k in ('heights_mm','links','hazards'))]
+            recorded=set(receipt['changed_indices'])
+            # tools/rebake_local_mesh_hazards.py later added water or edge bits
+            # on local samples with neither a height nor a hazard bit.
+            changed=[i for i in changed if i in recorded or not (
+                after is not new and before['heights_mm'][i] is None and
+                after['heights_mm'][i] is None and before['links'][i]==after['links'][i] and
+                not before['hazards'][i] and after['hazards'][i] in (1,2))]
             assert changed==receipt['changed_indices'],(path.stem,'incomplete change receipt')
         cases=set()
         # Check every segment of the built-in Default rows, class rows included.

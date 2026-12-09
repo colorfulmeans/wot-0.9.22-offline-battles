@@ -5,6 +5,12 @@ from unittest import mock
 
 from test_port_0922_driver_arrival import BotAdapter, vehicle_physics
 from test_port_0922_server_bot_ai import BotPlanner, _bot, _route, _state
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class InitialNavigationHandoffTests(unittest.TestCase):
@@ -34,7 +40,7 @@ class InitialNavigationHandoffTests(unittest.TestCase):
         for slot in range(15):
             adapter = BotAdapter('airfield', 1)
             state = self.state(slot=slot, yaw=.6)
-            params = dict(vehicle_physics._DEFAULTS, rotSpd=.5)
+            params = bot_descriptor_resolvers.drive_params(rotSpd=.5)
             omega = 0.
             commands = []
             for unused in range(150):

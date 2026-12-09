@@ -18,9 +18,6 @@ VEHICLE_AOI_HYSTERESIS_MARGIN = 5.0
 # Use its no-skill guaranteed-disappearance bound so deterministic LAN peers
 # never hide a target earlier than the retail rule allowed.
 SPOT_MEMORY_SECONDS = 10.0
-# ``gunner_rancorous`` extends the ordinary visibility lease by two seconds
-# while its living carrier keeps the target inside the five-degree sector.
-DESIGNATED_SPOT_MEMORY_SECONDS = SPOT_MEMORY_SECONDS + 2.0
 # The trained Designated Target directive extends memory by four seconds.
 MAX_SPOT_MEMORY_SECONDS = SPOT_MEMORY_SECONDS + 4.0
 LAST_EFFORT_SECONDS = 2.0
@@ -59,10 +56,6 @@ def clamp(value, minimum, maximum):
 	return max(float(minimum), min(float(maximum), float(value)))
 
 
-# optional_devices.xml gives both situational devices activateWhenStillSec 3.0.
-STILL_DEVICE_DELAY_SECONDS = 3.0
-
-
 def effective_view_range(base_range, misc_factor=1.0, crew_factor=1.0,
 		binocular_factor=1.0, binocular_active=False):
 	"""#1513 ``utils.getCircularVisionRadius`` with the still device gated.
@@ -78,16 +71,6 @@ def effective_view_range(base_range, misc_factor=1.0, crew_factor=1.0,
 	if binocular_active:
 		result *= max(1.0, float(binocular_factor or 1.0))
 	return max(PROXIMITY_SPOT_DISTANCE, result)
-
-
-def base_camouflage(moving_base, still_base, crew_factor=0.57,
-		invisibility_factor=1.0, paint_bonus=0.0):
-	"""Reproduce #1513 VehicleDescr.computeBaseInvisibility composition."""
-	factor = (max(0.0, float(crew_factor or 0.0)) *
-		max(0.0, float(invisibility_factor or 0.0)))
-	bonus = max(0.0, float(paint_bonus or 0.0))
-	return (max(0.0, float(moving_base or 0.0)) * factor + bonus,
-		max(0.0, float(still_base or 0.0)) * factor + bonus)
 
 
 def effective_camouflage(base_pair, moving=False, additive=0.0,

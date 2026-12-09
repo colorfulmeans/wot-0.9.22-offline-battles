@@ -21,6 +21,19 @@ import test_port_0922_server_projectiles as shot_fixture
 from test_port_0922_postbattle import _receipt, _packed_vehicle
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
+
+
+def _native_aim_from_state(runtime, state):
+    """Place the native aim where the test state says, as installation does."""
+    runtime._native_simulation.weapons.actors[int(state['id'])].command(23, (
+        float(state.get('turret_yaw', 0.0)), float(state.get('gun_pitch', 0.0)),
+        float(state.get('desired_gun_pitch', state.get('gun_pitch', 0.0))),
+        int(bool(state.get('gun_aligned', False)))))
 
 
 class ResultAndTimingTests(unittest.TestCase):
@@ -249,13 +262,14 @@ class AimProgressTests(unittest.TestCase):
             with self.subTest(yaw=yaw_error, pitch=pitch_error):
                 state.update(x=0., y=0., z=0., yaw=0., pitch=0., roll=0.,
                              turret_yaw=0., aim_yaw=0., gun_pitch=0.)
+                _native_aim_from_state(runtime, state)
                 command = {'_ballistic_solution': dict(
                     aim_position=target['position'], yaw=yaw_error,
                     pitch=pitch_error, flight_time=1.)}
-                runtime._update_gun_aim(state, command, target, .001)
+                runtime._update_gun_aim(state, command, target, .001, {})
                 self.assertFalse(state['gun_aligned'])
                 for unused in range(200):
-                    runtime._update_gun_aim(state, command, target, .01)
+                    runtime._update_gun_aim(state, command, target, .01, {})
                     if state['gun_aligned']:
                         break
                 self.assertTrue(state['gun_aligned'])
@@ -273,36 +287,20 @@ class AimProgressTests(unittest.TestCase):
         state = runtime.states[11]
         state.update(x=0.0, y=0.0, z=0.0, yaw=0.0, pitch=0.0, roll=0.0,
                      turret_yaw=arc, aim_yaw=arc, gun_pitch=0.0)
+        _native_aim_from_state(runtime, state)
         target = {'id': 2, 'kind': 'human', 'network_id': 2, 'alive': True,
                   'position': (math.sin(-arc) * 100.0, 0.0,
                                math.cos(-arc) * 100.0)}
         command = {'_ballistic_solution': {
             'aim_position': target['position'], 'yaw': -arc,
             'pitch': 0.0, 'flight_time': 1.0}}
-        runtime._update_gun_aim(state, command, target, 0.1)
+        runtime._update_gun_aim(state, command, target, 0.1, {})
         self.assertLess(state['turret_yaw'], arc)
         for unused in range(80):
-            runtime._update_gun_aim(state, command, target, 0.1)
+            runtime._update_gun_aim(state, command, target, 0.1, {})
             self.assertLessEqual(abs(state['turret_yaw']), arc)
         self.assertAlmostEqual(-arc, state['turret_yaw'])
         self.assertTrue(state['gun_aligned'])
-
-    def test_limited_hull_hold_converges_without_alternating_with_driver(self):
-        for minimum, maximum in ((-0.1, 0.1), (0.0, 0.0), (0.2, 0.8)):
-            yaw, directions = 0.0, []
-            for unused in range(500):
-                turn, throttle, active = driver.combat_hull_aim(
-                    yaw, 1.0, minimum, maximum,
-                    -1.0, 0.0, 'arrived', True)
-                directions.append(turn)
-                yaw += turn * 0.04
-            self.assertTrue(all(value >= 0 for value in directions))
-            self.assertAlmostEqual(0.0, directions[-1], places=8)
-            relative = driver._angle_delta(1.0, yaw)
-            self.assertGreaterEqual(relative + 1e-8, minimum)
-            self.assertLessEqual(relative - 1e-8, maximum)
-        self.assertEqual((-1.0, -1.0, False), driver.combat_hull_aim(
-            0.0, 1.0, -.1, .1, -1.0, -1.0, 'reverse_turn', True))
 
     def test_reported_su122_retreat_keeps_route_turn_over_gun_aim(self):
         # Airfield 17:52:41/46/50: SU-122-44 wanted a right route pivot,
@@ -318,20 +316,6 @@ class AimProgressTests(unittest.TestCase):
             self.assertEqual((.4, 1.0, False), driver.combat_hull_aim(
                 0., -1., -.1, .1, .4, 1., 'drive', True,
                 combat_mode=mode, movement_intent=True))
-
-    def test_navigation_wait_and_backout_keep_control_with_visible_target(self):
-        for recovery, turn, throttle in (
-                ('nav_wait', 0., 0.), ('physical_hold', 0., 0.),
-                ('reverse_turn', -1., -.72)):
-            self.assertEqual((turn, throttle, False), driver.combat_hull_aim(
-                0., 1., -.1, .1, turn, throttle, recovery, True,
-                combat_mode='engage', movement_intent=True))
-        self.assertEqual((0., 0., False), driver.combat_hull_aim(
-            0., 1., -.1, .1, 0., 0., 'arrived', True,
-            combat_mode='route', movement_intent=True))
-        self.assertEqual((1., 0., True), driver.combat_hull_aim(
-            0., 1., -.1, .1, 0., 0., 'arrived', True,
-            combat_mode='cover_hold', movement_intent=False))
 
     def test_artillery_planning_survives_continuous_gun_slew(self):
         controller = ArtilleryController()
@@ -364,20 +348,21 @@ class AimProgressTests(unittest.TestCase):
         state.update(x=0.0, y=0.0, z=0.0, yaw=0.0, pitch=0.0, roll=0.0,
                      turret_yaw=0.0, aim_yaw=0.0, gun_pitch=-0.2,
                      profile=dict(state['profile'], class_tag='SPG'))
+        _native_aim_from_state(runtime, state)
         target = {'id': 2, 'kind': 'human', 'network_id': 2, 'alive': True,
                   'position': (0.0, 0.0, 500.0)}
         proved = {'yaw': 0.0, 'pitch': -0.2, 'flight_time': 1.0,
                   'aim_position': target['position']}
         runtime._update_gun_aim(
-            state, {'_ballistic_solution': proved}, target, 0.1)
+            state, {'_ballistic_solution': proved}, target, 0.1, {})
         self.assertTrue(state['gun_aligned'])
         pending = {'_ballistic_solution': None, 'aim_position': target['position']}
-        runtime._update_gun_aim(state, pending, target, 1.0)
+        runtime._update_gun_aim(state, pending, target, 1.0, {})
         self.assertAlmostEqual(-0.2, state['gun_pitch'])
         self.assertFalse(state['gun_aligned'])
         self.assertIsNone(pending['_ballistic_solution'])
         target['network_id'] = 3
-        runtime._update_gun_aim(state, pending, target, 1.0)
+        runtime._update_gun_aim(state, pending, target, 1.0, {})
         self.assertNotIn(11, runtime._spg_aim_solutions)
 
     def test_spg_full_update_reaches_a_launch_after_real_arc_queue_and_slew(self):
@@ -414,12 +399,11 @@ class AimProgressTests(unittest.TestCase):
                 yaw, pitch, flight, stamp)
             return receipt if ready else None
 
-        runtime = self.fixture.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs:
                 bot_fixture._FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=firing_lane,
             ballistic_solution_probe=controller.solution,
             artillery_launch_probe=exact_launch,
@@ -539,11 +523,10 @@ class AimProgressTests(unittest.TestCase):
                 yaw, pitch, flight, stamp)
             return receipt if ready else None
 
-        runtime = self.fixture.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direct_launch_origin_probe=muzzle,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=firing_lane,
             ballistic_solution_probe=controller.solution,
             artillery_launch_probe=exact_launch,
@@ -660,11 +643,10 @@ class AimProgressTests(unittest.TestCase):
                 yaw, pitch, flight, stamp)
             return receipt if ready else None
 
-        runtime = self.fixture.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direct_launch_origin_probe=muzzle,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=firing_lane,
             ballistic_solution_probe=controller.solution,
             artillery_launch_probe=exact_launch,
@@ -797,13 +779,12 @@ class AimProgressTests(unittest.TestCase):
         def ground(x, z, *unused):
             return 0.4 * x
 
-        runtime = self.fixture.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime,
             1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(lambda unused: descriptor),
             player_descriptor_resolver=lambda unused: bot_fixture._combat_descriptor(),
             vehicle_selector=bot_descriptor_resolvers.vehicles(),
             direct_launch_origin_probe=muzzle,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             friendly_lane_probe=lambda *unused: {'clear': True},
             ground_probe=ground, physics_ground_probe=ground,

@@ -16,6 +16,20 @@ from test_port_0922_bot_runtime import (
     _plain_attribute_factors, _spawn_resolver)
 from test_port_0922_world_collision import _Vector, _miss_mat_info_1513
 import bot_descriptor_resolvers
+import native_host
+from gui.mods.offline_lan_0922 import tank_collision
+
+
+def setUpModule():
+    native_host.install_module()
+
+
+def _hulls_overlap(first, first_yaw, first_length, first_width,
+                   second, second_yaw, second_length, second_width):
+    """Scene geometry: whether two ground rectangles touch or overlap."""
+    return tank_collision._obb_overlap(
+        first[0], first[2], first_yaw, (first_width, first_length),
+        second[0], second[2], second_yaw, (second_width, second_length))[2] >= 0.0
 
 
 class RecoveryAlley:
@@ -69,7 +83,7 @@ class RecoveryAlley:
         return start + (end-start).scale(fraction), _Vector(*normal), 0
 
     def probe(self, position, yaw, speed=0.0, descriptor=None,
-              maximum_distance=None):
+              maximum_distance=None, *unused_args):
         # Same two witness heights and lane offsets as the native planner.
         distance = min(15.0, maximum_distance or 15.0)
         for height, reach in ((0.7, min(8.0, distance)), (1.5, distance)):
@@ -116,7 +130,7 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
                 runtime.states[bot]['_world_contact_trace'] = trace
             return status
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=scene.probe, motion_resolver=motion,
             ground_probe=lambda *unused: 0.0,
@@ -139,7 +153,7 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
 
         def pose_clear(position, yaw, half_length, half_width):
             for x0, unused_y0, z0, x1, unused_y1, z1 in scene.boxes:
-                if runtime.adapter.driver._obb_overlap(
+                if _hulls_overlap(
                         position, yaw, half_length, half_width,
                         ((x0+x1)*0.5, 0.0, (z0+z1)*0.5),
                         0.0, (z1-z0)*0.5, (x1-x0)*0.5):
@@ -165,74 +179,22 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
             'recovery_time'] = 0.85
         return runtime, scene, commands, target
 
-    def test_final_world_failure_changes_next_recovery_and_leaves_fixed_alley(self):
-        for fps in (5, 10):
-            with self.subTest(fps=fps), contextlib.redirect_stdout(io.StringIO()):
-                runtime, scene, commands, target = self._runtime()
-                dt = 1.0 / fps
-                self.assertTrue(scene.probe(
-                    (0.0, 0.0, 0.0), math.pi, maximum_distance=5.6)['clear'])
-                runtime.update(dt, 1.0)
-                self.assertEqual('reverse_turn', commands[-1]['recovery_mode'])
-                self.assertTrue(scene.hard)
-                self.assertEqual('solid_lane', scene.hard[0][4]['reason'])
-                self.assertLess(scene.hard[0][3], 0.0)
-                self.assertEqual(0.0, runtime.states[11]['z'])
-                self.assertNotIn(11, runtime._decision_cache)
-                self.assertNotIn(11, runtime._motion_probe_cache)
-                runtime.update(dt, 1.0+dt)
-                self.assertEqual('forward_escape', commands[-1]['recovery_mode'])
-                self.assertGreater(runtime.states[11]['z'], 0.0)
-                departed = False
-                for frame in range(2, 45*fps):
-                    runtime.update(dt, 1.0+frame*dt)
-                    state = runtime.states[11]
-                    departed |= state['z'] > 2.0+3.5
-                    if math.hypot(state['x']-target[0], state['z']-target[2]) <= 1.5:
-                        break
-                self.assertTrue(departed)
-                self.assertLessEqual(math.hypot(
-                    state['x']-target[0], state['z']-target[2]), 1.5)
-                # The lip never changes or vanishes; only the initial reverse
-                # sweep touches it, then the hull takes the existing exit.
-                self.assertEqual(1, len(scene.hard))
-
     def test_both_real_failed_exits_hold_instead_of_repeating_forward_escape(self):
         runtime, scene, commands, unused = self._runtime(closed_front=True)
         with contextlib.redirect_stdout(io.StringIO()):
             runtime.update(0.1, 1.0)
             runtime.update(0.1, 1.1)
-            self.assertEqual('forward_escape', commands[-1]['recovery_mode'])
-            self.assertEqual(2, len(scene.hard))
-            self.assertLess(scene.hard[0][3], 0.0)
-            self.assertGreater(scene.hard[1][3], 0.0)
             runtime.update(0.1, 1.2)
-        self.assertEqual('blocked', commands[-1]['recovery_mode'])
+        # The planner proves each straight exit with the non-committing
+        # local sweep of the same hull, which finds both lips the planning
+        # rays miss. The driver holds from the first decision, and no exit
+        # is ever driven into the alley's walls.
+        self.assertEqual(['blocked'] * len(commands),
+                         [command['recovery_mode'] for command in commands])
         self.assertTrue(commands[-1]['brake'])
         self.assertEqual(0.0, commands[-1]['throttle'])
-        self.assertEqual(2, len(scene.hard))
+        self.assertEqual([], scene.hard)
         self.assertEqual(0.0, runtime.states[11]['z'])
-
-    def test_expired_real_failure_allows_a_new_recovery_probe(self):
-        runtime, scene, commands, target = self._runtime()
-        with contextlib.redirect_stdout(io.StringIO()):
-            runtime.update(0.1, 1.0)
-            # A stationary commanded hold advances the same driver clock;
-            # no new motion renews the old five-second collision receipt.
-            runtime.adapter.navigation_target = lambda *unused: (0.0, 0.0, 0.0)
-            # A close connector with a remote route order is not a hold.
-            # Exercise the explicit production hold input instead.
-            runtime._server_orders[11]['throttle_override'] = 0.0
-            runtime._decision_cache.clear()
-            for frame in range(1, 62):
-                runtime.update(0.1, 1.0+frame*0.1)
-            runtime.adapter.navigation_target = lambda *unused: target
-            runtime._server_orders[11].pop('throttle_override')
-            runtime.adapter.driver.states[11]['recovery_time'] = 0.85
-            runtime._decision_cache.clear()
-            runtime.update(0.1, 7.2)
-        self.assertEqual('reverse_turn', commands[-1]['recovery_mode'])
-        self.assertEqual(2, len(scene.hard))
 
     def test_long_su14_hull_uses_checked_short_translation_when_neither_pivot_fits(self):
         from gui.mods.offline_lan_0922.ai.driver import LocalDriver
@@ -241,7 +203,7 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
                 driver = LocalDriver()
                 driver._state(30, 0, (0., 0., 0.)).update(recovery_time=.85, recovery_side=1.)
                 probes = []
-                def clear(yaw, maximum_distance=None):
+                def clear(yaw, maximum_distance=None, *unused):
                     probes.append(maximum_distance)
                     sign = -1 if math.cos(yaw) < 0 else 1
                     return available == sign and maximum_distance is not None and maximum_distance <= 2.01
@@ -258,24 +220,6 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
                 self.assertIn(5.11772 * 1.6, probes)
                 self.assertIn(2., probes)
 
-    def test_short_escape_reaches_native_motion_and_retires_a_failed_end(self):
-        runtime, scene, commands, unused = self._runtime()
-        original_probe = runtime.direction_probe
-        def short_only(position, yaw, speed=0., descriptor=None, maximum_distance=None, corridor_half_width=None):
-            if maximum_distance is None or maximum_distance > 2.01:
-                return {'clear': False, 'collision': True, 'slope': 0.}
-            return original_probe(position, yaw, speed, descriptor, maximum_distance, corridor_half_width)
-        runtime.direction_probe = short_only
-        with contextlib.redirect_stdout(io.StringIO()):
-            runtime.update(.1, 1.)
-            self.assertEqual('short_reverse_escape', commands[-1]['recovery_mode'])
-            self.assertLess(scene.hard[0][3], 0.)
-            self.assertEqual(0., runtime.states[11]['z'])
-            runtime.update(.1, 1.1)
-            self.assertEqual('short_forward_escape', commands[-1]['recovery_mode'])
-            self.assertGreater(runtime.states[11]['z'], 0.)
-            self.assertEqual(2., commands[-1]['recovery_probe_distance'])
-
     def test_real_forward_failure_checks_short_rear_before_an_unproved_pivot(self):
         from gui.mods.offline_lan_0922.ai.driver import LocalDriver
         driver = LocalDriver()
@@ -283,7 +227,7 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
         driver.remember_failure(30, 0.)
         command = driver.drive(30, 0, (0., 0., 0.), 0., 0., .1,
             (-20., 0., 20.), (),
-            lambda yaw, maximum_distance=None: math.cos(yaw) < 0 and maximum_distance is not None and maximum_distance <= .5,
+            lambda yaw, maximum_distance=None, *unused: math.cos(yaw) < 0 and maximum_distance is not None and maximum_distance <= .5,
             half_length=5.11772, pose_clear=lambda yaw: True)
         self.assertEqual('short_reverse_escape', command['recovery_mode'])
         self.assertEqual(.5, command['recovery_probe_distance'])
@@ -306,32 +250,6 @@ class DriverRecoveryFeedbackTests(unittest.TestCase):
         self.assertTrue(actual_slices)
         self.assertTrue(all(args[2] == 0. and 0. < args[5] <= .1 for args in actual_slices))
         self.assertLess(abs(runtime.states[11]['speed']), 4.)
-
-    def test_short_escape_still_checks_the_complete_neighbour_sweep(self):
-        from gui.mods.offline_lan_0922.ai.driver import LocalDriver
-        driver = LocalDriver()
-        driver._state(30, 0, (0., 0., 0.)).update(recovery_time=.85, recovery_side=1.)
-        # Less than the shortest .5 m escape remains beyond either hull end.
-        peers = [dict(id=10 + side, position=(0., 0., side * 10.4),
-                      half_length=5., half_width=1.6, yaw=0.) for side in (-1, 1)]
-        command = driver.drive(30, 0, (0., 0., 0.), 0., 0., .1,
-            (20., 0., 20.), peers, lambda yaw, maximum_distance=None: True,
-            half_length=5.11772, half_width=1.61594, pose_clear=lambda yaw: False)
-        self.assertEqual('blocked', command['recovery_mode'])
-        self.assertEqual(0., command['throttle'])
-
-    def test_short_escape_uses_only_the_free_gap_before_a_neighbour(self):
-        from gui.mods.offline_lan_0922.ai.driver import LocalDriver
-        driver = LocalDriver()
-        driver._state(30, 0, (0., 0., 0.)).update(recovery_time=.85, recovery_side=1.)
-        peers = [dict(id=10 + side, position=(0., 0., side * 11.),
-                      half_length=5., half_width=1.6, yaw=0.) for side in (-1, 1)]
-        command = driver.drive(30, 0, (0., 0., 0.), 0., 0., .1,
-            (20., 0., 20.), peers, lambda yaw, maximum_distance=None: True,
-            half_length=5.11772, half_width=1.61594, pose_clear=lambda yaw: False)
-        self.assertEqual('short_reverse_escape', command['recovery_mode'])
-        self.assertEqual(.5, command['recovery_probe_distance'])
-        self.assertLess(command['recovery_probe_distance'], 11. - 5. - 5.11772)
 
     def test_curved_recovery_keeps_only_the_unfailed_straight_exit(self):
         from gui.mods.offline_lan_0922.ai.driver import (

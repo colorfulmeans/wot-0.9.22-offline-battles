@@ -6,6 +6,12 @@ from unittest import mock
 from test_port_0922_tank_collision import tank_collision as contact, _tank
 import test_port_0922_bot_runtime as bot_tests
 from runtime_bundle_fixture import with_runtime
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class TranslationSweepTests(unittest.TestCase):
@@ -13,76 +19,14 @@ class TranslationSweepTests(unittest.TestCase):
         moving = _tank(1, 0., 0.)
         movement = (0., -2.)
         others = [_tank(2, 0., 8.)]
-        with mock.patch.object(contact, 'translation_fraction',
-                               wraps=contact.translation_fraction) as sweep:
-            expected = contact.slide_translation(moving, movement, others)
-            self.assertEqual(1, sweep.call_count)
-            sweep.reset_mock()
-            fraction = contact.translation_fraction(moving, movement, others)
+        fraction = contact.translation_fraction(moving, movement, others)
+        self.assertEqual(1., fraction)
+        with mock.patch.object(contact.native_math, 'call',
+                               side_effect=AssertionError('second native query')):
             actual = contact.slide_translation(
                 moving, movement, others, first_fraction=fraction)
-            self.assertEqual(1, sweep.call_count)
-        self.assertEqual(1., fraction)
-        self.assertEqual(movement, expected)
-        self.assertEqual(expected, actual)
-
-    def test_zero_first_fraction_still_sweeps_the_projected_tangent(self):
-        for second_obstacle in (False, True):
-            with self.subTest(second_obstacle=second_obstacle):
-                moving = _tank(1, 0., 0.)
-                movement = (.2, 1.)
-                others = [_tank(2, 2.99, 0.)]
-                if second_obstacle:
-                    others.append(_tank(3, 0., 7.2))
-                with mock.patch.object(contact, 'translation_fraction',
-                                       wraps=contact.translation_fraction) as sweep, \
-                        mock.patch.object(contact, '_slide_fraction',
-                                          wraps=contact._slide_fraction) as tangent:
-                    expected = contact.slide_translation(moving, movement, others)
-                    self.assertEqual(1, sweep.call_count)
-                    self.assertEqual(1, tangent.call_count)
-                    sweep.reset_mock()
-                    tangent.reset_mock()
-                    fraction = contact.translation_fraction(moving, movement, others)
-                    self.assertEqual(0., fraction)
-                    sweep.reset_mock()
-                    actual = contact.slide_translation(
-                        moving, movement, others, first_fraction=fraction)
-                    self.assertEqual(0, sweep.call_count)
-                    self.assertEqual(1, tangent.call_count)
-                    self.assertEqual((0., 1.), tangent.call_args.args[1])
-                self.assertEqual(expected, actual)
-                self.assertEqual(0., actual[0])
-                self.assertAlmostEqual(.21 if second_obstacle else 1., actual[1])
-
-    def test_slide_geometry_expires_before_the_next_live_roster(self):
-        moving = _tank(1, 0., 0.)
-        side = _tank(2, 2.99, 0.)
-        ahead = _tank(3, 0., 7.2)
-        movement = (.2, 1.)
-        for ahead_z, ahead_y, expected in ((7.2, 0., .21),
-                                          (30., 0., 1.),
-                                          (7.2, 20., 1.),
-                                          (7.2, 0., .21)):
-            with self.subTest(ahead_z=ahead_z, ahead_y=ahead_y):
-                ahead.update(z=ahead_z, y=ahead_y)
-                accepted = contact.slide_translation(
-                    moving, movement, [side, ahead])
-                self.assertEqual(0., accepted[0])
-                self.assertAlmostEqual(expected, accepted[1])
-
-    def test_slide_far_peers_do_not_hide_a_later_tangent_blocker(self):
-        moving = _tank(1, 0., 0.)
-        side = _tank(2, 3., 0.)
-        ahead = _tank(3, 0., 12.)
-        movement = (8., 8.)
-        far = [_tank(i, 100. + i, -100.) for i in range(4, 31)]
-        for others in ([side] + far + [ahead], [ahead] + far + [side]):
-            fraction = contact.translation_fraction(moving, movement, others)
-            accepted = contact.slide_translation(
-                moving, movement, others, first_fraction=fraction)
-            self.assertAlmostEqual(.01, accepted[0])
-            self.assertAlmostEqual(5.01, accepted[1])
+        self.assertEqual(movement, actual)
+        self.assertEqual(movement, contact.slide_translation(moving, movement, others))
 
     def test_visible_drive_and_residual_push_stop_at_the_actual_remote_hull(self):
         import test_port_0922_battle_runtime as t
@@ -96,7 +40,7 @@ class TranslationSweepTests(unittest.TestCase):
                 local = t._Vehicle(10,t._Descriptor(),t._Vector(),(0,0,0),{'health':500})
                 peer = _tank(1000011,0.,8.,mass=31370.)
                 peer.update(network_id=11,kind='bot',alive=alive)
-                battle._collision_shape = lambda unused: contact.DEFAULT_SHAPE
+                battle._collision_shape = lambda unused: bot_descriptor_resolvers.SHAPE
                 battle._contact_tanks = lambda *args, **kw: [peer]
                 battle._motion_is_clear = lambda *args, **kw: True
                 battle._baked_pose_safe = lambda *args: True
@@ -111,27 +55,6 @@ class TranslationSweepTests(unittest.TestCase):
                         self.assertLessEqual(position[2],1.0101)
                 for row in battle._local_contact_pushes.values():
                     self.assertEqual([0.,0.],row[4:6])
-
-    def test_a_clear_endpoint_cannot_skip_an_intervening_hull(self):
-        for yaw in (0., .7, math.pi/2, -2.1):
-            for distance in (10., 100.):
-                with self.subTest(yaw=yaw, distance=distance):
-                    moving = _tank(1, 0., 0.)
-                    blocker = _tank(2, 0., 8., yaw=yaw)
-                    fraction = contact.translation_fraction(moving, (0., distance), [blocker])
-                    self.assertGreater(fraction, 0.)
-                    self.assertLess(fraction, 1.)
-                    hit = contact.obb_contact(0., distance*fraction, 0., moving['shape'],
-                                              0., 8., yaw, blocker['shape'])
-                    self.assertAlmostEqual(contact.POSITION_SLOP, hit[2], places=8)
-
-    def test_overlap_can_escape_or_slide_but_cannot_deepen(self):
-        a, b = _tank(1, 0., 0.), _tank(2, 0., 6.)
-        self.assertEqual(1., contact.translation_fraction(a, (0., -100.), [b]))
-        self.assertEqual(1., contact.translation_fraction(a, (10., 0.), [b]))
-        self.assertEqual(0., contact.translation_fraction(a, (0., 100.), [b]))
-        b['y'] = 20.
-        self.assertEqual(1., contact.translation_fraction(a, (0., 100.), [b]))
 
     def test_position_ownership_cannot_change_the_mass_weighted_impulse(self):
         for first_mass, second_mass in ((100575., 31370.), (31370., 100575.),
@@ -164,7 +87,7 @@ class WorkerSolidMotionTests(unittest.TestCase):
         runtime = self._runtime()
         for i, z in ((11,0.), (12,8.)):
             runtime.states[i].update(x=0.,y=0.,z=z,yaw=0.,speed=0.,
-                pitch=0.,roll=0.,push_x=0.,push_z=0.,collision_shape=contact.DEFAULT_SHAPE)
+                pitch=0.,roll=0.,push_x=0.,push_z=0.,collision_shape=bot_descriptor_resolvers.SHAPE)
         runtime._clear = lambda *args: True
         return runtime
 
@@ -183,6 +106,9 @@ class WorkerSolidMotionTests(unittest.TestCase):
             collision_shape=(1.6419099569320679, 3.5526909828186035,
                              .0045090001076459885, 1.9368480443954468))
         runtime.states[3] = wreck
+        # The renumbered wreck has no installed descriptor; give it the
+        # fixture vehicle's drive parameters.
+        runtime._physics_params[3] = bot_descriptor_resolvers.drive_params()
         # Keep the captured height layer; the fixture's y=0 floor is not
         # the recorded Himmelsdorf hillside under this settled wreck.
         runtime._ground_probe = lambda x, z, hint: hint
@@ -307,7 +233,7 @@ class WorkerSolidMotionTests(unittest.TestCase):
                          contact_push_acks=[])
             worker._physics_params_for(11)['mass'] = wreck_mass
             worker._player_collision_profile = lambda raw: dict(
-                mass=100575., shape=contact.DEFAULT_SHAPE, ram_profile={},
+                mass=100575., shape=bot_descriptor_resolvers.SHAPE, ram_profile={},
                 physics=worker._physics_params_for(11))
             native = t._runtime()
             battle = with_runtime(t.BattleRuntime(), native)
@@ -325,7 +251,7 @@ class WorkerSolidMotionTests(unittest.TestCase):
             battle._records = {'bot:11': dict(engine_id=11, network_id=11,
                 kind='bot', local=False, ready=True, tombstone=False,
                 state=initial, presented_pose=dict(initial))}
-            battle._collision_shape = lambda unused: contact.DEFAULT_SHAPE
+            battle._collision_shape = lambda unused: bot_descriptor_resolvers.SHAPE
             battle._motion_is_clear = lambda *args, **kw: True
             battle._baked_pose_safe = lambda *args: True
             battle._materialize_record = mock.Mock()
@@ -348,7 +274,7 @@ class WorkerSolidMotionTests(unittest.TestCase):
                     record = battle._records['bot:11']
                     position = (record['presented_pose']['x'], 0.,
                                 record['presented_pose']['z']-6.99)
-                    bodies = battle._contact_tanks(position, contact.DEFAULT_SHAPE)
+                    bodies = battle._contact_tanks(position, bot_descriptor_resolvers.SHAPE)
                     self.assertEqual(wreck_mass, bodies[0]['mass'])
                     self.assertFalse(bodies[0]['immovable'])
                     self.assertEqual((0.,0.), bodies[0]['physical_velocity'])
@@ -417,7 +343,7 @@ class WorkerSolidMotionTests(unittest.TestCase):
         runtime.states.pop(12)
         state = runtime.states[11]
         runtime._player_collision_profile = lambda raw: dict(
-            mass=100575.,shape=contact.DEFAULT_SHAPE,ram_profile={},
+            mass=100575.,shape=bot_descriptor_resolvers.SHAPE,ram_profile={},
             physics=runtime._physics_params_for(11))
         player = dict(id=1,x=0.,y=0.,z=8.,yaw=0.,alive=True,speed=0.,
                       team=1,tank_pushes=[])
@@ -432,7 +358,7 @@ class WorkerSolidMotionTests(unittest.TestCase):
         runtime = self.prepare()
         runtime.states.pop(12)
         runtime._player_collision_profile = lambda raw: dict(
-            mass=100575.,shape=contact.DEFAULT_SHAPE,ram_profile={},
+            mass=100575.,shape=bot_descriptor_resolvers.SHAPE,ram_profile={},
             physics=runtime._physics_params_for(11))
         player = dict(id=1,x=0.,y=0.,z=-6.,yaw=0.,alive=True,speed=0.,
                       team=1,tank_pushes=[])

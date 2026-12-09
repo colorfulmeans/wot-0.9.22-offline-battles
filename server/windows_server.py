@@ -22,7 +22,6 @@ SERVER_HOST = "0.0.0.0"
 SERVER_LOOPBACK_HOST = "127.0.0.1"
 SERVER_PORT = 28782
 SERVER_MAX_PLAYERS = 30
-SERVER_TEAM_SIZE = 15
 SERVER_TEAM1_SIZE_ENV = "WOT_0922_TEAM1_SIZE"
 SERVER_TEAM2_SIZE_ENV = "WOT_0922_TEAM2_SIZE"
 SERVER_BOT_LINEUP_ENV = "WOT_0922_BOT_LINEUP"
@@ -289,7 +288,6 @@ def main():
             _ensure_windows_firewall_rule(SERVER_PORT)
         run_server(
             server_host, SERVER_PORT, default_map, SERVER_MAX_PLAYERS,
-            team_size=SERVER_TEAM_SIZE,
             team1_size=team1_size,
             team2_size=team2_size,
             bot_lineup=bot_lineup,

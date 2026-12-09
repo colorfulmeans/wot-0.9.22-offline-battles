@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 from test_port_0922_bot_ammo import _load_bot_runtime
 import bot_descriptor_resolvers
+import native_host
 
 
 class FollowupTests(unittest.TestCase):
@@ -33,7 +34,8 @@ class FollowupTests(unittest.TestCase):
     def test_real_adapter_retains_defense_owner_and_distinguishes_hold(self):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         from gui.mods.offline_lan_0922 import spg_route_travel as travel
-        state=dict(id=1,slot=0,position=(0.,0.,0.),yaw=0.,speed=0.,dt=.05,now=1.,neighbours=())
+        state=dict(id=1,slot=0,position=(0.,0.,0.),yaw=0.,speed=0.,dt=.05,now=1.,neighbours=(),
+                   half_length=3.5,half_width=1.7,collision_shape=bot_descriptor_resolvers.SHAPE)
         target=dict(alive=True,visible=True,position=(90.,3.,-50.))
         for hold in (False, True):
             adapter=BotAdapter('01_karelia',7)
@@ -50,7 +52,7 @@ class FollowupTests(unittest.TestCase):
             self.assertEqual(target['position'],overlaid['aim_position'])
 
     def test_stale_rear_laying_cannot_stop_an_artillery_travel_task(self):
-        runtime=self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime=native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         command=dict(combat_mode='spg_route_travel',target_id=9,
             move_position=(0.,0.,200.),face_position=(0.,0.,200.),fire_allowed=False)
         state=dict(id=23,_rear_motion_lease={'old':True},_rear_aim_episode={'old':True},

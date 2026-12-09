@@ -6,6 +6,12 @@ import json
 import sys
 from pathlib import Path
 from test_port_0922_parking_displacement import SPGFirePositionTests as Fixture
+import test_port_0922_spg_initial_positions as spgs
+import native_host
+
+
+def setUpModule():
+    native_host.install_module(module=spgs.positions.native_math)
 
 
 class ZoneRetryTests(unittest.TestCase):

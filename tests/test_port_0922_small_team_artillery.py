@@ -4,18 +4,21 @@ import types
 import unittest
 
 import test_port_0922_bot_lineup_integration as integration
+from bot_descriptor_resolvers import TIER8_VEHICLES
 from gui.mods.offline_lan_0922 import bot_lineup
+
+SPG = TIER8_VEHICLES['SPG']
 
 
 class SmallTeamArtilleryTests(unittest.TestCase):
     def pool(self):
-        return [dict(name='ussr:'+tag, tags=(tag,), level=8)
+        return [dict(name=TIER8_VEHICLES[tag], tags=(tag,), level=8)
                 for tag in bot_lineup.MATCH_CLASSES]
 
     def roster(self, sizes, round_id=1, worker=False, human_class='heavyTank', lineup=()):
         entries = {i:types.SimpleNamespace(**value) for i,value in enumerate(self.pool())}
         by_name = {value.name:value for value in entries.values()}
-        human = by_name['ussr:'+human_class]
+        human = by_name[TIER8_VEHICLES[human_class]]
         descriptor = types.SimpleNamespace(type=human)
         battle = integration.BattleRuntime.__new__(integration.BattleRuntime)
         battle._runtime = types.SimpleNamespace(
@@ -57,7 +60,7 @@ class SmallTeamArtilleryTests(unittest.TestCase):
                     self.assertEqual(visible,self.roster((size,size),seed,True))
                     self.assertEqual(size*2-1,len(visible))
                     for team in (1,2):
-                        count=sum(name=='ussr:SPG' for (side,slot),name in visible.items() if side==team)
+                        count=sum(name==SPG for (side,slot),name in visible.items() if side==team)
                         self.assertLessEqual(count,bot_lineup.team_artillery_limit(size))
 
     def test_unequal_teams_do_not_inherit_the_larger_teams_artillery_allowance(self):
@@ -67,7 +70,7 @@ class SmallTeamArtilleryTests(unittest.TestCase):
                 self.assertEqual(visible,self.roster(sizes,seed,True))
                 self.assertEqual(sum(sizes)-1,len(visible))
                 for team in (1,2):
-                    spgs=sum(name=='ussr:SPG' for (side,slot),name in visible.items() if side==team)
+                    spgs=sum(name==SPG for (side,slot),name in visible.items() if side==team)
                     self.assertLessEqual(spgs,bot_lineup.team_artillery_limit(sizes[team-1]))
 
     def test_human_artillery_is_not_removed_or_mirrored_beyond_a_small_team_limit(self):
@@ -75,29 +78,29 @@ class SmallTeamArtilleryTests(unittest.TestCase):
             for seed in range(8):
                 picked=self.roster((size,size),seed,human_class='SPG')
                 self.assertEqual(picked,self.roster((size,size),seed,True,'SPG'))
-                own=sum(name=='ussr:SPG' for (team,slot),name in picked.items() if team==1)
-                enemy=sum(name=='ussr:SPG' for (team,slot),name in picked.items() if team==2)
+                own=sum(name==SPG for (team,slot),name in picked.items() if team==1)
+                enemy=sum(name==SPG for (team,slot),name in picked.items() if team==2)
                 self.assertLessEqual(own,max(0,bot_lineup.team_artillery_limit(size)-1))
                 self.assertLessEqual(enemy,bot_lineup.team_artillery_limit(size))
 
     def test_pinned_artillery_is_preserved_and_uses_automatic_allowance(self):
         for size in (3,6,7,9,10,12,13,15):
             for seed in range(16):
-                pinned=[dict(team=2,slot=0,vehicle='ussr:SPG')]
+                pinned=[dict(team=2,slot=0,vehicle=SPG)]
                 picked=self.roster((size,size),seed,lineup=pinned)
-                self.assertEqual('ussr:SPG',picked[(2,0)])
+                self.assertEqual(SPG,picked[(2,0)])
                 self.assertEqual(picked,self.roster((size,size),seed,True,lineup=pinned))
-                automatic=sum(name=='ussr:SPG' for (team,slot),name in picked.items() if team==2 and slot!=0)
+                automatic=sum(name==SPG for (team,slot),name in picked.items() if team==2 and slot!=0)
                 self.assertLessEqual(automatic,max(0,bot_lineup.team_artillery_limit(size)-1))
 
     def test_human_and_multiple_fixed_artillery_share_the_same_budget(self):
         for size in (7,10,13,15):
             for seed in range(16):
-                pinned=[dict(team=1,slot=1,vehicle='ussr:SPG'),dict(team=1,slot=2,vehicle='ussr:SPG')]
+                pinned=[dict(team=1,slot=1,vehicle=SPG),dict(team=1,slot=2,vehicle=SPG)]
                 picked=self.roster((size,size),seed,human_class='SPG',lineup=pinned)
-                self.assertEqual('ussr:SPG',picked[(1,1)])
-                self.assertEqual('ussr:SPG',picked[(1,2)])
-                self.assertFalse(any(name=='ussr:SPG' for (team,slot),name in picked.items() if team==1 and slot not in (1,2)))
+                self.assertEqual(SPG,picked[(1,1)])
+                self.assertEqual(SPG,picked[(1,2)])
+                self.assertFalse(any(name==SPG for (team,slot),name in picked.items() if team==1 and slot not in (1,2)))
 
     def test_only_artillery_catalogue_cannot_bypass_zero_quota(self):
         spg=self.pool()[-1]

@@ -144,6 +144,6 @@ PyObject *WOT_CDECL release_suspension_step(PyObject *,PyObject *args) {
         auto out=profile.run(s::solve,params,state,points,dt,support,tuning,max_steps);
         for(double value:out.state)if(!std::isfinite(value))throw Unsupported();
         OwnedTuple result(16);for(unsigned i=0;i<6;++i)result.set(i,float_new(out.state[i]));
-        result.set(6,int_new(out.contacts));result.set(7,int_new(out.rigid));result.set(8,int_new(out.contacts==0));result.set(9,int_new(!out.left));result.set(10,int_new(!out.right));result.set(11,int_new(out.touched!=0));result.set(12,int_new(out.touched));result.set(13,out.impact?float_new(out.impact_speed):fallback());result.set(14,float_new(out.compression));result.set(15,float_new(out.excess));return result.release();
-    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+        result.set(6,int_new(out.contacts));result.set(7,int_new(out.rigid));result.set(8,int_new(out.contacts==0));result.set(9,int_new(!out.left));result.set(10,int_new(!out.right));result.set(11,int_new(out.touched!=0));result.set(12,int_new(out.touched));result.set(13,out.impact?float_new(out.impact_speed):rejected());result.set(14,float_new(out.compression));result.set(15,float_new(out.excess));return result.release();
+    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }

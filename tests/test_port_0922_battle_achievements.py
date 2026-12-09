@@ -872,7 +872,7 @@ class ServerReceiptTests(unittest.TestCase):
 
     @staticmethod
     def _battle():
-        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=1, team2_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         player = Player(1, _NullSocket(), ('127.0.0.1', 1), name='Alice',
@@ -882,10 +882,8 @@ class ServerReceiptTests(unittest.TestCase):
         player.health = 1000
         state.players = {1: player}
         state.vehicle_catalogs = {1: (
-            {'name': 'ussr:R11_MS-1', 'level': 5,
-             'tags': ('lightTank',)},
-            {'name': 'germany:G04_PzVI_Tiger_I', 'level': 7,
-             'tags': ('heavyTank',)},
+            {'name': 'ussr:R11_MS-1', 'tags': ('lightTank',)},
+            {'name': 'germany:G04_PzVI_Tiger_I', 'tags': ('heavyTank',)},
         )}
         state._freeze_round_participants((player,))
         state.bot_manifest = [
@@ -1288,7 +1286,7 @@ class DetectionTests(unittest.TestCase):
         state.bot_states = {}
         state.bot_manifest = []
         state.players = {
-            index: Player(index, _NullSocket(), ('127.0.0.1', index),
+            index: Player(index, _NullSocket(), ('127.0.0.1', index), vehicle='ussr:R11_MS-1',
                           team=1 if index <= 15 else 2)
             for index in range(1, 31)}
         state.player_spotted = {

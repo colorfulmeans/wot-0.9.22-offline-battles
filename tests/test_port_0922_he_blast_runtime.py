@@ -15,6 +15,12 @@ from gui.mods.offline_lan_0922 import battle_runtime as battle_runtime_module  #
 from gui.mods.offline_lan_0922 import combat_rules, critical_damage  # noqa: E402
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime  # noqa: E402
 from runtime_bundle_fixture import with_runtime
+from test_port_0922_critical_damage import common_config_modules
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def _xyz(value):
@@ -404,8 +410,9 @@ class HEBlastEffectRuntimeTests(unittest.TestCase):
         layout = self._internal_blast_target(target, (5.0, 1.0, 0.0))
         bigworld = types.SimpleNamespace(player=lambda: types.SimpleNamespace(
             playerVehicleID=-1))
-        with mock.patch.dict(sys.modules, {
-                'Math': battle._runtime.math, 'BigWorld': bigworld}), \
+        with mock.patch.dict(sys.modules, dict(
+                common_config_modules(),
+                Math=battle._runtime.math, BigWorld=bigworld)), \
                 mock.patch.object(critical_damage, '_offh_internal_layout',
                                   return_value=layout), \
                 mock.patch.object(random, 'gauss', return_value=400.0), \
@@ -430,8 +437,9 @@ class HEBlastEffectRuntimeTests(unittest.TestCase):
                  'direction': (1.0, 0.0, 0.0), 'collisions': (plate,)}
         bigworld = types.SimpleNamespace(player=lambda: types.SimpleNamespace(
             playerVehicleID=-1))
-        with mock.patch.dict(sys.modules, {
-                'Math': battle._runtime.math, 'BigWorld': bigworld}), \
+        with mock.patch.dict(sys.modules, dict(
+                common_config_modules(),
+                Math=battle._runtime.math, BigWorld=bigworld)), \
                 mock.patch.object(critical_damage, '_offh_internal_layout',
                                   return_value=layout), \
                 mock.patch.object(battle, '_projectile_he_blast_contact',
@@ -456,8 +464,9 @@ class HEBlastEffectRuntimeTests(unittest.TestCase):
                  'direction': (1.0, 0.0, 0.0), 'collisions': (plate,)}
         bigworld = types.SimpleNamespace(player=lambda: types.SimpleNamespace(
             playerVehicleID=-1))
-        with mock.patch.dict(sys.modules, {
-                'Math': battle._runtime.math, 'BigWorld': bigworld}), \
+        with mock.patch.dict(sys.modules, dict(
+                common_config_modules(),
+                Math=battle._runtime.math, BigWorld=bigworld)), \
                 mock.patch.object(critical_damage, '_offh_internal_layout',
                                   return_value=layout), \
                 mock.patch.object(battle, '_projectile_he_blast_contact',
@@ -476,11 +485,17 @@ class HEBlastEffectRuntimeTests(unittest.TestCase):
     def test_stopped_he_cannot_score_native_modules_behind_unreached_armor(self):
         battle, meta, target, armor, terminal, state = self._direct_fixture()
         target.typeDescriptor.radio = types.SimpleNamespace(maxHealth=100.0)
+        target.typeDescriptor.chassis.maxHealth = 100.0
         track = _collision(4.9, 20.0, factor=0.0,
                            component='vehicleChassis')
         track.matInfo.extra = types.SimpleNamespace(name='leftTrackHealth')
+        # A native MaterialInfo with an extra carries both #1513 chances.
+        track.matInfo.chanceToHitByProjectile = 1.0
+        track.matInfo.chanceToHitByExplosion = 1.0
         radio = _collision(6.0, 0.0)
         radio.matInfo.extra = types.SimpleNamespace(name='radioHealth')
+        radio.matInfo.chanceToHitByProjectile = 0.45
+        radio.matInfo.chanceToHitByExplosion = 0.45
         terminal['collisions'] = (track, armor, radio)
         bigworld = types.SimpleNamespace(player=lambda: types.SimpleNamespace(
             playerVehicleID=-1))

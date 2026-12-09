@@ -1,6 +1,12 @@
 """Withdrawal safety refusal and defensive holds preserve recovery ownership."""
 import unittest
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WithdrawalHandoffTests(unittest.TestCase):
@@ -8,6 +14,7 @@ class WithdrawalHandoffTests(unittest.TestCase):
         self.adapter = BotAdapter('04_himmelsdorf', 1)
         self.state = dict(id=24, slot=0, team=2, position=(0.,0.,0.), yaw=0.,
                           speed=0., dt=.1, half_length=3.5, half_width=1.5,
+                          collision_shape=bot_descriptor_resolvers.SHAPE,
                           neighbours=[], pose_clear=lambda yaw: True)
         self.order = dict(combat_mode='magazine_reload_retreat', target_id=5,
                           aim_position=(0.,0.,100.), face_position=(0.,0.,100.),
@@ -25,7 +32,8 @@ class WithdrawalHandoffTests(unittest.TestCase):
 
     def test_friendly_rear_sweep_veto_does_not_freeze_driver_clock(self):
         self.state['neighbours'] = [dict(id=23,team=2,alive=True,
-            position=(0.,0.,-8.),yaw=0.,half_width=1.5,half_length=3.5)]
+            position=(0.,0.,-8.),yaw=0.,half_width=1.5,half_length=3.5,
+            shape=bot_descriptor_resolvers.SHAPE)]
         command = self.decide()
         self.assertEqual(23,command['withdrawal']['reverse_blocked_by'])
         self.assertGreater(self.adapter.driver.states[24]['clock'], 0.)

@@ -3,6 +3,11 @@ import unittest
 
 from test_port_0922_navigation import (
     TerrainNavigator, baked_flat_graph, review_all_cells)
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def blocked_navigator():
@@ -17,6 +22,7 @@ def blocked_navigator():
 class NavigationReplanTests(unittest.TestCase):
     def test_local_escape_restarts_from_real_pose_without_erasing_physical_evidence(self):
         nav = blocked_navigator()
+        native_host.hold_navigation(self, nav)
         start, goal = (0.0, 0.0, 0.0), (0.0, 0.0, 40.0)
         request = ('route', 1, 'shared')
         nav.begin_frame(0.0)
@@ -25,8 +31,8 @@ class NavigationReplanTests(unittest.TestCase):
         shared_key = nav._cache_key(request, goal)
         shared_search = nav.searches[shared_key]
         other_state = dict(nav.bot_states[8])
-        own_key, unused = nav._path(('join', 7, (0, 0)), start, goal, 0.0, None)
-        other_key, unused = nav._path(('join', 8, (0, 0)), start, goal, 0.0, None)
+        own_key, unused = nav._path(('join', 7, (0, 0)), start, goal, 0.0)
+        other_key, unused = nav._path(('join', 8, (0, 0)), start, goal, 0.0)
         other_search = nav.searches[other_key]
         cache_key = nav._cache_key(('local', 7, 'old'), goal)
         nav.paths[cache_key] = (start, goal)
@@ -38,9 +44,6 @@ class NavigationReplanTests(unittest.TestCase):
         nav.bot_failed_edges[7] = failed
         nav.grid._failed_edges[edge] = (50.0, 240.0)
         nav.bot_states[7].update(
-            pending_prefix=((0.0, 0.0, 0.0), (0.0, 0.0, 4.0)),
-            pending_prefix_search=nav.searches[own_key],
-            pending_prefix_target=(0.0, 0.0, 4.0),
             last_target=(0.0, 0.0, 4.0),
             local_fallback_target=(0.0, 0.0, 4.0),
             temporary_stalled=True,
@@ -57,14 +60,12 @@ class NavigationReplanTests(unittest.TestCase):
         self.assertEqual((50.0, 240.0), nav.grid._failed_edges[edge])
         state = nav.bot_states[7]
         self.assertNotIn('last_target', state)
-        self.assertNotIn('pending_prefix', state)
         self.assertNotIn('temporary_stalled', state)
         self.assertTrue(state['replan_active'])
         nav.next_target(7, current, goal, request, 2.0)
         replacements = [job for key, job in nav.searches.items()
                         if key[0][:2] == ('recovery', 7)]
         self.assertEqual(1, len(replacements))
-        replacements[0].step(1)
         self.assertEqual(current, replacements[0].progress['start'])
         self.assertIs(failed, nav.bot_failed_edges[7])
         nav.end_frame()
@@ -77,6 +78,7 @@ class NavigationReplanTests(unittest.TestCase):
 
     def test_deferred_search_preserves_exact_request_origin_after_motion(self):
         nav = blocked_navigator()
+        native_host.hold_navigation(self, nav)
         goal, request = (0.0, 0.0, 40.0), ('route', 1, 'deferred')
         nav.begin_frame(0.0)
         nav.next_target(7, (0.0, 0.0, 0.0), goal, request, 0.0)
@@ -86,7 +88,6 @@ class NavigationReplanTests(unittest.TestCase):
         replacements = [job for key, job in nav.searches.items()
                         if key[0][:2] == ('recovery', 7)]
         self.assertEqual(1, len(replacements))
-        replacements[0].step(1)
         self.assertEqual(requested, replacements[0].progress['start'])
         nav.end_frame()
 

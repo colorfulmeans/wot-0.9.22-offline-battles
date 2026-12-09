@@ -2,13 +2,20 @@
 import unittest
 from unittest import mock
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RecoveryReturnBudgetTests(unittest.TestCase):
     def test_sti_centimetre_push_does_not_revoke_a_proved_reverse_exit(self):
         adapter = BotAdapter('34_redshire', 1)
         state = dict(id=17, slot=1, team=1, yaw=0., half_length=3.28, dt=.1,
-                     speed=0., neighbours=[])
+                     speed=0., neighbours=[], half_width=1.7,
+                     collision_shape=bot_descriptor_resolvers.SHAPE)
         strategic = dict(combat_mode='route', move_position=(0.,0.,-20.))
         for cycle in range(4):
             for z in (0., .0798, .21955, .1404, -1., -2.):

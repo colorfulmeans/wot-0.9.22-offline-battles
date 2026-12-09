@@ -13,8 +13,13 @@ from gui.mods.offline_lan_0922 import bot_runtime, tank_collision
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 import bot_descriptor_resolvers
+import native_host
 
 DATA = json.loads((Path(__file__).parent/'fixtures'/'motion_052854.json').read_text())
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def own(name):
@@ -56,7 +61,7 @@ class MotionReportTests(unittest.TestCase):
             (current, goal, next_point, tuple(sel['candidate']), tuple(sel['origin'])), height=-6.))
         with mock.patch.object(nav.grid,'safe_local_target',side_effect=[tuple(sel['candidate']),next_point]) as choose, \
              mock.patch.object(nav.grid,'dry_segment_clear',return_value=True) as proof:
-            result=nav._new_local_fallback(12,current,tuple(sel['origin']),goal,10.,(),state)
+            result=nav._new_local_fallback(12,current,tuple(sel['origin']),goal,10.,state)
         self.assertEqual(next_point,result)
         self.assertEqual(tuple(sel['candidate']),choose.call_args_list[1].args[0])
         self.assertEqual(current,proof.call_args.args[0])
@@ -69,7 +74,7 @@ class MotionReportTests(unittest.TestCase):
                              baked_graph=baked_flat_graph((current,goal)))
         with mock.patch.object(nav.grid,'safe_local_target',return_value=(.8,0.,0.)):
             for now in (0.,13.):
-                self.assertEqual(current,nav._new_local_fallback(1,current,current,goal,now,(),state))
+                self.assertEqual(current,nav._new_local_fallback(1,current,current,goal,now,state))
         self.assertEqual('already_arrived_candidate',state['local_selection']['outcome'])
         self.assertTrue(nav._local_retry_stalled(state,current,goal,13.,True))
 
@@ -91,7 +96,7 @@ class MotionReportTests(unittest.TestCase):
                  mock.patch.object(nav.grid,'_baked_neighbours',return_value=[]), \
                  mock.patch.object(nav.grid,'dry_segment_clear',return_value=True), \
                  mock.patch.object(nav.grid,'_probe_obstacle',return_value=reply):
-                self.assertEqual(current,nav._new_local_fallback(1,current,origin,goal,10.,(),state))
+                self.assertEqual(current,nav._new_local_fallback(1,current,origin,goal,10.,state))
             self.assertNotIn('local_retry_progress',state)
             self.assertEqual(deferred,state['local_selection']['connector_deferred'])
 
@@ -118,7 +123,7 @@ class MotionReportTests(unittest.TestCase):
             half_length=d['shape'][1],half_width=d['shape'][0],
             pose_sample=(pos[0],pos[2],r['sample_yaw']),_basic_slope_basis_yaw=r['sample_yaw'],
             _slope_pose_target=(pitch,roll),speed=0.)
-        runtime=bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers());runtime._descriptors[12]={}
+        runtime=native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers());runtime._descriptors[12]={}
         runtime._suspension_params[12]=None
         points={p['name']:p['ground'] for p in d['support_evidence']['points']}
         runtime._ground_probe_at=mock.Mock(side_effect=[points[k] for k in ('front','rear','right','left')])

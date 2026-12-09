@@ -7,6 +7,7 @@ from unittest import mock
 
 import test_port_0922_bot_runtime as fixtures
 import bot_descriptor_resolvers
+import native_host
 
 
 class NavigationWaitLifecycleTests(unittest.TestCase):
@@ -85,12 +86,12 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
         goal, first = (0.0, 0.0, 30.0), (3.0, 0.0, 5.0)
         state = {}
         with mock.patch.object(nav.grid, 'safe_local_target', side_effect=[first, (-3.0, 0.0, 5.0)]) as choose:
-            self.assertEqual(first, nav._safe_fallback_target(11, (0.0, 0.0, 0.0), goal, 1.0, (), state))
-            self.assertEqual(first, nav._safe_fallback_target(11, (0.1, 0.0, 0.0), goal, 2.0, (), state))
+            self.assertEqual(first, nav._safe_fallback_target(11, (0.0, 0.0, 0.0), goal, 1.0, state))
+            self.assertEqual(first, nav._safe_fallback_target(11, (0.1, 0.0, 0.0), goal, 2.0, state))
             self.assertEqual(1, choose.call_count)
             with mock.patch.object(nav.grid, 'dry_segment_clear', return_value=False):
                 self.assertEqual((-3.0, 0.0, 5.0), nav._safe_fallback_target(
-                    11, (0.1, 0.0, 0.0), goal, 2.1, (), state))
+                    11, (0.1, 0.0, 0.0), goal, 2.1, state))
 
     def test_retired_search_cannot_overwrite_replacement_or_publish_stale_path(self):
         nav = self.navigator_type(lambda *args: 0.0, baked_graph=fixtures._flat_open_graph())
@@ -98,11 +99,11 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
         old = types.SimpleNamespace(result=[(0.0, 0.0, 12.0)], hull_revision=0)
         replacement = object()
         nav.searches[key] = replacement
-        nav.bot_states[11] = {'pending_prefix_search': old}
+        nav.bot_states[11] = {'pending_search': old}
         nav._finish_search(key, old, 2.0)
         self.assertIs(replacement, nav.searches[key])
         self.assertNotIn(key, nav.paths)
-        self.assertIsNone(nav.bot_states[11].get('pending_prefix_search'))
+        self.assertIsNone(nav.bot_states[11].get('pending_search'))
 
     def issued_exit(self):
         nav = self.navigator_type(lambda *args: 0.0, baked_graph=fixtures._flat_open_graph())
@@ -161,26 +162,29 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
             11, current, goal, request, 13.0, yaw=-1.0))
 
     def test_runtime_lane_translation_applies_once_to_the_actual_issued_leg(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         nav = self.navigator_type(lambda *args: 0.0, baked_graph=fixtures._flat_open_graph())
         runtime.navigator = nav
         runtime.adapter = fixtures._installed_adapter(runtime)
-        runtime.states = {11: {'id': 11, 'team': 1}}
+        runtime.states = {11: {'id': 11, 'team': 1, 'half_length': 3.5,
+                               'half_width': 1.7,
+                               'collision_shape': bot_descriptor_resolvers.SHAPE}}
         goal, local = (0.0, 0.0, 30.0), (3.0, 0.0, 5.0)
         strategic = {'combat_mode': 'route', 'route_id': 'south', 'route_index': 1}
         with mock.patch.object(runtime, '_route_lane_target', return_value=local) as lane:
             for frame in range(20):
                 result = runtime._navigation_target(11, (0.1 * (frame % 2), 0.0, 0.0),
-                    goal, strategic, {'now': frame * 0.1, 'yaw': 0.0, 'speed': 0.0})
+                    goal, strategic, {'now': frame * 0.1, 'yaw': 0.0, 'speed': 0.0,
+                                   'half_length': 3.5, 'half_width': 1.7})
                 self.assertEqual(local, result)
             self.assertEqual(1, lane.call_count)
 
     def test_short_direct_shortcut_cannot_steal_an_issued_exit(self):
         nav, current, goal, local, request = self.issued_exit()
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = nav
         runtime.adapter = fixtures._installed_adapter(runtime)
-        runtime.states = {11: {'id': 11, 'team': 1}}
+        runtime.states = {11: {'id': 11, 'team': 1, 'half_length': 3.5, 'half_width': 1.7}}
         short_goal = (0.0, 0.0, 14.0)
         nav.next_target(11, current, short_goal, ('local', 11, 'engage', 22), 0.0)
         nav._remember_local_fallback(local, short_goal, nav.bot_states[11], current, 0.0)
@@ -206,7 +210,7 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
         self.assertEqual(local, nav._local_fallback_origin(arrived, goal, nav.bot_states[11]))
 
     def test_occupied_gate_bypass_does_not_rotate_with_refreshing_hull_pose(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = self.navigator_type(lambda *args: 0.0,
                                                 baked_graph=fixtures._flat_open_graph())
         runtime.states = {11: {'id': 11, 'team': 1, 'half_length': 3.5, 'half_width': 1.7}}
@@ -227,7 +231,7 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
         state = nav.bot_states[11]
         state.pop('local_fallback_target', None)
         with mock.patch.object(nav, '_safe_fallback_target', return_value=current):
-            self.assertEqual(current, nav._fallback_target(11, current, goal, 1.0, None, state))
+            self.assertEqual(current, nav._fallback_target(11, current, goal, 1.0, state))
         self.assertEqual('pending', state['navigation_status'])
         self.assertFalse(state['target_is_terminal'])
 
@@ -236,7 +240,7 @@ class NavigationWaitLifecycleTests(unittest.TestCase):
         state = nav.bot_states[11]
         state['local_completed_target'] = local
         with mock.patch.object(nav.grid, 'safe_local_target', return_value=goal), mock.patch.object(nav.grid, 'dry_segment_clear', return_value=False):
-            self.assertEqual(current, nav._new_local_fallback(11, current, local, goal, 1.0, None, state))
+            self.assertEqual(current, nav._new_local_fallback(11, current, local, goal, 1.0, state))
         self.assertNotIn('local_completed_target', state)
 
 

@@ -67,7 +67,7 @@ class LocalSelectionReceiptTests(unittest.TestCase):
                 elif mode=='no_candidate':target=None;expected=None
                 with mock.patch.object(nav.grid,'safe_local_target',return_value=target), \
                         mock.patch.object(nav.grid,'dry_segment_clear',return_value=mode!='connector_rejected'):
-                    result=nav._new_local_fallback(28,current,origin,goal,5.,(),state)
+                    result=nav._new_local_fallback(28,current,origin,goal,5.,state)
                 self.assertEqual(expected,result)
                 receipt=state['local_selection']
                 self.assertEqual(mode,receipt['outcome'])
@@ -77,7 +77,7 @@ class LocalSelectionReceiptTests(unittest.TestCase):
     def test_retained_target_receipt_replaces_an_older_refusal(self):
         nav,state=self.scene();state['local_selection']=dict(outcome='stale')
         with mock.patch.object(nav,'_retained_local_fallback',return_value=(10.,0.,6.)):
-            result=nav._safe_fallback_target(28,(6.,0.,6.),(30.,0.,6.),10.,(),state)
+            result=nav._safe_fallback_target(28,(6.,0.,6.),(30.,0.,6.),10.,state)
         self.assertEqual((10.,0.,6.),result)
         self.assertEqual('retained',state['local_selection']['outcome'])
         self.assertEqual(10.,state['local_selection']['at'])

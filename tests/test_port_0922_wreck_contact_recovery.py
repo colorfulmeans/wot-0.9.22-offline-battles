@@ -4,6 +4,11 @@ import unittest
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import combat_hull_aim
 from gui.mods.offline_lan_0922.ai.traffic import TrafficCoordinator
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WreckContactRecoveryTests(unittest.TestCase):

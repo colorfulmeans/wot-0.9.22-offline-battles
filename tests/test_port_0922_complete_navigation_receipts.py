@@ -11,6 +11,11 @@ import test_port_0922_withdraw_receipts as lease_fixture
 import test_port_0922_wreck_route_switch as route_fixture
 sys.path.insert(0, str(runtime_fixture.ROOT / 'tools'))
 from read_native_evidence import parse_lines
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RuntimeReceiptTests(unittest.TestCase):
@@ -255,7 +260,10 @@ class RuntimeReceiptTests(unittest.TestCase):
             (None, dict(deferred=True), .5, 'native_probe_deferred'),
             (None, dict(clear=False, collision=True), .5, 'native_probe_rejected'),
             (None, dict(clear=False, reason='water'), .5, 'water'),
-            (None, dict(clear=True), .5, 'native_probe_clear')]
+            (None, dict(clear=True), None, 'native_probe_clear'),
+            # A clear sample for a bounded manoeuvre is decided by the
+            # non-committing local sweep of the distance it enters.
+            (None, dict(clear=True), .5, 'local_sweep_clear')]
         for index, (advisory, sample, distance, expected) in enumerate(cases):
             with self.subTest(reason=expected):
                 self.runtime.battle_start(self.fixture.start)
@@ -267,9 +275,14 @@ class RuntimeReceiptTests(unittest.TestCase):
                 self.runtime.adapter.decide = decide
                 self.runtime.update(.04, float(index + 1))
                 receipt = self.runtime._decision_cache[11][3]['planning_receipt']
-                self.assertEqual(expected, receipt['queries'][0]['reason'])
+                queries = receipt['queries']
+                self.assertEqual(
+                    ['local_sweep', 'direction']
+                    if expected == 'local_sweep_clear' else ['direction'],
+                    [query['kind'] for query in queries])
+                self.assertEqual(expected, queries[-1]['reason'])
                 if sample is not None and advisory is None:
-                    self.assertEqual(sample, receipt['queries'][0]['native_probe'])
+                    self.assertEqual(sample, queries[-1]['native_probe'])
 
     def test_moving_join_records_actual_path_at_bounded_cadence_without_probes(self):
         state = self.runtime.states[11]
@@ -301,7 +314,7 @@ class EscapeTerminalReceiptTests(unittest.TestCase):
         self.driver, self.state = self.fixture.driver, self.fixture.state
 
     def test_fresh_rejection_carries_actual_probe_reason(self):
-        def reject(yaw, distance):
+        def reject(yaw, distance, *unused):
             reject.last_receipt = dict(reason='native_probe_rejected',
                 native_probe=dict(collision=True, slope=99.), decision_id=[5, 25, 1, 1.])
             return False
@@ -332,7 +345,7 @@ class EscapeTerminalReceiptTests(unittest.TestCase):
         for blocked in (False, True):
             with self.subTest(vehicle=blocked):
                 self.setUp(); self.fixture.select()
-                def clear(yaw, distance):
+                def clear(yaw, distance, *unused):
                     clear.last_receipt = dict(reason='water' if not blocked else 'native_probe_clear')
                     return blocked
                 self.driver._reverse_blocked_by_vehicle = lambda *args, **kwargs: 19
@@ -343,7 +356,7 @@ class EscapeTerminalReceiptTests(unittest.TestCase):
                 self.assertEqual(clear.last_receipt, validation['probe_receipt'])
 
     def test_callback_exception_does_not_reuse_previous_success_reason(self):
-        def broken(yaw, distance):
+        def broken(yaw, distance, *unused):
             raise ValueError('native query failure')
         broken.last_receipt = dict(reason='clear_from_old_query')
         self.driver._short_escape(self.state, (0., 0., 0.), 0., 0., .1, .1, 0., [], broken, 3.5, 1.7)
@@ -369,7 +382,7 @@ class LeaseAndEntryReceiptTests(unittest.TestCase):
         bot=p._alive_bots(f.manifest,f.states)[0]
         contact=dict(id=2,target_kind='human',visible=True,
             position=dict(x=0.,y=0.,z=100.),health=1000,max_health=1000,
-            shootable_by_bot_ids=[11])
+            shootable_by_bot_ids=[11],radio_bot_until={11:100.})
         cases=((dict(contact,radio_bot_until={}), 'not_known_to_bot'),
                (dict(contact,visible=False), 'not_visible'),
                (dict(contact,shootable_by_bot_ids=[]), 'no_local_lane'),
@@ -401,7 +414,8 @@ class LeaseAndEntryReceiptTests(unittest.TestCase):
         p._route_line_contributor=lambda *args:True
         target=p._route_catalog(f.bots)['target']
         f.bots.extend(p._alive_bots([lease_fixture._bot(44,1,3,target,'mediumTank')],[lease_fixture._state(44,1,100.,0.)]))
-        contacts=[dict(position=dict(x=100.,y=0.,z=250.),health=1.,max_health=1000.)]
+        contacts=[dict(position=dict(x=100.,y=0.,z=250.),health=1.,max_health=1000.,
+                       radio_bot_until=dict.fromkeys((41,42,43,44),1000.))]
         p._rebalance_routes(1,f.bots,contacts,181.)
         before=copy.deepcopy(p._route_balance_receipts[1])
         self.assertEqual('pressure_already_covered',before['outcome'])

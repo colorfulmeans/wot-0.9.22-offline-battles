@@ -110,7 +110,26 @@ class ModeTests(unittest.TestCase):
         state['z']=0.;result=travel.apply(self.runtime,state,order,2)
         self.assertEqual('attack',result['authored_spg_connection']);self.assertEqual('sortie',state['_spg_mode'])
 
-    def test_missing_artillery_route_uses_an_ordinary_reserve_before_automatic(self):
+    def test_sortie_without_a_valid_attack_route_holds_and_fires_in_place(self):
+        self.regular['alive']=False;state=self.states[3]
+        quiet=dict(combat_mode='artillery_deploy',target_id=None,fire_allowed=False,move_position=(0,0,300))
+        firing=dict(quiet,target_id=44,fire_allowed=True,aim_position=(50,0,100))
+        with mock.patch.object(recovery,'select_route',return_value=None) as select:
+            for now,order in ((0,quiet),(1,firing),(2,quiet)):
+                result=travel.apply(self.runtime,state,order,now)
+                self.assertEqual('sortie',result['spg_mode'])
+                self.assertEqual('artillery_hold',result['combat_mode'])
+                self.assertEqual(0.,result['throttle_override'])
+                self.assertEqual((0.,0.,100.),result['move_position'])
+                self.assertFalse(result['route_join'])
+                self.assertNotIn('authored_spg_connection',result)
+                self.assertEqual(order['target_id'],result['target_id'])
+                self.assertEqual(order['fire_allowed'],result['fire_allowed'])
+        # One failed search is kept for the round; it is not repeated each update.
+        select.assert_called_once()
+        self.assertIs(False,state['_authored_spg_attack'])
+
+    def test_missing_artillery_route_uses_an_ordinary_reserve_road(self):
         self.regular['alive']=False;self.settings['routes']=[]
         row=dict(id='reserve',waypoints=[[50,0,0],[50,100,0],[0,300,0]],_route_tier='reserve')
         with mock.patch.object(recovery,'_catalog',return_value=[row]):
@@ -160,11 +179,11 @@ class ModeTests(unittest.TestCase):
         spg_modes.update(self.runtime,0)
         state=self.states[0]
         state['_authored_spg_travel']=dict(kind='attack',index=4)
-        state['_spg_automatic_attack']=True
+        state['_authored_spg_attack']=False
         self.runtime._decision_cache={state['id']:dict(combat_mode='old')}
         self.runtime.round_id=2;spg_modes.update(self.runtime,1)
         self.assertNotIn('_authored_spg_travel',state)
-        self.assertNotIn('_spg_automatic_attack',state)
+        self.assertNotIn('_authored_spg_attack',state)
         self.assertNotIn(state['id'],self.runtime._decision_cache)
 
 

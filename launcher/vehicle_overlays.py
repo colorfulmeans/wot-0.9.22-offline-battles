@@ -236,10 +236,11 @@ def _appdata_profile_root(environment=None):
         os.path.abspath(appdata.strip()), *PROFILE_STORE_APPDATA_PARTS)
 
 
-def profile_store_path(game_root, environment=None):
+def profile_store_path(environment=None):
     root = _appdata_profile_root(environment)
     if root is None:
-        return legacy_profile_store_path(game_root)
+        raise VehicleOverlayError(
+            "Vehicle profiles need APPDATA, which is not set.")
     return _contained_path(
         root, os.path.join(root, PROFILE_STORE_NAME),
         "The vehicle profile store")
@@ -2804,24 +2805,24 @@ def _atomic_profile_store_write(path, payload):
 
 
 def _load_profile_store(game_root):
-    path = profile_store_path(game_root)
+    path = profile_store_path()
     value, unused_payload = _read_profile_store(path)
     if value is not None:
         return value, True
 
     # The profile feature originally stored user data below ``mods``.  Copy a
     # valid old store on first use, but retain it for rollback to that build.
-    # If APPDATA is unavailable, ``path`` already is this legacy location.
-    if _appdata_profile_root() is not None:
-        legacy_path = legacy_profile_store_path(game_root)
-        legacy_value, legacy_payload = _read_profile_store(legacy_path)
-        if legacy_value is not None:
-            try:
-                _atomic_profile_store_write(path, legacy_payload)
-            except VehicleOverlayError:
-                return legacy_value, True
-            return legacy_value, True
-    return _empty_profile_store(), False
+    legacy_value, legacy_payload = _read_profile_store(
+        legacy_profile_store_path(game_root))
+    if legacy_value is None:
+        return _empty_profile_store(), False
+    try:
+        _atomic_profile_store_write(path, legacy_payload)
+    except VehicleOverlayError as error:
+        raise VehicleOverlayError(
+            "The vehicle profiles in the game folder could not be copied "
+            "to APPDATA: %s" % error)
+    return legacy_value, True
 
 
 def _profile_store_bytes(store):
@@ -2829,13 +2830,13 @@ def _profile_store_bytes(store):
         "utf-8")
 
 
-def _save_profile_store(game_root, store):
+def _save_profile_store(store):
     store["targetVersion"] = TARGET_VERSION
     store["targetBuild"] = TARGET_BUILD
     store["updatedAt"] = _now()
     _validate_profile_store(store)
     _atomic_profile_store_write(
-        profile_store_path(game_root), _profile_store_bytes(store))
+        profile_store_path(), _profile_store_bytes(store))
 
 
 def _logical_profile_signature(members):
@@ -2881,7 +2882,7 @@ def preserve_legacy_vehicle_overlay(game_root, is_running=None):
         "members": copy.deepcopy(manifest["members"]),
     })
     store["profiles"].sort(key=lambda profile: profile["name"].casefold())
-    _save_profile_store(status["path"], store)
+    _save_profile_store(store)
     return name
 
 
@@ -3053,7 +3054,7 @@ def set_vehicle_profile_options(game_root, profile_name,
     profile = store["profiles"][_profile_index(store, profile_name)]
     profile["excludeEditedVehiclesFromBots"] = exclude_edited_vehicles_from_bots
     profile["updatedAt"] = _now()
-    _save_profile_store(status["path"], store)
+    _save_profile_store(store)
     return {"excludeEditedVehiclesFromBots": exclude_edited_vehicles_from_bots}
 
 
@@ -3074,7 +3075,7 @@ def create_vehicle_profile(game_root, profile_name):
         "excludeEditedVehiclesFromBots": False,
     })
     store["profiles"].sort(key=lambda profile: profile["name"].casefold())
-    _save_profile_store(status["path"], store)
+    _save_profile_store(store)
     return name
 
 
@@ -3091,7 +3092,7 @@ def delete_vehicle_profile(game_root, profile_name, is_running=None):
     store, unused_exists = _load_profile_store(status["path"])
     index = _profile_index(store, profile_name)
     deleted = store["profiles"].pop(index)["name"]
-    _save_profile_store(status["path"], store)
+    _save_profile_store(store)
     return deleted
 
 
@@ -3104,7 +3105,7 @@ def clear_vehicle_profile(game_root, profile_name, is_running=None):
     count = len(profile["members"])
     profile["members"] = []
     profile["updatedAt"] = _now()
-    _save_profile_store(status["path"], store)
+    _save_profile_store(store)
     return count
 
 
@@ -3133,7 +3134,7 @@ def inspect_profile_field(game_root, profile_name, member, field_path):
         "currentValue": _scalar_text(current),
         "packedType": _TYPE_NAMES.get(original.value_type, "unknown"),
         "constraint": rule["description"],
-        "overlayPath": profile_store_path(status["path"]),
+        "overlayPath": profile_store_path(),
         "conflict": "",
     }
 
@@ -3192,7 +3193,7 @@ def apply_profile_edit(game_root, profile_name, member, field_path,
 
     profile["members"] = [entries[name] for name in sorted(entries)]
     profile["updatedAt"] = _now()
-    _save_profile_store(status["path"], store)
+    _save_profile_store(store)
     return inspect_profile_field(
         status["path"], profile["name"], member, field_path)
 

@@ -9,6 +9,10 @@ import test_port_0922_battle_runtime as runtime_fixture
 from test_port_0922_siege_braking import local_battle
 from gui.mods.offline_lan_0922 import siege_mechanics
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class HydraulicStartupLifecycleTests(unittest.TestCase):

@@ -5,6 +5,7 @@ from unittest import mock
 
 from gui.mods.offline_lan_0922 import bot_runtime, vehicle_physics
 import bot_descriptor_resolvers
+import native_host
 
 
 class BasicSlopePoseTests(unittest.TestCase):
@@ -62,7 +63,7 @@ class BasicSlopePoseTests(unittest.TestCase):
 
     def case(self):
         from test_port_0922_bot_runtime import _installed_adapter
-        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.adapter = _installed_adapter(runtime)
         state = dict(id=11,x=0.,y=0.,z=0.,yaw=math.pi/2,
             pitch=-math.atan(.25), terrain_pitch=-math.atan(.25), roll=0.,

@@ -7,6 +7,11 @@ import unittest
 import test_port_0922_bot_runtime as fixture
 from test_port_0922_separation_progress import _flat_graph
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RotationRecoveryTests(unittest.TestCase):
@@ -18,7 +23,7 @@ class RotationRecoveryTests(unittest.TestCase):
         initial_yaw = 2.0684673285883455
         reverse_heading = initial_yaw + math.pi
 
-        def direction(position, yaw, speed, descriptor, distance, **kwargs):
+        def direction(position, yaw, speed, descriptor, distance, *unused_args, **kwargs):
             rear = math.cos(yaw - reverse_heading) > .98
             return {'clear': rear_clear or not rear, 'slope': 0.0,
                     'collision': not rear_clear and rear}
@@ -34,7 +39,7 @@ class RotationRecoveryTests(unittest.TestCase):
             translations.append((tuple(position), yaw, speed))
             return 'clear' if rear_clear else 'hard'
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: fixture._combat_descriptor()),
             direction_probe=direction, rotation_resolver=rotation,
             motion_resolver=motion, ground_probe=lambda *unused: 0.0,

@@ -5,7 +5,13 @@ from test_port_0922_tank_collision import tank_collision, _tank
 from gui.mods.offline_lan_0922 import tank_contact_ledger as ledger
 from gui.mods.offline_lan_0922 import bot_state_codec
 import test_port_0922_bot_runtime as bot_tests
+import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ContactLedgerTests(unittest.TestCase):
@@ -140,7 +146,7 @@ class WorkerContactLedgerTests(unittest.TestCase):
         state.update(x=0.,y=0.,z=0.,yaw=0.,speed=0.,push_x=0.,push_z=0.)
         runtime._clear = lambda *args: True
         runtime._player_collision_profile = lambda raw: {
-            'mass':100575.,'shape':tank_collision.DEFAULT_SHAPE,'ram_profile':{},
+            'mass':100575.,'shape':bot_descriptor_resolvers.SHAPE,'ram_profile':{},
             'physics':runtime._physics_params_for(11)}
         raw=dict(id=1,team=1,x=0.,y=0.,z=-6.,yaw=0.,speed=0.,
                  alive=False,tank_pushes=[])
@@ -155,7 +161,7 @@ class WorkerContactLedgerTests(unittest.TestCase):
             state.update(x=0., y=0., z=0., yaw=0., speed=0., push_x=0., push_z=0.)
             runtime._clear = lambda *args: clear
             runtime._player_collision_profile = lambda raw: {
-                'mass':100575.,'shape':tank_collision.DEFAULT_SHAPE,'ram_profile':{},
+                'mass':100575.,'shape':bot_descriptor_resolvers.SHAPE,'ram_profile':{},
                 'physics':runtime._physics_params_for(11)}
             raw=dict(id=1,team=1,x=0.,y=0.,z=-60.,yaw=0.,speed=0.,
                      tank_pushes=[[11,2,0.,0.,0.,.5, 0.0]])
@@ -191,7 +197,7 @@ class WorkerContactLedgerTests(unittest.TestCase):
                     sent = {}
                     ledger.record(sent, 11, (delta[0]*bot_mass, delta[1]*bot_mass))
                     runtime._player_collision_profile = lambda raw: {
-                        'mass': human_mass, 'shape': tank_collision.DEFAULT_SHAPE,
+                        'mass': human_mass, 'shape': bot_descriptor_resolvers.SHAPE,
                         'ram_profile': {}, 'physics': human_params}
                     # Coalescing may deliver momentum after the overlap has
                     # ended. The real worker receipt path still has to move
@@ -212,7 +218,7 @@ class WorkerContactLedgerTests(unittest.TestCase):
         state.update(x=0, y=0, z=0, yaw=0, speed=0, push_x=0, push_z=0)
         runtime.states.pop(12)
         runtime._player_collision_profile = lambda raw: {
-            'mass': 100000, 'shape': tank_collision.DEFAULT_SHAPE, 'ram_profile': {},
+            'mass': 100000, 'shape': bot_descriptor_resolvers.SHAPE, 'ram_profile': {},
             'physics': runtime._physics_params_for(11)}
         human = {'id': 1, 'x': 100, 'y': 0, 'z': 100, 'yaw': 0,
                  'tank_pushes': [[11, 1, 0, 4 * state['mass'], 0, 0, 0.0]], 'team': 1}

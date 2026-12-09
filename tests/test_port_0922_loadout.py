@@ -21,6 +21,19 @@ def _descriptor(devices=()):
     return types.SimpleNamespace(optionalDevices=list(devices))
 
 
+# The installed {shell compactDescr: count} layout of the fixture guns.
+_AMMO = {1: 24}
+
+# Fixed #1513 factor answers for bundles whose crew contribution a test does
+# not examine.
+_NEUTRAL_FACTORS = {
+    'turret/rotationSpeed': 1.0, 'gun/rotationSpeed': 1.0,
+    'gun/reloadTime': 1.0, 'gun/aimingTime': 1.0,
+    'shotDispersion': [1.0, 0.0], 'repairSpeed': 1.0,
+    'vehicle/rotationSpeed': 1.0, 'radio/distance': 1.0,
+}
+
+
 def _crew(*skill_lists):
     return tuple(
         types.SimpleNamespace(
@@ -30,111 +43,70 @@ def _crew(*skill_lists):
 
 class LoadoutLawTests(unittest.TestCase):
 
-    def test_a_bare_crew_uses_the_exact_1513_curve(self):
-        values = loadout.baseline()
+    def test_the_modifier_bundle_requires_the_1513_factors(self):
+        for factors in (None, {}):
+            with self.subTest(factors=factors):
+                with self.assertRaisesRegex(ValueError, 'factors'):
+                    loadout.modifiers(
+                        _descriptor([_device('gunRammer')]), factors=factors)
 
-        self.assertEqual(110.0, values['effective_crew_level'])
-        # VehicleDescrCrew._processSkills: 0.57 + 0.43 * (level / 100).
-        self.assertAlmostEqual(
-            0.57 + 0.0043 * 110.0, values['crew_factor'])
-        self.assertAlmostEqual(
-            1.0 / (0.57 + 0.0043 * 110.0), values['crew_multiplier'])
-        # reload_factor and aim_time_factor are COMPLETE multipliers now.
-        self.assertAlmostEqual(
-            values['crew_multiplier'], values['reload_factor'])
-        self.assertAlmostEqual(
-            values['crew_multiplier'], values['aim_time_factor'])
-        self.assertAlmostEqual(
-            values['crew_multiplier'], values['dispersion_factor'])
-
-    def test_ventilation_brotherhood_and_food_stack_on_the_crew_level(self):
+    def test_ventilation_brotherhood_and_food_set_their_wire_flags(self):
         crew = _crew(['brotherhood'], ['brotherhood'])
 
         values = loadout.modifiers(
             _descriptor([_device('improvedVentilation_class1')]),
             equipments=[_device('chocolate')], crew_skills=
-            loadout.crew_skill_names(crew))
+            loadout.crew_skill_names(crew), factors=_NEUTRAL_FACTORS)
 
-        # 100 + 5 + 5 + 10 for both the crew and the commander share.
-        self.assertEqual(120.0, values['crew_level'])
-        self.assertEqual(132.0, values['effective_crew_level'])
         self.assertTrue(values['has_ventilation'])
         self.assertTrue(values['has_brotherhood'])
         self.assertTrue(values['has_rations'])
-        self.assertAlmostEqual(
-            1.0 / (0.57 + 0.0043 * 132.0), values['crew_multiplier'])
-
-    def test_food_shortens_the_initial_reload_without_an_activation_step(self):
-        descriptor = types.SimpleNamespace(
-            optionalDevices=[],
-            gun={'shots': [{'shell': {'damage': (100.0,)}}],
-                 'shotDispersionAngle': 0.1,
-                 'shotDispersionFactors': {'afterShot': 1.5,
-                                           'turretRotation': 1.0},
-                 'aimingTime': 2.0, 'reloadTime': 10.0,
-                 'clip': (1, 2.0), 'maxAmmo': 40},
-            chassis={'shotDispersionFactors': (0.1, 0.1)},
-            turret={'maxAmmo': 40}, maxAmmo=40, activeGunShotIndex=0)
-
-        plain_modifiers = loadout.modifiers(descriptor)
-        ration_modifiers = loadout.modifiers(
-            descriptor, equipments=[_device('chocolate')])
-        plain = gun_mechanics.GunState(descriptor, plain_modifiers)
-        rationed = gun_mechanics.GunState(descriptor, ration_modifiers)
-
-        self.assertFalse(plain_modifiers['has_rations'])
-        self.assertTrue(ration_modifiers['has_rations'])
-        self.assertLess(rationed.reload, plain.reload)
-        # Food adds ten crew-level points from the first gun state.  It is not
-        # a flat ten-percent reload bonus and there is no later activation.
-        self.assertAlmostEqual(
-            (0.57 + 0.0043 * 110.0) /
-            (0.57 + 0.0043 * 121.0),
-            rationed.reload / plain.reload)
+        self.assertEqual(1.0, values['crew_multiplier'])
+        self.assertEqual(1.0, values['reload_factor'])
 
     def test_brotherhood_needs_every_crew_member(self):
         crew = _crew(['brotherhood'], ['repair'])
 
         values = loadout.modifiers(
-            crew_skills=loadout.crew_skill_names(crew))
+            crew_skills=loadout.crew_skill_names(crew),
+            factors=_NEUTRAL_FACTORS)
 
         self.assertFalse(values['has_brotherhood'])
-        self.assertEqual(110.0, values['effective_crew_level'])
 
-    def test_rammer_and_gun_laying_drive_use_the_exact_082_factors(self):
+    def test_a_device_name_without_a_descriptor_factor_changes_nothing(self):
+        # #1513 folds a rammer or gun-laying drive into miscAttrs; the name of
+        # a mounted device alone carries no factor.
         values = loadout.modifiers(
-            _descriptor([_device('gunRammer'), _device('aimDrives')]))
-        crew = values['crew_multiplier']
+            _descriptor([_device('gunRammer'), _device('aimDrives'),
+                         _device('stabilizer')]),
+            factors=_NEUTRAL_FACTORS)
 
-        self.assertAlmostEqual(crew * 0.9, values['reload_factor'])
-        self.assertAlmostEqual(crew / 1.1, values['aim_time_factor'])
+        self.assertTrue(values['has_rammer'])
+        self.assertTrue(values['has_aim_drives'])
+        self.assertEqual(1.0, values['reload_factor'])
+        self.assertEqual(1.0, values['aim_time_factor'])
+        self.assertEqual(1.0, values['bloom_move_factor'])
 
-    def test_the_descriptor_factor_beats_the_device_name(self):
-        # deluxRammer is 0.875, not the 0.9 the 0.8.2 name match assumed.
-        descriptor = _descriptor([_device('deluxRammer')])
-        descriptor.miscAttrs = {'gunReloadTimeFactor': 0.875,
-                                'gunAimingTimeFactor': 0.89}
-        values = loadout.modifiers(descriptor)
-        crew = values['crew_multiplier']
+    def test_the_stabiliser_and_crew_bloom_entries_dampen_the_bloom(self):
+        descriptor = _descriptor([_device('vertStabilizer')])
+        descriptor.miscAttrs = {'additiveShotDispersionFactor': 0.8}
+        factors = dict(_NEUTRAL_FACTORS)
+        factors.update({'additiveShotDispersionFactor': 0.9,
+                        'offline/moveBloom': 0.96,
+                        'offline/turretBloom': 0.925})
 
-        self.assertAlmostEqual(crew * 0.875, values['reload_factor'])
-        self.assertAlmostEqual(crew * 0.89, values['aim_time_factor'])
+        values = loadout.modifiers(descriptor, factors=factors)
 
-    def test_stabiliser_snap_shot_and_smooth_ride_dampen_the_bloom(self):
-        crew = _crew(['snapShot', 'smoothDriving'])
-
-        values = loadout.modifiers(
-            _descriptor([_device('stabilizer')]),
-            crew_skills=loadout.crew_skill_names(crew))
-
-        self.assertAlmostEqual(0.8 * 0.96, values['bloom_move_factor'])
-        self.assertAlmostEqual(0.8, values['bloom_rotation_factor'])
-        self.assertAlmostEqual(0.8 * 0.925, values['bloom_turret_factor'])
+        self.assertAlmostEqual(0.8 * 0.9 * 0.96, values['bloom_move_factor'])
+        self.assertAlmostEqual(0.8 * 0.9, values['bloom_rotation_factor'])
+        self.assertAlmostEqual(
+            0.8 * 0.9 * 0.925, values['bloom_turret_factor'])
 
     def test_unknown_crew_never_claims_brothers_in_arms(self):
-        self.assertFalse(loadout.modifiers()['has_brotherhood'])
-        self.assertFalse(
-            loadout.modifiers(crew_skills=())['has_brotherhood'])
+        self.assertFalse(loadout.modifiers(
+            factors=_NEUTRAL_FACTORS)['has_brotherhood'])
+        self.assertFalse(loadout.modifiers(
+            crew_skills=(), factors=_NEUTRAL_FACTORS)['has_brotherhood'])
 
     def test_finished_skill_count_accepts_an_enabled_combined_role(self):
         loader_radioman = types.SimpleNamespace(skills=(
@@ -220,7 +192,7 @@ class GunStateLoadoutTests(unittest.TestCase):
 
     def _gun_descriptor(self):
         return types.SimpleNamespace(
-            gun={'shots': [{'shell': {'damage': (100.0,)}}],
+            gun={'shots': [{'shell': {'damage': (100.0,), 'compactDescr': 1}}],
                  'shotDispersionAngle': 0.1,
                  'shotDispersionFactors': {'afterShot': 1.5,
                                            'turretRotation': 1.0},
@@ -230,36 +202,45 @@ class GunStateLoadoutTests(unittest.TestCase):
             turret={'maxAmmo': 40}, maxAmmo=40, activeGunShotIndex=0,
             optionalDevices=[])
 
+    def _state(self, descriptor):
+        return gun_mechanics.GunState(
+            descriptor, loadout.modifiers(
+                descriptor, factors=_NEUTRAL_FACTORS), ammo_layout=_AMMO)
+
+    def test_the_gun_state_requires_the_loadout_bundle(self):
+        with self.assertRaisesRegex(ValueError, 'loadout'):
+            gun_mechanics.GunState(self._gun_descriptor(), ammo_layout=_AMMO)
+
     def test_a_rammer_shortens_the_reload_on_top_of_the_crew_law(self):
         descriptor = self._gun_descriptor()
-        plain = gun_mechanics.GunState(descriptor)
+        plain = self._state(descriptor)
 
         descriptor.optionalDevices = [_device('gunRammer')]
-        rammed = gun_mechanics.GunState(
-            descriptor, loadout.modifiers(descriptor))
+        descriptor.miscAttrs = {'gunReloadTimeFactor': 0.9}
+        rammed = self._state(descriptor)
 
         self.assertAlmostEqual(plain.reload * 0.9, rammed.reload)
         self.assertAlmostEqual(plain.aim_time, rammed.aim_time)
 
     def test_a_gun_laying_drive_shortens_only_the_aiming_time(self):
         descriptor = self._gun_descriptor()
-        plain = gun_mechanics.GunState(descriptor)
+        plain = self._state(descriptor)
 
         descriptor.optionalDevices = [_device('aimDrives')]
-        aided = gun_mechanics.GunState(
-            descriptor, loadout.modifiers(descriptor))
+        descriptor.miscAttrs = {'gunAimingTimeFactor': 0.9}
+        aided = self._state(descriptor)
 
-        self.assertAlmostEqual(plain.aim_time / 1.1, aided.aim_time)
+        self.assertAlmostEqual(plain.aim_time * 0.9, aided.aim_time)
         self.assertAlmostEqual(plain.reload, aided.reload)
 
     def test_a_stabiliser_damps_the_movement_bloom(self):
         descriptor = self._gun_descriptor()
-        plain = gun_mechanics.GunState(descriptor)
+        plain = self._state(descriptor)
         plain.tick(0.0, False, 10.0, 0.0, 0.0, descriptor)
 
         descriptor.optionalDevices = [_device('vertStabilizer')]
-        steady = gun_mechanics.GunState(
-            descriptor, loadout.modifiers(descriptor))
+        descriptor.miscAttrs = {'additiveShotDispersionFactor': 0.8}
+        steady = self._state(descriptor)
         steady.tick(0.0, False, 10.0, 0.0, 0.0, descriptor)
 
         self.assertLess(steady.dispersion, plain.dispersion)
@@ -322,97 +303,36 @@ class SpottingProfileTests(unittest.TestCase):
         self.assertTrue(loadout.still_device_active(3.0, 3.0))
         self.assertTrue(loadout.still_device_active(9.0, 3.0))
 
-    def test_recon_and_situational_take_the_best_single_crewman(self):
-        crew = (
-            types.SimpleNamespace(role='commander', roleLevel=100.0, skills=[
-                types.SimpleNamespace(name='commander_eagleEye', level=60.0)]),
-            types.SimpleNamespace(role='radioman', roleLevel=100.0, skills=[
-                types.SimpleNamespace(name='commander_eagleEye', level=90.0),
-                types.SimpleNamespace(name='radioman_finder', level=50.0)]),
-        )
+    def test_without_factors_the_bare_rule_keeps_every_crew_factor_at_one(self):
+        profile = loadout.spotting_profile(self._descriptor(optics=1.1))
 
-        profile = loadout.spotting_profile(self._descriptor(), crew)
-
-        self.assertEqual(90.0, profile['recon_level'])
-        self.assertEqual(50.0, profile['situational_level'])
-
-    def test_camouflage_is_averaged_over_the_whole_crew(self):
-        crew = (
-            types.SimpleNamespace(role='commander', roleLevel=100.0, skills=[
-                types.SimpleNamespace(name='camouflage', level=100.0)]),
-            types.SimpleNamespace(role='driver', roleLevel=100.0, skills=[]),
-        )
-
-        profile = loadout.spotting_profile(self._descriptor(), crew)
-
-        # A member without the skill contributes zero, it is not skipped.
-        self.assertAlmostEqual(50.0, profile['camouflage_level'])
-
-    def test_an_inactive_skill_contributes_nothing(self):
-        crew = (types.SimpleNamespace(role='commander', roleLevel=100.0, skills=[
-            types.SimpleNamespace(
-                name='radioman_finder', level=100.0, isActive=False)]),)
-
-        profile = loadout.spotting_profile(self._descriptor(), crew)
-
-        self.assertEqual(0.0, profile['situational_level'])
-
-    def test_the_skills_lengthen_the_view_range(self):
-        crew = (
-            types.SimpleNamespace(role='commander', roleLevel=100.0, skills=[
-                types.SimpleNamespace(name='commander_eagleEye', level=100.0),
-                types.SimpleNamespace(name='radioman_finder', level=100.0)]),)
-        plain = loadout.spotting_profile(self._descriptor())
-        keen = loadout.spotting_profile(self._descriptor(), crew)
-
+        self.assertFalse(profile['from_client_factors'])
+        self.assertEqual(1.0, profile['vision_factor'])
+        self.assertEqual(1.0, profile['camouflage_factor'])
+        self.assertEqual((0.0, 1.0), profile['invisibility_moving'])
+        self.assertEqual((0.0, 1.0), profile['invisibility_still'])
+        # The view range is the descriptor's circularVisionRadius and optics.
         self.assertAlmostEqual(
-            plain['vision_factor'] * 1.02 * 1.03, keen['vision_factor'])
-        self.assertAlmostEqual(
-            spotting.effective_view_range(
-                400.0, crew_factor=plain['vision_factor']) * 1.02 * 1.03,
-            spotting.effective_view_range(
-                400.0, crew_factor=keen['vision_factor']))
+            400.0 * 1.1, spotting.effective_view_range(
+                400.0, misc_factor=1.1,
+                crew_factor=profile['vision_factor']))
 
+    def test_the_bare_rule_is_logged_once_per_vehicle(self):
+        descriptor = types.SimpleNamespace(
+            type=types.SimpleNamespace(name='germany:G04_PzVI_Tiger_I'))
+        notices = set()
 
-class CrewLevelIncreaseTests(unittest.TestCase):
-    """#1513 folds ventilation into miscAttrs['crewLevelIncrease'] and
-    VehicleDescrCrew adds it to every crewman before any efficiency is taken,
-    so it must reach view range, not only reload."""
+        with mock.patch.object(loadout, '_BARE_FACTOR_NOTICES', notices), \
+                mock.patch.object(loadout.sys.stdout, 'write') as write:
+            self.assertTrue(loadout.note_bare_factors(descriptor))
+            self.assertFalse(loadout.note_bare_factors(descriptor))
 
-    def _descriptor(self, increase=0.0):
-        descriptor = _descriptor([])
-        descriptor.miscAttrs = {'crewLevelIncrease': increase}
-        return descriptor
-
-    def test_ventilation_raises_the_commander_level_for_spotting(self):
-        plain = loadout.spotting_profile(
-            self._descriptor(), _crew([], []),
-            level_increase=loadout.crew_level_increase(self._descriptor()))
-        vented = loadout.spotting_profile(
-            self._descriptor(5.0), _crew([], []),
-            level_increase=loadout.crew_level_increase(self._descriptor(5.0)))
-
+        self.assertEqual(1, write.call_count)
         self.assertEqual(
-            plain['commander_level'] + 5.0, vented['commander_level'])
-
-    def test_brotherhood_and_rations_add_to_the_descriptor_increase(self):
-        crew = _crew(['brotherhood'], ['brotherhood'])
-
-        increase = loadout.crew_level_increase(
-            self._descriptor(5.0), equipments=[_device('chocolate')],
-            crew_skills=loadout.crew_skill_names(crew))
-
-        self.assertAlmostEqual(
-            5.0 + loadout.BROTHERHOOD_CREW_BONUS +
-            loadout.RATION_CREW_BONUS, increase)
-
-    def test_an_untrained_skill_is_not_raised_from_zero(self):
-        # A crewman who never learned camouflage has nothing to add to, which
-        # is why the garage concealment number does not move either.
-        profile = loadout.spotting_profile(
-            self._descriptor(5.0), _crew([], []), level_increase=5.0)
-
-        self.assertEqual(0.0, profile['camouflage_level'])
+            '[Offline LAN 0.9.22] remote vehicle germany:G04_PzVI_Tiger_I '
+            'has no #1513 attribute factors; using its bare descriptor '
+            'factors (crew and equipment 1.0)\n',
+            write.call_args_list[0][0][0])
 
 
 class ClientFactorTests(unittest.TestCase):

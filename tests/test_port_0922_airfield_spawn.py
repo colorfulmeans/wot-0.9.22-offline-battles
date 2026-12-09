@@ -4,6 +4,7 @@ The report supplies actor positions and the pinned catalog supplies geometry.
 Native streaming/destruction are controlled contracts, not Windows acceptance.
 """
 import contextlib
+import math
 import sys
 import types
 import unittest
@@ -15,7 +16,13 @@ import test_port_0922_server_bot_ai as server_fixture
 from gui.mods.offline_lan_0922 import world_collision
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
+import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class AirfieldSpawnTests(unittest.TestCase):
@@ -48,6 +55,11 @@ class AirfieldSpawnTests(unittest.TestCase):
         vector = destructible_fixture._Vector
         scene = self.cleanup._tree_motion_fixture((vector(0, 0, 0),), streamed=streamed)
         manager, area, bigworld, math_module, tree_descriptor, authority, destroyed, calls = scene
+        # The Bots drive a vehicle whose descriptor carries its #1513 physics
+        # and a chassis turning at 38 degrees per second about its centre.
+        tree_descriptor.physics = bot_descriptor_resolvers.physics()
+        tree_descriptor.chassis = types.SimpleNamespace(
+            rotationSpeed=math.radians(38.0), rotationIsAroundCenter=True)
         battle = with_runtime(runtime_fixture.BattleRuntime(), runtime_fixture._runtime())
         battle._worker_mode = True
         battle._config = {'map': '31_airfield'}
@@ -75,16 +87,6 @@ class AirfieldSpawnTests(unittest.TestCase):
                 mock.patch.object(sys, 'stdout', mock.Mock()):
             yield battle, tree_descriptor, manager, calls
 
-    def test_idle_spawn_prewarm_retries_after_streaming_without_destroy(self):
-        with self.tree_scene(streamed=False) as (battle, unused_desc, manager, calls):
-            first = battle._prewarm_bot_destructible_registries(1.)
-            manager.onChunkLoad(22, 1)
-            second = battle._prewarm_bot_destructible_registries(1.1)
-            self.assertEqual(0, first)
-            self.assertEqual(2, second)
-            self.assertEqual([], calls)
-            self.assertEqual(1, sensor.g_offh_tree_state['chunks'][22]['count'])
-
     def test_spawn_warming_visits_both_teams_and_does_not_require_speed(self):
         with self.tree_scene() as (battle, unused_desc, unused_mgr, calls):
             with mock.patch.object(sensor, 'prewarm_tree_registry',
@@ -94,17 +96,6 @@ class AirfieldSpawnTests(unittest.TestCase):
                 self.assertEqual(4, warm.call_count)
             self.assertEqual([], calls)
             self.assertEqual(0, battle._bot_registry_cursor)
-
-    def test_cached_clear_corridor_still_fells_crossed_tree_once(self):
-        with self.tree_scene() as (battle, desc, unused_mgr, calls):
-            # Neither endpoint contains the tree. A final-pose scanner misses
-            # this contact even though the continuous realised hull crosses it.
-            first = battle._resolve_bot_motion(8, (0., 0., -2.), 0., 20., desc, .2, 1.)
-            second = battle._resolve_bot_motion(8, (0., 0., -2.), 0., 20., desc, .2, 1.1)
-            self.assertEqual('crushed', first)
-            self.assertEqual('clear', second)
-            self.assertEqual(1, len(calls))
-            self.assertEqual((1, 22, 0), calls[0][:3])
 
     def test_candidate_probe_never_fells_tree(self):
         # The tree-only scene has no native chassis descriptor. Supply its
@@ -120,44 +111,6 @@ class AirfieldSpawnTests(unittest.TestCase):
                 sweep.assert_called_once()
                 self.assertFalse(sweep.call_args.kwargs['commit_enabled'])
                 self.assertEqual([], calls)
-
-    def test_unstreamed_tree_registry_does_not_freeze_motion_and_recovers(self):
-        with self.tree_scene(streamed=False) as (battle, desc, manager, calls):
-            self.assertEqual('clear', battle._resolve_bot_motion(
-                8, (0., 0., -2.), 0., 20., desc, .2, 1.))
-            self.assertEqual([], calls)
-            manager.onChunkLoad(22, 1)
-            self.assertEqual('crushed', battle._resolve_bot_motion(
-                8, (0., 0., -2.), 0., 20., desc, .2, 1.1))
-
-    def test_pending_tree_presentation_retains_realised_contact_after_tank_leaves(self):
-        with self.tree_scene() as (battle, desc, unused_mgr, calls):
-            with mock.patch.object(sensor, 'commit_tree_contacts',
-                    return_value={'status': 'pending'}):
-                self.assertEqual('clear', battle._resolve_bot_motion(
-                    8, (0., 0., -2.), 0., 20., desc, .2, 1.))
-            self.assertEqual(1, len(battle._bot_tree_contacts_pending))
-            battle._bots.states[8].update(x=100., z=100.)
-            battle._retry_bot_tree_contacts(1.1)
-            self.assertEqual([], calls)
-            battle._retry_bot_tree_contacts(1.3)
-            self.assertEqual(1, len(calls))
-            self.assertEqual({}, battle._bot_tree_contacts_pending)
-            battle._retry_bot_tree_contacts(2.)
-            self.assertEqual(1, len(calls))
-
-    def test_tree_publication_retry_does_not_restart_falling_animation(self):
-        with self.tree_scene() as (battle, desc, unused_mgr, calls):
-            with mock.patch.object(sensor, '_publish_destroyed',
-                    side_effect=RuntimeError('temporary transport backpressure')):
-                self.assertEqual('clear', battle._resolve_bot_motion(
-                    8, (0., 0., -2.), 0., 20., desc, .2, 1.))
-            self.assertEqual(1, len(calls))
-            self.assertEqual(1, len(battle._bot_tree_contacts_pending))
-            battle._retry_bot_tree_contacts(1.3)
-            self.assertEqual(1, len(calls))
-            self.assertEqual({}, battle._bot_tree_contacts_pending)
-            self.assertIn((22, 0), sensor.g_offh_tree_state['canonical_published'])
 
     def test_pending_registry_does_not_bypass_native_wall(self):
         with self.tree_scene(streamed=False) as (battle, desc, unused_mgr, calls):
@@ -196,7 +149,8 @@ class AirfieldSpawnTests(unittest.TestCase):
                              navigation_target=lambda bot, pos, *unused: pos)
         state = dict(id=25, slot=9, team=2, position=(-295.6, 0., -176.9),
                      yaw=0., speed=0., dt=.1, neighbours=[], half_length=3.6,
-                     half_width=1.8, pose_clear=lambda unused: True)
+                     half_width=1.8, collision_shape=bot_descriptor_resolvers.SHAPE,
+                     pose_clear=lambda unused: True)
         state['navigation_recovery_allowed'] = True
         order = dict(combat_mode='route', move_position=(-318., 0., -134.),
                      throttle_override=None)
@@ -230,24 +184,6 @@ class AirfieldSpawnTests(unittest.TestCase):
         self.assertEqual(2, native.call_count)
         self.assertTrue(
             battle._bots.states[25]['_rotation_contact_trace']['posed_body'])
-
-    def test_contact_name_budget_serves_touching_prop_before_same_bin_models(self):
-        near = (33405, 70)
-        distant = [(33405, i) for i in range(4)]
-        hull = ((0., 0., 0.), ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)))
-        far = ((12., 0., 12.), hull[1], None)
-        catalog = dict(has_instance_index=True,
-                       baked_shot_bins={(0, 0): set([near] + distant)},
-                       baked_instances={near: {'boxes': (hull + (None,),)}})
-        catalog['baked_instances'].update({wire: {'boxes': (far,)} for wire in distant})
-        visited = []
-        with mock.patch.object(sensor, '_destructible_catalog', catalog), \
-                mock.patch.object(sensor, '_baked_bin_keys_for_bounds_1513', return_value=[(0, 0)]), \
-                mock.patch.object(sensor, '_stream_baked_shot_instance_1513',
-                                  side_effect=lambda space, wire: visited.append(wire)), \
-                mock.patch.object(sensor, '_confirmed_unresolved_obstacle_1513', return_value=()):
-            sensor._stream_baked_motion_instances_1513(1, hull)
-        self.assertEqual(near, visited[0])
 
     def test_blocked_base_responder_is_replaced_while_arrived_one_is_retained(self):
         planner = server_fixture.BotPlanner()

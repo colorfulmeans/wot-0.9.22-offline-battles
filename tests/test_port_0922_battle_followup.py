@@ -74,7 +74,7 @@ class FollowupTests(unittest.TestCase):
             self.assertEqual(result, event['shot_result'])
 
     def test_ping_requires_worker_main_loop_and_rejects_old_authority(self):
-        state = BattleState(bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         worker_messages, replies = [], []
         worker = types.SimpleNamespace(connected=True, offer_reliable=lambda m: worker_messages.append(m) or True)
         player = types.SimpleNamespace(player_id=1, connected=True, offer_reliable=lambda m: replies.append(m) or True)

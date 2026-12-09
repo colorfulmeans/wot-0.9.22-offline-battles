@@ -4,10 +4,10 @@ from unittest import mock
 
 import test_port_0922_bot_runtime as fixtures
 from lan_battle_server import SIMULATION_WORKER_AUTHORITY_ID as WORKER
-from gui.mods.offline_lan_0922 import radio
 from gui.mods.offline_lan_0922 import native_control_core as control
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 import bot_descriptor_resolvers
+import native_host
 
 
 class ReceivedSpottingAssistTests(unittest.TestCase):
@@ -66,14 +66,14 @@ class ReceivedSpottingAssistTests(unittest.TestCase):
     def test_unconnected_direct_observer_cannot_dilute_assist(self):
         # Both allies see the target; only player 1 provides player 2's intel.
         player_type = type(self.state.players[1])
-        self.state.players[3] = player_type(3, None, ('127.0.0.1', 3), team=1, slot=2)
+        self.state.players[3] = player_type(3, None, ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1, slot=2)
         self.accept(self.message(sources=(1,), direct=(1, 3)))
         self.assertEqual(200, self.damage())
         self.assertEqual(0, self.state._statistics_row('player', 3)['damage_assisted_radio'])
 
     def test_multiple_sources_keep_independent_deadlines(self):
         player_type = type(self.state.players[1])
-        self.state.players[3] = player_type(3, None, ('127.0.0.1', 3), team=1, slot=2)
+        self.state.players[3] = player_type(3, None, ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1, slot=2)
         message = self.message(sources=(1, 3), direct=(1, 3))
         message['contacts'][0]['radio_recipients'][0]['sources'][1]['time_left'] = 2.0
         self.accept(message)
@@ -159,166 +159,51 @@ class ReceivedSpottingAssistTests(unittest.TestCase):
                              self.state._radio_assisters(attacker, ('bot', 11), 2))
 
 
-class SourceLeaseTests(unittest.TestCase):
-    def test_death_radio_damage_cannot_erase_information_already_delivered(self):
-        net = radio.RadioNetwork()
-        source, receiver, target = ('human', 1), ('bot', 2), ('bot', 9)
-        net.configure({source: (1, (0, 0, 0), 100),
-                       receiver: (1, (150, 0, 0), 100)}, 0.0)
-        net.observe(source, target, 0.0, 10.0, {'x': 90})
-        # Last Effort remains in the active roster but terminal crew/radio
-        # damage shrinks the current link before its short window expires.
-        net.configure({source: (1, (0, 0, 0), 0),
-                       receiver: (1, (150, 0, 0), 100)}, 1.0, retiring=(source,))
-        self.assertFalse(net.connected(source, receiver))
-        self.assertEqual(((source, 9.0),), net.sources(receiver, target, 1.0))
-
-    def test_death_preserves_only_previous_receivers_and_original_expiry(self):
-        net = radio.RadioNetwork()
-        source, friend, newcomer, target = ('human', 1), ('bot', 2), ('bot', 3), ('bot', 9)
-        actors = {source: (1, (0, 0, 0), 100), friend: (1, (50, 0, 0), 100),
-                  newcomer: (1, (1000, 0, 0), 100)}
-        net.configure(actors, 1.0)
-        net.observe(source, target, 1.0, 14.0, {'x': 100})
-        net.hidden(source, target)
-        dead = {friend: actors[friend], newcomer: (1, (0, 0, 0), 100)}
-        net.configure(dead, 2.0, retiring=(source,))
-        self.assertEqual(((source, 13.0),), net.sources(friend, target, 2.0))
-        self.assertTrue(net.contact(friend, target, 2.0)[0] > 0)
-        self.assertEqual((), net.sources(newcomer, target, 2.0))
-        self.assertFalse(net.connected(friend, source))
-        net.configure(dead, 14.0, retiring=(source,))
-        self.assertEqual(((source, 1.0),), net.sources(friend, target, 14.0))
-        net.configure(dead, 15.0, retiring=(source,))
-        self.assertEqual((), net.sources(friend, target, 15.0))
-
-    def test_disconnect_retires_dead_source_and_bot_memory_uses_same_contract(self):
-        net = radio.RadioNetwork()
-        source, receiver, target = ('bot', 1), ('human', 2), ('bot', 9)
-        actors = {source: (1, (0, 0, 0), 100), receiver: (1, (50, 0, 0), 100)}
-        net.configure(actors, 0.0)
-        net.observe(source, target, 0.0, 10.0, {'x': 90})
-        net.configure({receiver: actors[receiver]}, 1.0, retiring=(source,))
-        self.assertEqual(((source, 9.0),), net.sources(receiver, target, 1.0))
-        net.configure({receiver: actors[receiver]}, 2.0)
-        self.assertEqual((), net.sources(receiver, target, 2.0))
-
-    def test_relay_is_not_cascaded_and_refresh_removes_an_unavailable_donor(self):
-        net = radio.RadioNetwork()
-        a, b, c = ('human', 1), ('human', 2), ('human', 3)
-        actors = {a: (1, (0, 0, 0), 100, .1), b: (1, (190, 0, 0), 100, .1),
-                  c: (1, (395, 0, 0), 100, .1)}
-        net.configure(actors, 0.0)
-        self.assertAlmostEqual(110.0, net.actors[a][2])
-        self.assertAlmostEqual(110.0, net.actors[b][2])
-        self.assertAlmostEqual(100.0, net.actors[c][2])
-        actors[b] = actors[b][:3] + (0.0,)
-        net.configure(actors, 1.0)
-        self.assertAlmostEqual(100.0, net.actors[a][2])
-
-    def test_last_effort_uses_predeath_crew_and_does_not_reopen_or_acquire_targets(self):
-        import copy
-        params = fixtures._effective_params_snapshot()
-        params['crew']['members'] = [dict(instance='commander', roles=['commander', 'radioman'],
-            skills=[dict(name='radioman_lasteffort', active=True, enabled=True, level=100.0)])]
-        params['skills']['last_effort'] = True
-        params['crew']['dynamic_spotting']['crew'] = ['commander']
-        for duration in (2.0, 5.0):
-            snapshot = copy.deepcopy(params)
-            snapshot['battle_booster'] = dict(compact_descr=11003,
-                skill_overrides=dict(last_effort_duration=duration))
-            worker = BotRuntime(1, **bot_descriptor_resolvers.resolvers(lambda unused: fixtures._combat_descriptor()),
-                visibility_probe=lambda *unused: self.fail('corpse acquired a new LOS'))
-            worker.states = {identity: dict(id=identity, team=2, alive=True, x=0., y=0.,
-                z=100., health=100, max_health=100) for identity in (11, 12)}
-            alive = dict(id=1, team=1, alive=True, x=0., y=0., z=0.,
-                         critical={'crew_ko': []}, effective_params=snapshot)
-            worker._track_human_observer_lifecycle([alive], 1.0)
-            worker._human_direct_targets[1] = set((('bot', 11),))
-            dead = dict(alive, alive=False, critical={'crew_ko': ['commander']})
-            worker._track_human_observer_lifecycle([dead], 2.0)
-            self.assertEqual(2.0+duration, worker._human_vengeance_until[1])
-            aggregate = {}
-            worker._append_human_observations([dead], 2.1, aggregate, {})
-            self.assertEqual({1}, aggregate[(1, 'bot', 11)][3])
-            self.assertEqual(set(), aggregate[(1, 'bot', 12)][3])
-            worker._track_human_observer_lifecycle([dead], 2.0+duration)
-            self.assertNotIn(1, worker._human_vengeance_until)
-            worker._track_human_observer_lifecycle([dead], 8.0)
-            self.assertNotIn(1, worker._human_vengeance_until)
-
-    def test_last_effort_does_not_arm_for_prior_knockout_or_first_seen_dead(self):
-        params = fixtures._effective_params_snapshot()
-        params['crew']['members'] = [dict(instance='commander', roles=['commander', 'radioman'], skills=[
-            dict(name='radioman_lasteffort', active=True, enabled=True, level=100.0)])]
-        params['skills']['last_effort'] = True
-        params['crew']['dynamic_spotting']['crew'] = ['commander']
-        alive = dict(id=1, alive=True, critical={'crew_ko': ['commander']}, effective_params=params)
-        dead = dict(alive, alive=False)
-        for first_dead in (False, True):
-            runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-            if not first_dead:
-                runtime._track_human_observer_lifecycle([alive], 1.0)
-            runtime._track_human_observer_lifecycle([dead], 2.0)
-            self.assertNotIn(1, runtime._human_vengeance_until)
-
-    def test_removed_target_cannot_recover_old_sources_when_it_rejoins(self):
-        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-        net = runtime._radio_network
-        source, target = ('human', 1), ('human', 2)
-        actors = {source: (1, (0, 0, 0), 200), target: (2, (100, 0, 0), 200)}
-        net.configure(actors, 1.0)
-        runtime._track_human_observer_lifecycle([dict(id=1), dict(id=2)], 1.0)
-        net.observe(source, target, 1.0, 10.0, {'x': 100})
-        self.assertEqual(((source, 10.0),), net.sources(source, target, 1.0))
-        runtime._track_human_observer_lifecycle([dict(id=1)], 2.0)
-        net.configure(actors, 3.0)
-        self.assertEqual((), net.sources(source, target, 3.0))
-
-
-    def test_each_source_is_reported_without_team_union_or_relay_hops(self):
-        net = radio.RadioNetwork()
-        a, b, c = ('human', 1), ('bot', 2), ('bot', 3)
-        target = ('bot', 4)
-        net.configure({a: (1, (0, 0, 0), 200), b: (1, (350, 0, 0), 200),
-                       c: (1, (700, 0, 0), 200)}, 10.0)
-        net.observe(b, target, 10.0, 14.0, {'x': 400})
-        net.observe(c, target, 10.0, 10.0, {'x': 800})
-        net.hidden(b, target)
-        self.assertEqual(((b, 1.0),), net.sources(a, target, 23.0))
-        self.assertEqual((), net.sources(a, target, 24.0))
-        self.assertEqual((), net.sources(('bot', 99), target, 11.0))
-
-
 class TeamMemoryTests(unittest.TestCase):
     def test_native_observation_bridge_does_not_shorten_the_worker_lease(self):
-        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         owner = control.NativeControl.__new__(control.NativeControl)
         owner.runtime, owner.backend = runtime, object()
         owner._sources = {(0, 1): dict(team=1)}
-        owner._old_radio = radio.RadioNetwork()
-        owner.observations = lambda: (((0, 1), (1, 12), 10.0, 14.0,
-                                        control._pose(dict(x=100.0, y=0.0, z=0.0))),)
+        owner.observations = lambda: (((0, 1), (1, 12), 10.0, 14.0, (
+            (100.0, 0.0, 0.0), (100.0,) + (0.0,) * 12, 527)),)
+        pose = dict(x=100.0, y=0.0, z=0.0, yaw=0.0, speed=0.0,
+                    position=(100.0, 0.0, 0.0))
+        native_host.install(self, module=control.native_math)
         owner._sync_events()
         self.assertEqual(24.0, runtime._spot_until[(1, 'bot', 12)])
+        self.assertEqual(pose, runtime._visible_target_poses[(1, 'bot', 12)])
 
-    def test_14_second_lease_survives_packing_until_exact_expiry(self):
-        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+    def test_team_lease_survives_packing_until_exact_expiry(self):
+        native_host.install(self)
+        harness = fixtures.BotRuntimeTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        self.addCleanup(harness.tearDown)
+        runtime = harness.runtime
+        runtime.battle_start(dict(harness.start, bots=[
+            {'id': 12, 'team': 2, 'slot': 0, 'name': 'Target'}]))
+        runtime.states[12].update(x=100.0, y=0.0, z=0.0, speed=0.0)
+        players = [fixtures._admit_player(dict(
+            id=identity, team=1, alive=True, vehicle='ussr:R11_MS-1',
+            x=0.0, y=0.0, z=z, health=1000)) for identity, z in ((1, 0.0), (2, 20.0))]
+        # Only human 1 sees Bot 12; human 2 hears of it by radio.
+        runtime.sight_owner.sees = lambda source, target: (
+            source.get('kind') == 'human' and source['id'] == 1)
+        native_host.until_seen(runtime.sight_owner, lambda attempt: runtime.update(
+            0.04, 1.0 + 0.04 * attempt, players=players), [(1, 12)])
         key = (1, 'bot', 12)
-        pose = dict(x=100.0, y=0.0, z=0.0, team=2)
-        runtime._visible_target_poses[key] = pose
-        runtime._radio_network.configure({('human', 1): (1, (0, 0, 0), 700),
-                                          ('human', 2): (1, (0, 0, 0), 700)}, 10.0)
-        runtime._radio_network.observe(('human', 1), key[1:], 10.0, 14.0, pose)
-        runtime._radio_network.hidden(('human', 1), key[1:])
-        runtime._renew_team_spot(key, 10.0, 14.0)
-        self.assertEqual(14.0, runtime._team_spot_time_left(key, 10.0))
-        self.assertEqual(1.0, runtime._team_spot_time_left(key, 23.0))
-        packed = runtime._pack_observations({key: [False, set(), pose, set(), set()]}, 23.0)[0]
-        self.assertEqual(1.0, packed['time_left'])
-        self.assertEqual([{'kind': 'human', 'id': 1, 'time_left': 1.0}],
-                         packed['radio_recipients'][1]['sources'])
-        self.assertEqual(0.0, runtime._team_spot_time_left(key, 24.0))
+        # The team lease the native control wrote for human 1's sight.
+        lease = runtime._spot_until[key]
+        pose = runtime._visible_target_poses[key]
+        self.assertAlmostEqual(1.0, runtime._team_spot_time_left(key, lease - 1.0))
+        packed = runtime._pack_observations(
+            {key: [False, set(), pose, set(), set()]}, lease - 1.0)[0]
+        self.assertAlmostEqual(1.0, packed['time_left'])
+        sources = packed['radio_recipients'][1]['sources']
+        self.assertEqual([('human', 1)], [(row['kind'], row['id']) for row in sources])
+        self.assertAlmostEqual(1.0, sources[0]['time_left'])
+        self.assertEqual(0.0, runtime._team_spot_time_left(key, lease))
 
 
 

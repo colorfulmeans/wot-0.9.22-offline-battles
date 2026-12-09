@@ -18,7 +18,7 @@ class EmptyAmmoMixin:
                     self._route_assignments[actor] = dict(route=copy.deepcopy(route), ordered_task=True)
                 self._cycle_drop_parking(bot)
                 for mapping in (self._route_states, self._route_history, self._route_recoveries,
-                                self._wreck_route_progress, self._wreck_route_avoid,
+                                self._wreck_route_progress,
                                 self._recovery_route_visits, self._previous_player,
                                 self._target_assignments, self._combat_states,
                                 self._retreat_states, self._engage_anchors,

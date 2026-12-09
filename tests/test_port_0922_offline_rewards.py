@@ -133,11 +133,11 @@ class RewardModelTests(unittest.TestCase):
 class ServerRewardInputTests(unittest.TestCase):
     def _state(self):
         from lan_battle_server import BattleState, CLIENT_BUILD_0922
-        state=BattleState(map_name='13_erlenberg',clock=lambda:10, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state=BattleState(map_name='13_erlenberg',clock=lambda:10, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build=CLIENT_BUILD_0922
         state.vehicle_catalogs={1:(
-            {'name':'ussr:R04_T-34','level':5,'tags':('mediumTank',)},
-            {'name':'ussr:R66_SU-26','level':3,'tags':('SPG',)})}
+            {'name':'ussr:R04_T-34','tags':('mediumTank',)},
+            {'name':'ussr:R66_SU-26','tags':('SPG',)})}
         state.bot_manifest=[dict(id=11,vehicle='ussr:R04_T-34',team=2),
             dict(id=12,vehicle='ussr:R66_SU-26',team=2),
             dict(id=13,vehicle='ussr:R04_T-34',team=1),

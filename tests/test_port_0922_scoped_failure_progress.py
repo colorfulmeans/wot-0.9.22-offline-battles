@@ -10,6 +10,11 @@ sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from test_port_0922_server_bot_ai import BotPlanner, _order_signature
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ScopedFailureTests(unittest.TestCase):
@@ -26,7 +31,7 @@ class ScopedFailureTests(unittest.TestCase):
         self.remember('motion_forecast', 15.)
         probes = []
         command = self.driver._short_escape(self.state, self.origin, 0., 0., .1,
-            .1, 0., [], lambda yaw, distance: probes.append(distance) or distance <= .5,
+            .1, 0., [], lambda yaw, distance, *unused: probes.append(distance) or distance <= .5,
             3.5, 1.7)
         self.assertEqual(command['recovery_mode'], 'short_reverse_escape')
         self.assertEqual(command['recovery_probe_distance'], .5)
@@ -328,7 +333,7 @@ class ConnectorProgressTests(unittest.TestCase):
     def test_worker_receives_diagnostics_without_invalidating_control_cache(self):
         from test_port_0922_bot_runtime import _load
         module = _load()
-        runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         original = dict(id=11, route_id='east', route_index=1,
             move_position=dict(x=0., y=0., z=100.),
             route_attempt=dict(elapsed=1.), route_assignment=dict(sequence=1),

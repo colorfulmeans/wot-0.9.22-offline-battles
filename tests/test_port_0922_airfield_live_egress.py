@@ -16,6 +16,8 @@ from test_port_0922_navigation import TerrainNavigator
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 import bot_descriptor_resolvers
+import native_fake
+import native_host
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT_POSES = (
@@ -52,6 +54,10 @@ REPORT_INTERIOR_POSES = (
 )
 
 
+def setUpModule():
+    native_host.install_module()
+
+
 class AirfieldLiveEgressTests(unittest.TestCase):
     def setUp(self):
         self.graph = json.loads((ROOT / 'navgraphs/31_airfield.json').read_text())
@@ -77,10 +83,14 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         def ground_probe(x, z, hint):
             samples.append((x, z, hint))
             return current[1] if ground is None else ground(x, z, hint)
-        def obstacle_probe(start, end, half_width):
+        def obstacle_probe(start, end, half_width, *unused):
             rays.append((tuple(start), tuple(end), half_width))
             return False if obstacle is None else obstacle(start, end, half_width)
         nav = TerrainNavigator(ground_probe, obstacle_probe, baked_graph=self.graph)
+        # The worker's native corridor oracle sees the same scene walls.
+        nav.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+            lambda start, end, unused_slope: (0, 0, 0) if (
+                obstacle is not None and obstacle(start, end, 2.15)) else (1, 0, 0))
         nav.grid.review_native_corridor(current, goal)
         return nav, samples, rays
 
@@ -141,7 +151,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         goal = (-324.01079913921933, -6.35, -5.535386006475318)
         nav, unused_samples, unused_rays = self.scene(current, goal)
         state = {}
-        first = nav._fallback_target(27, current, goal, 0.0, None, state)
+        first = nav._fallback_target(27, current, goal, 0.0, state)
         distance = math.hypot(first[0] - current[0], first[2] - current[2])
         self.assertGreater(distance, 1.5)
         self.assertLessEqual(distance, nav.grid.cell_size * 0.78 + 1e-8)
@@ -153,10 +163,10 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                         current[1],
                         current[2] + (first[2] - current[2]) * progress / distance)
             selected = nav._fallback_target(27, position, goal, progress,
-                                            None, state)
+                                            state)
             self.assertEqual(first, selected)
         choose.assert_not_called()
-        next_target = nav._fallback_target(27, first, goal, 1.0, None, state)
+        next_target = nav._fallback_target(27, first, goal, 1.0, state)
         self.assertNotEqual(first, next_target)
         self.assertEqual(1, choose.call_count)
 
@@ -168,12 +178,12 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         first = nav._pending_target(27, current, goal, 1.0, state)
         position = (current[0] - 0.05, current[1], current[2] + 0.1)
         self.assertEqual(first, nav._fallback_target(
-            27, position, goal, 1.1, None, state))
+            27, position, goal, 1.1, state))
         self.assertEqual('safe', state['navigation_status'])
         self.assertEqual(first, nav._pending_target(
             27, position, goal, 1.2, state))
         self.assertEqual(first, nav._fallback_target(
-            27, position, goal, 1.3, None, state))
+            27, position, goal, 1.3, state))
 
     def test_retained_exit_rechecks_geometry_and_current_intent(self):
         from gui.mods.offline_lan_0922.ai.navigation import BAKED_SHALLOW_WATER
@@ -184,7 +194,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                 bot, current, goal = REPORT_POSES[0]
                 nav, unused_samples, unused_rays = self.scene(current, goal)
                 state = {'request_key': ('route', bot, 1)}
-                first = nav._fallback_target(bot, current, goal, 0.0, None, state)
+                first = nav._fallback_target(bot, current, goal, 0.0, state)
                 edges = nav.grid._edge_keys_for_segment(current, first)
                 self.assertTrue(edges)
                 if changed == 'wall':
@@ -214,7 +224,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                         nav.bot_macro_edges[bot] = penalties
                 choose = mock.Mock(wraps=nav.grid.safe_local_target)
                 nav.grid.safe_local_target = choose
-                selected = nav._fallback_target(bot, current, goal, 0.1, None, state)
+                selected = nav._fallback_target(bot, current, goal, 0.1, state)
                 choose.assert_called_once()
                 if changed == 'wall':
                     self.assertNotEqual(first, selected)
@@ -238,7 +248,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         }
         with mock.patch.object(loadout, 'attribute_factors',
                                bot_default_crew_factors), redirect_stdout(io.StringIO()):
-            runtime = BotRuntime(1,
+            runtime = native_host.bot_runtime(self, BotRuntime, 1,
                 **bot_descriptor_resolvers.resolvers(lambda *args: _combat_descriptor()),
                 direction_probe=lambda *args: dict(
                     clear=True, collision=False, slope=0.0),
@@ -248,7 +258,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                 physics_ground_probe=lambda *args: -0.18,
                 obstacle_probe=lambda *args: False,
                 baked_graph=self.graph,
-                visibility_probe=lambda *args: False,
+                sees=lambda *args: False,
                 firing_lane_probe=lambda *args: False)
             runtime.battle_start({
                 'map': '31_airfield', 'round_id': 1, 'bot_authority_id': 1,
@@ -257,9 +267,14 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                                   'mediumTank'], name='Probe')
                          for slot, bot in enumerate((18, 27))]})
             nav = runtime.navigator
+            # The native corridor oracle sees the same flat, clear world.
+            nav.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+                native_fake.clear_corridor)
+            # Each search's result arrives one frame after it was requested.
+            native_host.hold_navigation(self, nav)
             real_path = nav._path
-            def delayed_path(key, start, goal, now, avoid, native_capability=None):
-                result = real_path(key, start, goal, now, avoid, native_capability)
+            def delayed_path(key, start, goal, now, native_capability=None):
+                result = real_path(key, start, goal, now, native_capability)
                 # A genuine A* result eventually takes over. Reproduce the
                 # report's 28.1-second wait, with synthetic pending/failure
                 # alternation to exercise retention across both lifecycles.
@@ -283,6 +298,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                     combat_mode='route', shell_index=0))
                     for bot, goal in goals.items())
                 runtime.update(0.1, frame * 0.1)
+                native_host.settle_navigation(nav, frame * 0.1)
                 for bot in poses:
                     state = runtime.states[bot]
                     visited[bot].add(nav.grid.cell_for(
@@ -290,8 +306,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                     route = nav.bot_states.get(bot, {})
                     if (frame * 0.1 >= 28.1 and
                             nav.paths.get(route.get('path_key')) and
-                            route.get('navigation_status') == 'safe' and
-                            bot not in nav.fallback_modes):
+                            route.get('navigation_status') == 'safe'):
                         routed.add(bot)
             self.assertEqual(set(poses), routed)
             for bot, (start, unused_yaw) in poses.items():
@@ -361,7 +376,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         for bot, current, goal in cases:
             with self.subTest(bot=bot):
                 rays = []
-                def obstacle(start, end, width):
+                def obstacle(start, end, width, *unused):
                     rays.append((start, end, width))
                     return False
                 nav = TerrainNavigator(lambda *unused: current[1], obstacle,
@@ -397,6 +412,10 @@ class AirfieldLiveEgressTests(unittest.TestCase):
             for fps in (60, 15, 5):
                 with self.subTest(bot=bot, fps=fps):
                     nav, samples, rays = self.scene(current, goal)
+                    # Keep a genuine native search pending: this is a
+                    # pending-job exit, not a test replacing the navigator
+                    # with a clear fake.
+                    native_host.hold_navigation(self, nav)
                     def navigation_target(bot_id, position, target, order, state):
                         return nav.next_target(bot_id, position, target,
                             ('join', bot_id, nav.grid.cell_for(position)), state['now'])
@@ -404,18 +423,17 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                                          navigation_target=navigation_target)
                     state = {'id': bot, 'slot': 0, 'position': current,
                              'yaw': yaw, 'speed': 0.0, 'dt': 1.0 / fps,
-                             'now': 0.0, 'neighbours': ()}
+                             'now': 0.0, 'neighbours': (),
+                             'half_length': 3.5, 'half_width': 1.7,
+                             'collision_shape': bot_descriptor_resolvers.SHAPE}
                     strategic = {'move_position': goal, 'fire_allowed': False,
                                  'fire_range': 400.0, 'combat_mode': 'route',
                                  'shell_index': 0}
-                    # Keep a genuine A* job queued: this is a pending-job exit,
-                    # not a test replacing the navigator with a clear fake.
                     for frame in range(fps + 1):
                         nav.begin_frame(0.0)
-                        nav.search_credit = 0.0
                         state['now'] = float(frame) / fps
                         order = adapter.decide_with_order(state, strategic,
-                                                           lambda angle: True)
+                                                           lambda angle, *unused: True)
                         nav.end_frame()
                     self.assertTrue(nav.searches)
                     self.assertNotEqual('nav_wait', order['recovery_mode'])
@@ -429,10 +447,9 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                     state['yaw'] = math.atan2(local[0] - current[0],
                                               local[2] - current[2])
                     nav.begin_frame(0.0)
-                    nav.search_credit = 0.0
                     state['now'] += 1.0 / fps
                     order = adapter.decide_with_order(state, strategic,
-                                                       lambda angle: True)
+                                                       lambda angle, *unused: True)
                     nav.end_frame()
                     self.assertGreater(order['throttle'], 0.0)
                     self.assertFalse(order['brake'])
@@ -482,7 +499,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                         graph = dict(self.graph, heights_mm=[
                             None if h is None else int(round(current[1]*1000.))
                             for h in self.graph['heights_mm']])
-                        runtime = BotRuntime(1,
+                        runtime = native_host.bot_runtime(self, BotRuntime, 1,
                             **bot_descriptor_resolvers.resolvers(lambda *args: _combat_descriptor()),
                             direction_probe=lambda *args: dict(
                                 clear=True, collision=False, slope=0.0),
@@ -494,7 +511,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                             motion_resolver=lambda *a, **k: 'clear',
                             rotation_resolver=lambda *a, **k: True,
                             baked_graph=graph,
-                            visibility_probe=lambda *args: False,
+                            sees=lambda *args: False,
                             firing_lane_probe=lambda *args: False)
                         runtime.battle_start({
                             'map': '31_airfield', 'round_id': fps,
@@ -511,11 +528,13 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                                           'vehicle_name': 'fixture',
                                           'desired_range': 200, 'fire_range': 500}}]})
                         nav = runtime.navigator
+                        # The native corridor oracle sees the same flat, clear world.
+                        nav.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+                            native_fake.clear_corridor)
                         nav.grid.review_native_corridor(current, goal)
-                        nav.search_credit = 0.0
-                        # A* remains pending for the whole test. Local egress
-                        # must not depend on it happening to complete first.
-                        nav._accrue_search_credit = lambda elapsed: None
+                        # The native search stays pending for the whole test.
+                        # Local egress must not depend on it completing first.
+                        native_host.hold_navigation(self, nav)
                         def navigation_target(bot_id, position, target, order, state):
                             return nav.next_target(bot_id, position, target,
                                 ('route_join', bot_id, 'eroded-fixture'), state['now'])
@@ -596,17 +615,18 @@ class AirfieldLiveEgressTests(unittest.TestCase):
                      for neighbour in [(cell[0] + dx, cell[1] + dz)]
                      if nav.grid._baked_edge_height(cell, neighbour) is not None)
         second = nav.grid.point_for(other, nav.grid._baked_cell_height(other))
+        oracle = nav.grid.native_query_oracle
         self.assertTrue(nav.grid.segment_clear(first, second))
-        calls = len(rays)
+        calls = len(oracle.calls)
         ground_calls = len(samples)
         self.assertGreater(calls, 0)
         self.assertTrue(nav.grid.segment_clear(first, second))
-        self.assertEqual(calls, len(rays))
+        self.assertEqual(calls, len(oracle.calls))
         self.assertEqual(ground_calls, len(samples))
         nav.grid._native_review_cells.clear()
         nav.grid._native_review_cache.clear()
         self.assertTrue(nav.grid.segment_clear(first, second))
-        self.assertEqual(calls, len(rays))
+        self.assertEqual(calls, len(oracle.calls))
 
     def test_stall_evidence_records_real_grid_cell_without_native_work(self):
         bot, current, goal = REPORT_POSES[0]
@@ -614,7 +634,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         nav.bot_states[bot] = {'navigation_status': 'pending',
                                'pending_since': 0.0}
         from test_port_0922_bot_runtime import _installed_adapter
-        runtime = BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = nav
         runtime.adapter = _installed_adapter(runtime)
         runtime._decision_cache = {}
@@ -649,7 +669,7 @@ class AirfieldLiveEgressTests(unittest.TestCase):
         self.assertNotEqual(current, centre)
         self.assertTrue(any(start == current for start, end, width in rays))
         # A wall crossed only by the real pose must not be bypassed by snapping.
-        nav.grid.obstacle_probe = lambda start, end, width: tuple(start) == current
+        nav.grid.obstacle_probe = lambda start, end, width, *unused: tuple(start) == current
         self.assertFalse(nav.grid.segment_clear(current, target))
 
     def test_hard_wall_still_holds_every_reported_pose(self):

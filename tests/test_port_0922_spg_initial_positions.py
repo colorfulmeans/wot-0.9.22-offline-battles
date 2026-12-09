@@ -21,10 +21,16 @@ from test_port_0922_server_bot_ai import _bot, _route, _state, _contact
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
 import bot_tactics_fixture
+import native_fake
+import native_host
 
 
 def _graph(name='08_ruinberg'):
     return json.loads((ROOT/'navgraphs'/('%s.json' % name)).read_text())
+
+
+def setUpModule():
+    native_host.install_module(module=positions.native_math)
 
 
 def _states(graph, count=3):
@@ -106,18 +112,6 @@ class CatalogSchemaTests(unittest.TestCase):
         bad=_example_plan();bad['schema']=True
         self.assertIsNone(positions.canonical_plan(bad))
 
-    def test_all_map_audit_does_not_count_resource_manifest_as_a_map(self):
-        spec = importlib.util.spec_from_file_location(
-            'spg_catalog_audit', ROOT / 'tools/spg_position_catalog.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        report = module.audit_graphs(positions.CATALOG)
-        self.assertEqual(41, len(report['maps']))
-        self.assertNotIn('manifest', {row['map'] for row in report['maps']})
-        self.assertEqual(39, sum(row['status'] == 'source_not_catalogued'
-                                 for row in report['maps']))
-        self.assertEqual(8, sum(len(row.get('plans', {})) for row in report['maps']))
-
     def test_generated_runtime_module_matches_authoring_json(self):
         spec=importlib.util.spec_from_file_location('spg_catalog_tool',ROOT/'tools/spg_position_catalog.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -183,6 +177,16 @@ class RealGraphInitialSelectionTests(unittest.TestCase):
         self.assertEqual({},plans)
         self.assertEqual('no_reachable_unreserved_sourced_cell',outcomes[state['id']])
 
+    def test_rejected_distance_query_admits_no_parking_place(self):
+        backend=native_fake.install(self,module=positions.native_math)
+        graph=_graph();state=_states(graph,1)[0]
+        grid=positions._Graph(graph,graph['bounds'])
+        self.assertEqual({},grid.distances(tuple(state[k] for k in 'xyz')))
+        plans,outcomes=positions.assign_initial_positions('08_ruinberg',graph,[state])
+        self.assertEqual({},plans)
+        self.assertEqual('no_reachable_unreserved_sourced_cell',outcomes[state['id']])
+        self.assertEqual(2,backend.calls['parking_distances'])
+
     def test_wrong_baked_game_version_and_bounds_fail_locally(self):
         for field,value in [('game_version','1.10'),('bounds',[-500,-500,500,500])]:
             graph=_graph();states=_states(graph,1);graph[field]=value
@@ -237,7 +241,7 @@ class InitialPositionIntegrationTests(unittest.TestCase):
         def spawn(team,slot):
             row=graph['spawn_formations'][str(team)][slot]
             return tuple(row[:3]),row[3]
-        runtime=self.module.BotRuntime(
+        runtime=native_host.bot_runtime(self, self.module.BotRuntime,
             1,**bot_descriptor_resolvers.resolvers(harness._class_descriptor),
             ground_probe=lambda *args:0.,physics_ground_probe=lambda *args:0.,
             direction_probe=lambda *args:{'clear':True,'slope':0.},baked_graph=graph,spawn_resolver=spawn)
@@ -378,7 +382,7 @@ class InitialPositionIntegrationTests(unittest.TestCase):
             {'id':11,'team':1,'slot':0,'vehicle':bot_descriptor_resolvers.CLASS_VEHICLES['SPG'],'name':'SPG',
              'profile':{'class_tag':'SPG','dominant_role':'artillery','speed':12.,'desired_range':650.,'fire_range':1250.,'shells':[]}}]}
         with contextlib.redirect_stdout(io.StringIO()):out=runtime.battle_start(message)[0]
-        server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server=BattleState(map_name='08_ruinberg', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster=[{'id':11,'team':1,'slot':0,'name':'SPG'}]
         out['round_id']=server.round_id
@@ -389,7 +393,7 @@ class InitialPositionIntegrationTests(unittest.TestCase):
 
     def test_navigation_goal_key_survives_target_changes(self):
         runtime=self._runtime();plan,bot,state=self._fixture_bot(40.)
-        state.update(_spg_initial=plan,now=1.,profile={'class_tag':'SPG'})
+        state.update(_spg_initial=plan,now=1.,profile={'class_tag':'SPG'},half_length=4.,half_width=1.8)
         runtime.states={11:state}
         keys=[]
         def next_target(bot_id,position,goal,path_key,*args,**kwargs):
@@ -409,7 +413,8 @@ class InitialPositionIntegrationTests(unittest.TestCase):
 
     def test_server_worker_adapter_driver_continue_inside_old_fifteen_metre_radius(self):
         runtime=self._runtime();plan,bot,state=self._fixture_bot(0.)
-        state.update(z=plan['point']['z']-14.,_spg_initial=plan,profile={'class_tag':'SPG'})
+        state.update(z=plan['point']['z']-14.,_spg_initial=plan,profile={'class_tag':'SPG'},
+                     half_length=4.,half_width=1.8)
         runtime.states={11:state}
         class Grid(harness._StaticGridLifecycle):
             dry_segment_clear=staticmethod(lambda *args:True)
@@ -421,8 +426,9 @@ class InitialPositionIntegrationTests(unittest.TestCase):
         strategic=runtime._artillery_position_order(state,strategic,{},1.)
         projected={'id':11,'slot':0,'position':tuple(state[k] for k in ('x','y','z')),
                    'yaw':0.,'speed':0.,'dt':.1,'now':1.,'contacts':[],'neighbours':[],
-                   'half_length':4.,'half_width':1.8,'stopping_distance':0.}
-        command=runtime.adapter.decide_with_order(projected,strategic,lambda yaw:True)
+                   'half_length':4.,'half_width':1.8,
+                   'collision_shape':bot_descriptor_resolvers.SHAPE,'stopping_distance':0.}
+        command=runtime.adapter.decide_with_order(projected,strategic,lambda yaw, *unused:True)
         self.assertEqual('artillery_deploy',strategic['combat_mode'])
         self.assertGreater(command['throttle'],0.)
         self.assertFalse(command['fire_allowed'])
@@ -437,7 +443,7 @@ class InitialPositionIntegrationTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):out=runtime.battle_start(message)[0]
         for change in ('wrong_cell','wrong_side'):
             outgoing=copy.deepcopy(out)
-            server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            server=BattleState(map_name='08_ruinberg', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID
             server.bot_roster=[{'id':11,'team':1,'slot':0,'name':'SPG'}]
             outgoing['round_id']=server.round_id
@@ -457,7 +463,7 @@ class InitialPositionIntegrationTests(unittest.TestCase):
              'profile':{'class_tag':'SPG','dominant_role':'artillery','speed':12.,'desired_range':650.,'fire_range':1250.,'shells':[]}}]}
         with contextlib.redirect_stdout(io.StringIO()):out=runtime.battle_start(message)[0]
         self.assertIn('spg_initial',out['bots'][0])
-        server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server=BattleState(map_name='08_ruinberg', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID;server.battle_mode='training'
         server.bot_roster=[{'id':11,'team':1,'slot':0,'name':'SPG'}]
         out['round_id']=server.round_id
@@ -467,7 +473,7 @@ class InitialPositionIntegrationTests(unittest.TestCase):
 
     def test_actual_driver_still_approaches_at_fourteen_metres_without_global_changes(self):
         from gui.mods.offline_lan_0922.ai.driver import LocalDriver
-        command=LocalDriver().drive(11,0,(0.,0.,0.),0.,0.,.1,(0.,0.,14.),[],lambda yaw:True,
+        command=LocalDriver().drive(11,0,(0.,0.,0.),0.,0.,.1,(0.,0.,14.),[],lambda yaw, *unused:True,
                                     movement_intent=True,stop_at_target=True,stopping_distance=0.)
         self.assertGreater(command['throttle'],0.)
         self.assertNotEqual('arrived',command['recovery_mode'])

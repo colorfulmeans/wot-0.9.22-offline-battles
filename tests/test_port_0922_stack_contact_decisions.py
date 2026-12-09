@@ -245,7 +245,7 @@ class ContactDecisionTests(unittest.TestCase):
 
 
 class DeferredBotImpactTests(unittest.TestCase):
-    def scene(self, accepted=True, deferred=True, damage=300):
+    def scene(self, accepted=True, damage=300):
         battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
         book=vehicle_stack.Descent()
         book.observe(True,-18.,dict(impact_speed=-18.,airborne=False),.05)
@@ -257,7 +257,7 @@ class DeferredBotImpactTests(unittest.TestCase):
         def spend(actor,speed):
             paid.append(speed)
             return damage
-        bot=types.SimpleNamespace(_turret_motion_probe=(lambda *args:accepted) if deferred else None,
+        bot=types.SimpleNamespace(_turret_motion_probe=lambda *args:accepted,
             _turret_pending_landing_impacts=None,
             _turret_state_pose=lambda s:dict(s),
             _snapshot_bot_suspension_state=lambda s:dict(s),
@@ -270,22 +270,20 @@ class DeferredBotImpactTests(unittest.TestCase):
             fixture.bot_runtime.BotRuntime._apply_bot_landing_impact,bot)
         def integrate(s,*args):
             bot._apply_bot_landing_impact(s,18.,True)
-            if deferred:
-                self.assertEqual([],paid)
-                self.assertEqual('admit',book.verdict(['bot',27],18.,True,.05))
+            self.assertEqual([],paid)
+            self.assertEqual('admit',book.verdict(['bot',27],18.,True,.05))
             return False
         bot._integrate_vertical_motion=integrate
         return bot,state,book,paid
 
-    def test_deferred_and_immediate_damage_commit_once_after_hp_spend(self):
-        for deferred in (False,True):
-            with self.subTest(deferred=deferred),contextlib.redirect_stdout(io.StringIO()):
-                bot,state,book,paid=self.scene(deferred=deferred)
-                fixture.bot_runtime.BotRuntime._update_vertical_motion_impl(bot,state,.05)
-                self.assertEqual([18.],paid)
-                self.assertEqual('already_charged_this_descent',
-                                 book.verdict(['bot',27],18.,True,.05))
-                self.assertEqual({('bot',27)},book.charged)
+    def test_deferred_damage_commits_once_after_hp_spend(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            bot,state,book,paid=self.scene()
+            fixture.bot_runtime.BotRuntime._update_vertical_motion_impl(bot,state,.05)
+        self.assertEqual([18.],paid)
+        self.assertEqual('already_charged_this_descent',
+                         book.verdict(['bot',27],18.,True,.05))
+        self.assertEqual({('bot',27)},book.charged)
 
     def test_rejected_pose_discards_damage_and_dedup_commit(self):
         bot,state,book,paid=self.scene(accepted=False)

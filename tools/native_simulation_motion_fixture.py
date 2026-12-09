@@ -70,25 +70,15 @@ def _flat_open_graph():
     })
     return graph
 
+# The recorded #1513 default-crew factors the test fixtures use.
+_CREW_FIXTURE = imp.load_source('effective_params_fixture', os.path.join(
+    REPO, 'tests', 'effective_params_fixture.py'))
+
+
 def _plain_attribute_factors(unused_descriptor, crew=None, crew_level=None):
-    """The #1513 default-crew factor set every Bot fixture needs."""
-    level = (100.0 if crew_level is None else
-             max(50.0, min(100.0, float(crew_level))))
-    factor = 0.57 + 0.0043 * level
-    return {
-        'turret/rotationSpeed': factor,
-        'gun/rotationSpeed': factor,
-        'gun/reloadTime': 1.0 / factor,
-        'gun/aimingTime': 1.0 / factor,
-        'shotDispersion': (1.0 / factor,),
-        'repairSpeed': 0.57,
-        'vehicle/rotationSpeed': 1.0,
-        'engine/power': 1.0,
-        'chassis/terrainResistance': (1.0, 1.0, 1.0),
-        'radio/distance': 1.0,
-        'circularVisionRadius': 1.0,
-        'camouflage': 0.57,
-    }
+    """The recorded #1513 default-crew factor set every Bot fixture needs."""
+    return _CREW_FIXTURE.bot_default_crew_factors(
+        unused_descriptor, crew_level=crew_level)
 
 class _Strict1513Component(object):
     """Attribute-only stand-in for #1513's ``NoLegacyStuff`` mixin."""
@@ -130,7 +120,7 @@ def _combat_descriptor(reload_time=0.5, clip=(2, 0.2),
         hitTester=_HitTester1513(
             (-1.5, -0.8, -3.5), (1.5, 0.8, 3.5)),
         hullPosition=(0.0, 0.6, 0.0), rotationSpeed=0.75,
-        topRightCarryingPoint=(1.5, 3.5),
+        rotationIsAroundCenter=True, topRightCarryingPoint=(1.5, 3.5),
         shotDispersionFactors=(0.14, 0.14),
         maxHealth=170, maxRegenHealth=130)
     hull = _Strict1513Component(
@@ -140,7 +130,8 @@ def _combat_descriptor(reload_time=0.5, clip=(2, 0.2),
     return types.SimpleNamespace(
         gun=gun, turret={'rotationSpeed': turret_speed,
                          'circularVisionRadius': 445.0},
-        physics={'speedLimits': (14.0, 7.0)}, chassis=chassis,
+        physics=bot_descriptor_resolvers.physics(speedLimits=(14.0, 7.0)),
+        chassis=chassis,
         hull=hull, maxHealth=1000, radio=types.SimpleNamespace(distance=700.0))
 
 if not hasattr(types, 'SimpleNamespace'):
@@ -386,18 +377,32 @@ class HostScene(object):
         self.owner._water_depth = lambda point: -1.
         self.owner._detached_turret_obstacles = None
         self.owner._native_world_query = None
+        # The host scene has no entity records, so a landing finds no module.
+        self.owner._records = {}
         klass = runtime_class or bot_runtime.BotRuntime
-        self.runtime = klass(1,
+        # BattleRuntime's lane, launch, aim, cover, receipt and survey probes
+        # need a live space; this world answers them as
+        # bot_descriptor_resolvers.probes does. Its physical seams are
+        # BattleRuntime's own, as BattleRuntime passes them.
+        arguments = bot_descriptor_resolvers.probes()
+        arguments.update(bot_descriptor_resolvers.resolvers(
+            lambda unused: self.descriptor))
+        arguments.update(
             direction_probe=self.owner._direction_probe,
             ground_probe=self.owner._navigation_ground,
             physics_ground_probe=self.owner._support_column,
+            physics_ground_limit_probe=self.owner._bot_support_column,
+            wreck_ground_probe=self.owner._suspension_ground_y,
             motion_resolver=self.owner._resolve_bot_motion,
+            rotation_resolver=self.owner._resolve_bot_rotation,
             wreck_rotation_probe=self.owner._resolve_bot_rotation,
+            local_sweep_probe=self.owner._probe_bot_local_motion,
+            impact_contacts_resolver=self.owner._bot_impact_module_contacts,
             water_depth_probe=self.owner._water_depth,
             turret_motion_probe=self.owner._turret_motion_is_clear,
             spawn_resolver=self.spawn,
-            baked_graph=graph(), control_seconds=bot_runtime.WORKER_CONTROL_SECONDS,
-            **bot_descriptor_resolvers.resolvers(lambda unused: self.descriptor))
+            baked_graph=graph(), control_seconds=bot_runtime.WORKER_CONTROL_SECONDS)
+        self.runtime = klass(1, **arguments)
         self.owner._bots = self.runtime
         self.runtime.battle_start(dict(round_id=5, map='01_karelia',
             bot_authority_id=1, bot_skill_mode='brutal', bot_tactics=scene_tactics(), bots=[
@@ -414,7 +419,7 @@ class HostScene(object):
         # A second Bot approaches the fixture's fragile fence under its actual
         # driver command. Keep enough initial momentum to exercise contact.
         self.runtime.states[16].update(x=40.,z=-13.,yaw=0.,speed=8.)
-        human_params = {'ammo': [[1, 20]], 'camouflage': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage_id': None, 'shot_factor': 0.1}, 'crew': {'dynamic_spotting': {'crew': ['commander'], 'states': {'0:0': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}, '0:1': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}, '1:0': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}, '1:1': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}}}, 'members': [{'instance': 'commander', 'roles': ['commander'], 'skills': []}]}, 'equipment': [], 'gun': {'clip_size': 1, 'shots': [{'compact_descr': 1, 'source_shot': {'deadeye': False, 'gravity': 9.81, 'maxDistance': 500.0, 'piercingPower': [100.0, 80.0], 'shell': {'caliber': 37.0, 'damage': [40.0, 20.0], 'explosionRadius': 0.0, 'kind': 'ARMOR_PIERCING'}, 'speed': 800.0}}]}, 'loadout': {'aim_time_factor': 1.0, 'bloom_move_factor': 1.0, 'bloom_rotation_factor': 1.0, 'bloom_turret_factor': 1.0, 'commander_level': 100.0, 'crew_factor': 1.0, 'crew_level': 100.0, 'crew_multiplier': 1.0, 'dispersion_factor': 1.0, 'effective_crew_level': 100.0, 'from_client_factors': True, 'gun_rotation_factor': 1.0, 'has_aim_drives': False, 'has_big_kit': False, 'has_brotherhood': False, 'has_rammer': False, 'has_rations': False, 'has_sixth_sense': False, 'has_smooth_ride': False, 'has_snap_shot': False, 'has_stabiliser': False, 'has_ventilation': False, 'radio_factor': 1.0, 'reload_factor': 1.0, 'repair_factor': 1.0, 'terrain_resistance_factors': [1.0, 1.0, 1.0], 'vehicle_rotation_factor': 1.0}, 'physics': {'brakeDecel': 4.0, 'mass': 25000.0, 'minPlaneNormalY': 0.2, 'nativePowerRatio': 1.0, 'powerW': 500000.0, 'rotSpd': 0.75, 'rotationIsAroundCenter': True, 'specificFriction': 1.0, 'speedBwd': 7.0, 'speedFwd': 14.0, 'terrainResist': [1.0, 1.0, 1.0], 'trackCenter': 2.0}, 'ramming': {'ramming_bonus': 0.0, 'spall_coefficient': 1.0}, 'skills': {'controlled_impact': False, 'deadeye': False, 'designated_target': False, 'expert': False, 'intuition_chances': 0, 'last_effort': False, 'sixth_sense': False}, 'spotting': {'binocular_delay': 3.0, 'binocular_factor': 1.0, 'camouflage_factor': 0.57, 'camouflage_level': 0.0, 'camouflage_net_bonus': 0.0, 'camouflage_net_delay': 3.0, 'commander_level': 100.0, 'from_client_factors': True, 'has_binoculars': False, 'has_camouflage_net': False, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'recon_level': 0.0, 'situational_level': 0.0, 'vision_factor': 1.0}, 'version': 1}
+        human_params = {'ammo': [[1, 20]], 'camouflage': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage_id': None, 'shot_factor': 0.1}, 'crew': {'dynamic_spotting': {'crew': ['commander'], 'states': {'0:0': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}, '0:1': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}, '1:0': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}, '1:1': {'base_moving': 0.171, 'base_still': 0.228, 'camouflage': 1.0, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'signal': 1.0, 'vision': 1.0}}}, 'members': [{'instance': 'commander', 'roles': ['commander'], 'skills': []}]}, 'equipment': [], 'gun': {'clip_size': 1, 'shots': [{'compact_descr': 1, 'source_shot': {'deadeye': False, 'gravity': 9.81, 'maxDistance': 500.0, 'piercingPower': [100.0, 80.0], 'shell': {'caliber': 37.0, 'damage': [40.0, 20.0], 'explosionRadius': 0.0, 'kind': 'ARMOR_PIERCING'}, 'speed': 800.0}}]}, 'loadout': {'aim_time_factor': 1.0, 'bloom_move_factor': 1.0, 'bloom_rotation_factor': 1.0, 'bloom_turret_factor': 1.0, 'crew_factor': 1.0, 'crew_multiplier': 1.0, 'dispersion_factor': 1.0, 'from_client_factors': True, 'gun_rotation_factor': 1.0, 'has_aim_drives': False, 'has_big_kit': False, 'has_brotherhood': False, 'has_rammer': False, 'has_rations': False, 'has_sixth_sense': False, 'has_smooth_ride': False, 'has_snap_shot': False, 'has_stabiliser': False, 'has_ventilation': False, 'radio_factor': 1.0, 'reload_factor': 1.0, 'repair_factor': 1.0, 'terrain_resistance_factors': [1.0, 1.0, 1.0], 'vehicle_rotation_factor': 1.0}, 'physics': {'brakeDecel': 4.0, 'mass': 25000.0, 'minPlaneNormalY': 0.2, 'nativePowerRatio': 1.0, 'powerW': 500000.0, 'rotSpd': 0.75, 'rotationIsAroundCenter': True, 'specificFriction': 1.0, 'speedBwd': 7.0, 'speedFwd': 14.0, 'terrainResist': [1.0, 1.0, 1.0], 'trackCenter': 2.0}, 'factors': {'crewLevelIncrease': 0.0, 'gun/reloadTime': 1.0, 'engine/power': 1.0, 'vehicle/rotationSpeed': 1.0, 'chassis/terrainResistance': [1.0, 1.0, 1.0]}, 'ramming': {'ramming_bonus': 0.0, 'spall_coefficient': 1.0}, 'skills': {'controlled_impact': False, 'deadeye': False, 'designated_target': False, 'expert': False, 'intuition_chances': 0, 'last_effort': False, 'sixth_sense': False}, 'spotting': {'binocular_delay': 3.0, 'binocular_factor': 1.0, 'camouflage_factor': 0.57, 'camouflage_net_bonus': 0.0, 'camouflage_net_delay': 3.0, 'from_client_factors': True, 'has_binoculars': False, 'has_camouflage_net': False, 'invisibility_moving': [0.0, 1.0], 'invisibility_still': [0.0, 1.0], 'vision_factor': 1.0}, 'version': 1}
         self.human = dict(id=1, team=1, alive=True, health=1000.,max_health=1000.,
             x=-28.,y=0.,z=-25.,yaw=math.pi/2.,speed=2.,pitch=0.,roll=0.,
             turret_yaw=0.,gun_pitch=0.,fire_seq=0,vehicle='host:synthetic_heavy',

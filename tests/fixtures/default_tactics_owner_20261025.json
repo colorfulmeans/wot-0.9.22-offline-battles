@@ -13,7 +13,7 @@
       "routes": 14
     },
     "04_himmelsdorf": {
-      "digest": "2e240ed923c0780b7c1663dd39b80752918deb563bc5d2e394694ea76f5133fb",
+      "digest": "d23cb88be2bcb18165b673e7640cdcfc9f8ac4e5550969e5908c75ccc679088e",
       "parking_groups": 6,
       "points": 248,
       "routes": 20
@@ -91,7 +91,7 @@
       "routes": 30
     },
     "14_siegfried_line": {
-      "digest": "b9a0e6399fecf87976b7401013d74b64c5e89fee3c1cbfd139f5fa9b8f4c881f",
+      "digest": "5fa3830ed9103f32ba8ecdbe07bb68ebcdd247746f26430d1fe2d96a47ffe6de",
       "parking_groups": 6,
       "points": 234,
       "routes": 22
@@ -223,19 +223,19 @@
       "routes": 30
     },
     "84_winter": {
-      "digest": "e397f334b1b4ef12ce2cf6287b363d731f016607271d382d6896d9f9fff022dc",
+      "digest": "c53a6cd9f288aec3949d4be66a0d553c42c2584d8098d6a746977c2f9a9126bd",
       "parking_groups": 6,
       "points": 212,
       "routes": 20
     },
     "86_himmelsdorf_winter": {
-      "digest": "638537116877125f895367dcd18f74bde861c0554087eff8e9f4732639bdb008",
+      "digest": "595334f87b6137fd5de438a78bbb41371a359b138d47dd1815f92b1a88864597",
       "parking_groups": 6,
       "points": 178,
       "routes": 14
     },
     "92_stalingrad": {
-      "digest": "614d172b5507c6359cf001cf7f3f54874a803a82816f613865d042beebae1b7c",
+      "digest": "281df046bd8694e2b4acc3a77eb997e9c6e0186d0ac2135fd1256eb7854fd0df",
       "parking_groups": 6,
       "points": 240,
       "routes": 16
@@ -247,6 +247,6 @@
       "routes": 26
     }
   },
-  "profile_digest": "020253a832318cca79ad998d9c884ec7f2638b21c5beae9a0799301ea28905ec",
+  "profile_digest": "897cce63ef156e2efbf4cb97ef311a01d18ca8fa14334f973335882e3cd4ef0b",
   "source": "Complete owner profile-1 map promotion with reviewed local Stalingrad navigation, 2026-10-26"
 }

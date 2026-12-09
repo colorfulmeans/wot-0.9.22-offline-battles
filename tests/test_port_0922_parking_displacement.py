@@ -8,6 +8,11 @@ import test_port_0922_withdrawal_runtime as withdrawal
 import test_port_0922_bot_runtime as harness
 from test_port_0922_server_bot_ai import _state, _contact
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module(module=spgs.positions.native_math)
 
 
 class WaitDisplacementTests(unittest.TestCase):
@@ -175,7 +180,7 @@ class OccupiedTravelPointTests(unittest.TestCase):
     def setUp(self):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
-        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), baked_graph=harness._flat_open_graph())
+        self.runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), baked_graph=harness._flat_open_graph())
         from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
         self.runtime.navigator = TerrainNavigator(lambda *args: 0., baked_graph=harness._flat_open_graph())
         self.runtime.states = {11: dict(id=11, team=1, x=0, y=0, z=0,
@@ -191,13 +196,13 @@ class OccupiedTravelPointTests(unittest.TestCase):
     def test_player_on_waypoint_uses_safe_temporary_goal_and_leaving_restores_it(self):
         self.runtime._contact_players = [dict(id=1, team=1, world_pose=True, x=0, y=0, z=20)]
         with mock.patch.object(self.runtime, '_player_collision_profile', return_value={'shape': (1.7, 3.5, -.8, 2.)}):
-            selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0))
+            selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0, half_length=3.5, half_width=1.7))
         self.assertNotEqual(self.goal, selected)
         self.assertGreater(abs(selected[0]), 8)
         self.assertTrue(self.runtime.states[11]['route_wreck_blocked'])
         self.assertEqual(self.goal, self.order['move_position'])
         self.runtime._contact_players = []
-        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=2.1, speed=0))
+        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=2.1, speed=0, half_length=3.5, half_width=1.7))
         self.assertEqual(self.goal, selected)
         self.assertFalse(self.runtime.states[11]['route_wreck_blocked'])
 
@@ -205,7 +210,7 @@ class OccupiedTravelPointTests(unittest.TestCase):
         self.runtime.states[12] = dict(id=12, team=1, alive=False, x=0, y=0, z=20,
             collision_shape=(1.7, 3.5, -.8, 2.), half_length=3.5, half_width=1.7)
         self.runtime._publish_static_hulls([])
-        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0))
+        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0, half_length=3.5, half_width=1.7))
         self.assertNotEqual(self.goal, selected)
         self.assertTrue(self.runtime.navigator.grid.dry_segment_clear((0, 0, 0), selected, 1))
         self.assertEqual(self.goal, self.order['move_position'])
@@ -233,7 +238,7 @@ class ShortRetreatRuntimeTests(unittest.TestCase):
 
     def test_fixed_gun_lays_and_fires_while_short_reverse_escape_progresses(self):
         runtime = self.contact_runtime((100, 0, 100), 'route')
-        runtime.visibility_probe = lambda *args: True
+        runtime.sight_owner.sees = lambda *args: True
         runtime.firing_lane_probe = lambda *args: True
         runtime._apply_orders(dict(bot_order_revision=2, bot_orders=[dict(
             id=11, team=2, combat_mode='magazine_reload_retreat', target_kind='human', target_id=2,

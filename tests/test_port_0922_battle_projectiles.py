@@ -23,8 +23,13 @@ from gui.mods.offline_lan_0922 import battle_runtime, combat_rules, critical_dam
 from gui.mods.offline_lan_0922 import lan_client
 import lan_battle_server as server_runtime
 import bot_descriptor_resolvers
+from effective_params_fixture import DEFAULT_CREW_FACTORS
 import bot_tactics_fixture
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class _Vector(object):
@@ -718,7 +723,7 @@ class BattleProjectileTests(unittest.TestCase):
         if target_kind == 'bot':
             bot_descriptor_resolvers.present(
                 battle, battle._records[target_key]['state'],
-                _track_target_descriptor())
+                _track_target_descriptor(), factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 42 else None)
         event = _event()
@@ -853,7 +858,7 @@ class BattleProjectileTests(unittest.TestCase):
             False, 0.0, 1.0, source_shot, 10.0)
         self.assertEqual('9:p:7:3', projectile_id)
 
-        server = server_runtime.BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = server_runtime.BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = server_runtime.CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = prebattle_ticks
@@ -4461,9 +4466,9 @@ class BattleProjectileTests(unittest.TestCase):
             self):
         cases = (
             (True, False,
-             'pitch_hull_body_ground_unavailable_live_fallback'),
+             'pitch_hull_body_ground_unavailable_live_pose'),
             (False, True,
-             'turret_attachment_history_unavailable_live_fallback'),
+             'turret_attachment_history_unavailable_live_pose'),
         )
         for pitch_hull, detached, boundary in cases:
             with self.subTest(boundary=boundary):
@@ -5508,7 +5513,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
@@ -5566,7 +5572,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
@@ -5630,7 +5637,8 @@ class BattleProjectileTests(unittest.TestCase):
                     'local': False, 'ready': True,
                     'state': {'health': 1000, 'alive': True}}
                 bot_descriptor_resolvers.present(
-                    battle, battle._records['bot:17']['state'], _track_target_descriptor())
+                    battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+                    factors=DEFAULT_CREW_FACTORS)
                 battle._server_entity = lambda entity_id: (
                     source if entity_id == 41 else
                     target if entity_id == 55 else None)
@@ -5717,7 +5725,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else
             target if entity_id == 55 else None)
@@ -5785,7 +5794,8 @@ class BattleProjectileTests(unittest.TestCase):
                     'local': False, 'ready': True,
                     'state': {'health': 1000, 'alive': True}}
                 bot_descriptor_resolvers.present(
-                    battle, battle._records['bot:17']['state'], _track_target_descriptor())
+                    battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+                    factors=DEFAULT_CREW_FACTORS)
                 battle._server_entity = lambda entity_id: (
                     source if entity_id == 41 else
                     target if entity_id == 55 else None)
@@ -5880,7 +5890,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()
@@ -5935,7 +5946,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
@@ -5997,7 +6009,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         stale = types.SimpleNamespace(
@@ -6066,7 +6079,8 @@ class BattleProjectileTests(unittest.TestCase):
                 'state': {'health': 1000, 'alive': True,
                           'combat_base_revision': 0, 'combat_ack_seq': 0}}
             bot_descriptor_resolvers.present(
-                battle, battle._records['bot:17']['state'], _track_target_descriptor())
+                battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+                factors=DEFAULT_CREW_FACTORS)
             battle._records['%s:%s' % (shooter_kind, shooter_id)] = {
                 'engine_id': 41, 'network_id': shooter_id,
                 'kind': shooter_kind, 'local': shooter_kind == 'player', 'ready': True,
@@ -6149,7 +6163,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         battle._projectile_frozen_target = mock.Mock(
@@ -6187,6 +6202,33 @@ class BattleProjectileTests(unittest.TestCase):
         nominal.assert_not_called()
         self.assertIs(frozen_target, critical.call_args.args[0])
 
+    def test_he_direct_layers_keep_the_track_the_shell_struck(self):
+        def material(name):
+            return types.SimpleNamespace(extra=types.SimpleNamespace(name=name))
+
+        def collision(distance, name, component):
+            return types.SimpleNamespace(
+                dist=distance, hitAngleCos=1.0, matInfo=material(name),
+                compName=component)
+
+        battle = BattleRuntime()
+        shell_ray = combat_rules.collision_layers((
+            collision(1.0, 'leftTrackHealth', 'vehicleChassis'),
+            collision(1.4, 'armor_1', 'vehicleHull'),
+            collision(3.0, 'rightTrackHealth', 'vehicleChassis')))
+        blast_ray = (collision(0.2, 'leftTrackHealth', 'vehicleChassis'),
+                     collision(0.6, 'engineHealth', 'vehicleHull'))
+
+        layers = battle._he_direct_layers(
+            shell_ray, blast_ray, {'distance': 1.4})
+
+        # The struck left track comes from the shell's own ray, so its
+        # contact selects the zone; the blast copy of that track is dropped
+        # and the right track beyond the stopping plate is not struck.
+        self.assertEqual(
+            [(1.0, 'leftTrackHealth'), (0.6, 'engineHealth')],
+            [(layer[0], battle._layer_device(layer)) for layer in layers])
+
     def test_he_direct_hit_uses_the_finite_explosion_cone(self):
         battle, unused_bigworld = _battle()
         battle._runtime.math.Matrix = lambda value: value
@@ -6199,7 +6241,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()
@@ -6267,7 +6310,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         meta = battle._projectile_wire_meta(_event())
@@ -6333,7 +6377,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()
@@ -6380,7 +6425,8 @@ class BattleProjectileTests(unittest.TestCase):
             'local': False, 'ready': True,
             'state': {'health': 1000, 'alive': True}}
         bot_descriptor_resolvers.present(
-            battle, battle._records['bot:17']['state'], _track_target_descriptor())
+            battle, battle._records['bot:17']['state'], _track_target_descriptor(),
+            factors=DEFAULT_CREW_FACTORS)
         battle._server_entity = lambda entity_id: (
             source if entity_id == 41 else target if entity_id == 55 else None)
         event = _event()

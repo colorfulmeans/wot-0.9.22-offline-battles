@@ -214,38 +214,4 @@ DistanceResult nearest(const Mesh &mesh,const Point &p) {
     }
     return result;
 }
-template<class Profile>
-PyObject *line_call(PyObject *geometry,PyObject *parameters,Profile &profile) {
-    require_sequence(geometry,4,true); require_sequence(parameters,5,true);
-    // Do not inspect orientations until an actual hit consumes them.
-    const Mesh mesh(geometry,4);
-    const Point start=point(items(parameters)[0]), delta=point(items(parameters)[1]);
-    const double first=number(items(parameters)[2]), last=number(items(parameters)[3]);
-    const double epsilon=finite_number(items(parameters)[4]);
-    if (std::isnan(first) || std::isnan(last) || std::abs(epsilon)>1.e6) throw Unsupported();
-    const auto result=profile.run([&] {
-        return line_hits(mesh,items(geometry)[3],start,delta,first,last,epsilon);
-    });
-    OwnedTuple out(2),groups(result.groups.size());
-    for (size_t i=0; i<result.groups.size(); ++i) {
-        OwnedTuple row(2); row.set(0,float_new(result.groups[i].t));
-        row.set(1,int_new(result.groups[i].mask)); groups.set(i,row.release());
-    }
-    out.set(0,groups.release()); out.set(1,int_new(result.tested)); return out.release();
-}
-template<class Profile>
-PyObject *distance_call(PyObject *geometry,PyObject *parameters,Profile &profile) {
-    const Mesh mesh(geometry); require_sequence(parameters,1,true);
-    const Point p=point(items(parameters)[0]);
-    const auto result=profile.run([&] {return nearest(mesh,p);});
-    OwnedTuple out(4);
-    out.set(0,float_new(std::sqrt(result.squared)));
-    if (result.found) {
-        OwnedTuple closest(3);
-        for (int i=0; i<3; ++i) closest.set(i,float_new(result.closest[i]));
-        out.set(1,closest.release());
-    } else out.set(1,fallback());
-    out.set(2,integer_result(result.vertex)); out.set(3,int_new(result.tested));
-    return out.release();
-}
 } // namespace internal_mesh_query_law

@@ -5,11 +5,7 @@ from __future__ import print_function
 import math
 import struct
 
-try:
-    from gui.mods.offline_lan_0922 import native_math as _native_math
-except ImportError:
-    # The pure oracle is also imported directly by tools outside the client.
-    _native_math = None
+from gui.mods.offline_lan_0922 import native_math as _native_math
 
 
 def _float32(value):
@@ -23,65 +19,12 @@ def _float32(value):
     return result
 
 
-# Every caller supplies float32 operands: yaw, curve nodes, a previous rounded
-# result, or the exactly representable 1.0. Round each arithmetic result once;
-# re-rounding the operands would be idempotent and repeat Python struct work.
+# The yaw wrap is the only arithmetic done here; the curves are native.
 def _add(left, right):
     return _float32(left + right)
 
 
-def _subtract(left, right):
-    return _float32(left - right)
-
-
-def _multiply(left, right):
-    return _float32(left * right)
-
-
-def _divide(left, right):
-    if right == 0.0:
-        raise ValueError('gun pitch limit curve has duplicate yaw nodes')
-    return _float32(left / right)
-
-
 _TWO_PI = _float32(2.0 * math.pi)
-
-
-def _curve_points(raw_points):
-    try:
-        points = tuple(raw_points)
-    except (TypeError, ValueError):
-        raise ValueError('gun pitch limit curve is not a sequence')
-    if len(points) < 2:
-        raise ValueError('gun pitch limit curve has fewer than two nodes')
-    result = []
-    for point in points:
-        try:
-            if len(point) != 2:
-                raise ValueError
-            result.append((_float32(point[0]), _float32(point[1])))
-        except (TypeError, ValueError, IndexError):
-            raise ValueError('gun pitch limit node is not a Vector2')
-    return tuple(result)
-
-
-def _sample_curve(turret_yaw, raw_points):
-    points = _curve_points(raw_points)
-    lower = 0
-    upper = len(points) - 1
-    while upper - lower > 1:
-        middle = (lower + upper) // 2
-        if turret_yaw > points[middle][0]:
-            lower = middle
-        else:
-            upper = middle
-
-    span = _subtract(points[upper][0], points[lower][0])
-    fraction = _divide(
-        _subtract(turret_yaw, points[lower][0]), span)
-    return _add(
-        _multiply(points[lower][1], _subtract(1.0, fraction)),
-        _multiply(points[upper][1], fraction))
 
 
 def calc_pitch_limits(turret_yaw, pitch_limits):
@@ -89,7 +32,9 @@ def calc_pitch_limits(turret_yaw, pitch_limits):
 
     The native wrapper consumes only ``minPitch`` and ``maxPitch``.  The
     descriptor's ``absolute`` pair belongs to gun-angle serialization and is
-    deliberately not a mechanical fallback here.
+    deliberately not a mechanical fallback here.  Curves the native operation
+    rejects raise ValueError like every other unusable envelope; callers
+    then have no pitch envelope and do not fire.
     """
     yaw = _float32(turret_yaw)
     if yaw < 0.0:
@@ -99,12 +44,8 @@ def calc_pitch_limits(turret_yaw, pitch_limits):
         maximum_curve = pitch_limits['maxPitch']
     except (KeyError, TypeError):
         raise ValueError('gun pitch limits have no yaw curves')
-    if _native_math is not None:
-        result = _native_math.call(
-            'driver_aim', 4, (yaw, minimum_curve, maximum_curve), ())
-        if result is not None:
-            return result
-    return (
-        _sample_curve(yaw, minimum_curve),
-        _sample_curve(yaw, maximum_curve),
-    )
+    result = _native_math.call(
+        'driver_aim', 4, (yaw, minimum_curve, maximum_curve), ())
+    if result is None:
+        raise ValueError('gun pitch limit curves were rejected')
+    return result

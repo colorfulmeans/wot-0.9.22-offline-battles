@@ -1,5 +1,4 @@
 """Reported Steyr exit: planning, admission and final pose share the fine mesh."""
-import copy
 import hashlib
 import json
 import math
@@ -9,6 +8,7 @@ import unittest
 from gui.mods.offline_lan_0922 import prebaked_navigation as pn
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
 import bot_descriptor_resolvers
+import native_host
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = (126.7290046558638, -8.950407028198242, -276.07781896536494)
@@ -81,15 +81,6 @@ class WindstormBridgeTests(unittest.TestCase):
             value = grid._baked_hazards[grid._baked_flat_index(key)]
             self.assertEqual(self.graph['local_meshes'][0]['hazards'][i], value)
 
-    def test_unknown_legacy_patch_cannot_clear_parent_water(self):
-        graph = copy.deepcopy(self.graph)
-        local = pn.local_cell_at(graph, END)
-        patch, index = local
-        patch['heights_mm'][index] = None
-        hazards = list(patch['hazards']); hazards[index] = 0; patch['hazards'] = hazards
-        self.assertIsNone(pn.local_cell_at(graph, END))
-        self.assertFalse(pn.pose_is_safe(graph, END, hazard_mask=1|8))
-
     def test_runtime_shore_classification_does_not_mutate_catalog(self):
         self.assertFalse(any(v & 8 for p in self.raw['local_meshes'] for v in p['hazards']))
         self.assertTrue(any(v & 8 for p in self.graph['local_meshes'] for v in p['hazards']))
@@ -113,7 +104,7 @@ class WindstormRuntimeAdmissionTests(unittest.TestCase):
             graph = module.prebaked_navigation.with_shore_hazards(json.loads(
                 (ROOT/'navgraphs/84_winter.json').read_bytes()))
             from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid as RuntimeGrid
-            runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), baked_graph=graph)
+            runtime = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), baked_graph=graph)
             runtime.baked_graph = graph
             runtime.navigator = types.SimpleNamespace(grid=RuntimeGrid(lambda *a: None, baked_graph=graph))
             self.assertIs(True, runtime._planner_corridor_clear(

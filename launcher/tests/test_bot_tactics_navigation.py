@@ -36,14 +36,14 @@ class NavigationDataTests(unittest.TestCase):
         self.assertEqual(1.2,nav.danger_parameters(data)['water_depth'])
         self.assertEqual(before,data)
 
-    def test_local_safe_cell_replaces_parent_hazard_but_unknown_cannot_hide_it(self):
+    def test_local_sample_replaces_parent_hazard_with_or_without_height(self):
         data=graph();data['hazards'][12]=1
         patch=dict(width=3,height=3,origin=[7.,7.],cell_size=1.,
             heights_mm=[0]*9,links=[0]*9,hazards=[0]*9)
         data['local_meshes']=[patch]
         self.assertEqual(0,nav.hazard_at(data,(8.,8.)))
         patch['heights_mm'][4]=None
-        self.assertEqual(1,nav.hazard_at(data,(8.,8.)))
+        self.assertEqual(0,nav.hazard_at(data,(8.,8.)))
         patch['hazards'][4]=2
         self.assertEqual(2,nav.hazard_at(data,(8.,8.)))
 

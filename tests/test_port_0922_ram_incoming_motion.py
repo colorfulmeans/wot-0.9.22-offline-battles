@@ -16,6 +16,7 @@ from test_port_0922_server_projectiles import (
     _state, _update_player_input, _player_ram_contact, SIMULATION_WORKER_AUTHORITY_ID)
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
 
 # Server and worker of one admitted human ram transaction.
 TRANSACTION_PAIR = [100, 1000000, 102, 1200000]
@@ -23,6 +24,10 @@ TRANSACTION_STAMP = 1050000
 TRANSACTION_SHAPE = (1.6, 2.981, .002, 1.552)
 TRANSACTION_PLAYER_SHAPE = (2.047, 4.085, .001, 1.96)
 TRANSACTION_PROFILE = dict(spall_coefficient=1., ramming_bonus=0.)
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def transaction_body(bid=30, **kw):
@@ -89,7 +94,7 @@ def motion(peer=1, seq=7, stamp=1000000, vz=-15.8):
 class CaptureTests(unittest.TestCase):
     def scene(self, player_team=1, player_y=0.):
         module = bots._load()
-        rt = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        rt = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         rt.states = {22: dict(id=22, team=2, slot=0, alive=True,
             x=0., y=0., z=4.5, yaw=math.pi, pitch=0., roll=0.,
             speed=15.8, mass=37400., collision_shape=SHAPE)}

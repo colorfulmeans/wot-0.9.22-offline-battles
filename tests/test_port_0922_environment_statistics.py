@@ -5,6 +5,8 @@ from unittest import mock
 from test_port_0922_server_projectiles import _state, _terminal_critical
 from gui.mods.offline_lan_0922 import critical_statistics as statistics
 import bot_descriptor_resolvers
+from effective_params_fixture import DEFAULT_CREW_FACTORS
+import native_host
 
 
 def critical(name='ammoBayHealth', state='destroyed', crew=()):
@@ -83,9 +85,10 @@ class EnvironmentalStatisticsTests(unittest.TestCase):
     def test_worker_records_actual_fall_before_terminal_cleanup(self):
         from gui.mods.offline_lan_0922 import bot_runtime
         from gui.mods.offline_lan_0922 import environment_modules
-        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), impact_contacts_resolver=lambda *unused: [])
+        runtime = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), impact_contacts_resolver=lambda *unused: [])
         state = dict(id=13, health=1000, max_health=1000, critical={}, alive=True)
-        runtime._descriptors[13] = bot_descriptor_resolvers.fitted({})
+        runtime._descriptors[13] = bot_descriptor_resolvers.fitted(
+            {}, factors=DEFAULT_CREW_FACTORS)
         runtime._turn_speeds[13] = 0.
         with mock.patch.object(environment_modules, 'apply_impact', return_value=(1000, critical())), \
                 mock.patch.object(bot_runtime, '_terminal_critical', return_value=_terminal_critical()):
@@ -97,8 +100,9 @@ class EnvironmentalStatisticsTests(unittest.TestCase):
     def test_worker_fire_records_ammo_explosion_before_wreck_cleanup(self):
         from gui.mods.offline_lan_0922 import bot_runtime
         from test_port_0922_critical_damage import _strict_1513_descriptor
-        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-        runtime._descriptors[13] = bot_descriptor_resolvers.fitted(_strict_1513_descriptor())
+        runtime = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        runtime._descriptors[13] = bot_descriptor_resolvers.fitted(
+            _strict_1513_descriptor(), factors=DEFAULT_CREW_FACTORS)
         payload = critical()
         payload.update(fire=True, destroyed=[], ammo_rack_death=False)
         payload['devices'][0].update(hp=1., state='critical')
@@ -112,8 +116,9 @@ class EnvironmentalStatisticsTests(unittest.TestCase):
     def test_worker_drowning_journal_contains_only_installed_crew(self):
         from gui.mods.offline_lan_0922 import bot_runtime
         from test_port_0922_critical_damage import _strict_1513_descriptor
-        runtime = bot_runtime.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-        runtime._descriptors[13] = bot_descriptor_resolvers.fitted(_strict_1513_descriptor())
+        runtime = native_host.bot_runtime(self, bot_runtime.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        runtime._descriptors[13] = bot_descriptor_resolvers.fitted(
+            _strict_1513_descriptor(), factors=DEFAULT_CREW_FACTORS)
         runtime._water_depth_probe = lambda position: 10.
         state = dict(id=13, health=1000, max_health=1000, critical={}, alive=True,
                      x=0., y=0., z=0.)

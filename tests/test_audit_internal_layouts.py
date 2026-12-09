@@ -9,6 +9,11 @@ import zipfile
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(TOOLS))
 import packed_xml
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 spec = importlib.util.spec_from_file_location(
     'audit_internal_layouts', TOOLS / 'audit_internal_layouts.py')
@@ -28,21 +33,20 @@ class InternalLayoutAuditTests(unittest.TestCase):
             layouts._profile_key(vehicle)]
         descriptor=audit.descriptor_snapshot(vehicle,record)
         layouts._LAYOUT_CACHE.clear()
-        incomplete=layouts.build_layout(descriptor,False)
+        incomplete=layouts.build_layout(descriptor)
         self.assertFalse(incomplete['valid'])
         self.assertIn('geometry_source_missing:gun',incomplete['errors'])
         # The same descriptor/IDs finish loading. No reinstallation or new
         # battle is required to restore the internal targets.
         descriptor.gun.hitTester.bbox=((-0.2,-0.2,-1.),(.2,.2,2.))
-        loaded=layouts.build_layout(descriptor,False)
+        loaded=layouts.build_layout(descriptor)
         self.assertTrue(loaded['valid'],loaded['errors'])
         self.assertIn('ammoBay',{target['entity'] for target in loaded['targets']})
-        self.assertIs(loaded,layouts.build_layout(descriptor,False))
+        self.assertIs(loaded,layouts.build_layout(descriptor))
 
     def test_mesh_inventory_verifies_topology_and_reports_source(self):
         result = audit.geometry_inventory('ussr:R45_IS-7', verify=True)
         self.assertEqual('decoded_console_mesh', result['provenance'])
-        self.assertFalse(result['fallback_retained'])
         hull_ammo = next(m for m in result['decoded_meshes']
                          if m['entity']=='ammoBay' and m['parent']=='hull')
         self.assertEqual(8, hull_ammo['closed_pieces'])
@@ -53,14 +57,14 @@ class InternalLayoutAuditTests(unittest.TestCase):
         self.assertEqual({'commander','driver','gunner1','loader1','loader2'},
             set(m['entity'] for m in result['decoded_meshes'] if m['zone_id'].startswith('crew_')))
 
-    def test_unavailable_and_retained_reconstruction_are_never_decoded(self):
-        result = audit.geometry_inventory('usa:A26_T18')
-        self.assertEqual('reconstructed_archetype', result['provenance'])
-        self.assertTrue(result['fallback_retained'])
-        self.assertEqual([], result['decoded_meshes'])
-        result = audit.geometry_inventory('usa:nonexistent')
-        self.assertEqual('unavailable', result['provenance'])
-        self.assertFalse(result['fallback_retained'])
+    def test_vehicle_without_decoded_meshes_is_unavailable(self):
+        # A26_T18 once kept a retained 0.8.2 archetype; decoded records are
+        # now the only interior source.
+        for vehicle in ('usa:A26_T18', 'usa:nonexistent'):
+            with self.subTest(vehicle=vehicle):
+                result = audit.geometry_inventory(vehicle)
+                self.assertEqual('unavailable', result['provenance'])
+                self.assertEqual([], result['decoded_meshes'])
 
     def test_catalog_inventory_distinguishes_missing_and_mismatched_profiles(self):
         # One real vehicle, which resolves a profile, and one name the

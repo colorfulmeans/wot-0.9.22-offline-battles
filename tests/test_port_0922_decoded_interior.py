@@ -12,9 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922 import internal_hit_layouts
 from gui.mods.offline_lan_0922 import internal_layout_console
-from gui.mods.offline_lan_0922 import internal_layout_profiles
 from gui.mods.offline_lan_0922 import internal_geometry
 from gui.mods.offline_lan_0922 import internal_mesh
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 MODULE_ENTITIES = frozenset(internal_hit_layouts.MODULE_TARGETS)
 PARENTS = frozenset(internal_hit_layouts.SUPPORTED_PARENTS)
@@ -122,18 +126,21 @@ class DecodedInteriorResolutionTests(unittest.TestCase):
                 holed += any(zone is None for zone in record[5])
         self.assertGreater(holed, 0)
 
-    def test_archetype_only_vehicle_is_explicitly_reconstructed(self):
-        key = next(key for key in internal_layout_profiles.PROFILES
-                   if key not in internal_layout_console.CONSOLE_LAYOUTS_0922)
-        unused, profile = internal_hit_layouts._compiled_profile('%s:%s' % key)
-        self.assertIsNotNone(profile)
-        self.assertNotIn('decoded', profile[0])
+    def test_vehicle_without_a_decoded_record_has_no_profile(self):
+        # Decoded records are the only interior source. These two fielded
+        # vehicles once fell back to a retained 0.8.2 archetype.
+        for vehicle in ('france:F23_AMX_13F3AM', 'usa:A39_T28'):
+            with self.subTest(vehicle=vehicle):
+                key, profile = internal_hit_layouts._compiled_profile(vehicle)
+                self.assertNotIn(
+                    key, internal_layout_console.CONSOLE_LAYOUTS_0922)
+                self.assertIsNone(profile)
 
     def test_is7_runtime_retains_eight_full_width_side_racks_and_five_crew_meshes(self):
         vehicle = 'ussr:R45_IS-7'
         record = internal_layout_console.CONSOLE_LAYOUTS_0922[internal_hit_layouts._profile_key(vehicle)]
         descriptor = descriptor_for_record(vehicle, record)
-        layout = internal_hit_layouts.build_layout(descriptor, log_build=False)
+        layout = internal_hit_layouts.build_layout(descriptor)
         self.assertTrue(layout['valid'], layout['validation'])
         rack = next(t for t in layout['targets'] if t['entity'] == 'ammoBay' and t['parent'] == 'hull')
         self.assertEqual(8, len(rack['primitives']))
@@ -160,7 +167,7 @@ class DecodedInteriorResolutionTests(unittest.TestCase):
         record = internal_layout_console.CONSOLE_LAYOUTS_0922[internal_hit_layouts._profile_key(vehicle)]
         descriptor = descriptor_for_record(vehicle, record)
         descriptor.turret.models = types.SimpleNamespace(undamaged='vehicles/example/Turret_99.model')
-        layout = internal_hit_layouts.build_layout(descriptor, False)
+        layout = internal_hit_layouts.build_layout(descriptor)
         self.assertTrue(layout['valid'], layout['validation'])
         self.assertFalse(any(t['parent'] == 'turret' for t in layout['targets']))
         self.assertTrue(any(t['entity'] == 'ammoBay' and t['parent'] == 'hull' for t in layout['targets']))
@@ -177,7 +184,7 @@ class DecodedInteriorResolutionTests(unittest.TestCase):
             for part in turrets[:2]:
                 descriptor = descriptor_for_record('%s:%s' % key, record, part)
                 internal_hit_layouts.clear_cache()
-                layout = internal_hit_layouts.build_layout(descriptor, False)
+                layout = internal_hit_layouts.build_layout(descriptor)
                 self.assertTrue(layout['valid'], layout['validation'])
                 targets = [t for t in layout['targets'] if t['parent'] == 'turret']
                 self.assertTrue(targets)

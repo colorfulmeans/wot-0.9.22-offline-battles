@@ -8,6 +8,11 @@ from test_port_0922_siege_braking import local_battle
 from test_port_0922_bot_state_codec import _bot_state, STATIC
 from test_port_0922_server_projectiles import lan_server_module as server
 from gui.mods.offline_lan_0922 import vehicle_physics as physics, bot_state_codec
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class LocalDirectionBrakeTests(unittest.TestCase):
@@ -136,6 +141,7 @@ class BotDirectionBrakeTests(unittest.TestCase):
 class BrakePublicationTests(unittest.TestCase):
     def test_codec_server_containment_and_contact_prediction_keep_brake_intent(self):
         identity = dict(id=17, team=1, slot=0, name='test', max_health=1500,
+                        vehicle='ussr:R11_MS-1',
                         fitting=bot_descriptor_resolvers.wire('ussr:R11_MS-1'))
         for active in (False, True):
             raw = _bot_state(service_brake=active, speed=10., movement_dir=-1., burst_next_index=1)
@@ -144,7 +150,8 @@ class BrakePublicationTests(unittest.TestCase):
             contained = server.BattleState._contained_bot_state(normal, identity, normal)
             self.assertIs(active, normal['service_brake'])
             self.assertIs(active, contained['service_brake'])
-            params = dict(physics._DEFAULTS, speedFwd=30., speedBwd=30., brakeDecel=3.)
+            params = bot_descriptor_resolvers.drive_params(
+                speedFwd=30., speedBwd=30., brakeDecel=3.)
             state = dict(contained, yaw=0., pitch=0., roll=0.)
             step = physics.SERVER_PHYSICS_STEP
             predicted = physics.predict_contact_velocity(params, state, (1.5,3.5,0.,2.), 0., step, [])

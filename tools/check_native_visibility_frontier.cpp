@@ -338,7 +338,7 @@ struct Fixture {
             actors[i].target_pose=actors[i].observer_pose;
         }
         store.update(samples);
-        store.begin(sim::TickToken{1,1,++sequence,0},order,48,true,false,now);
+        store.begin(sim::TickToken{1,1,++sequence,0},order,48,false,now);
         assert(vis::frontier_frame(context,actors,0,now));
     }
     ctl::SightReply probe(const ctl::SightRequest &r) {

@@ -9,7 +9,6 @@ ROOT = Path(__file__).resolve().parents[1]
 CLIENT_SCRIPTS = ROOT / 'src' / 'res' / 'scripts' / 'client'
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 
-from gui.mods.offline_lan_0922 import loadout
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 
 
@@ -86,8 +85,6 @@ class WorkerGarageLoadoutTests(unittest.TestCase):
             snapshot = battle._garage_loadout_snapshot()
 
         self.assertIsNone(snapshot['shells'])
-        self.assertEqual((), snapshot['equipments'])
-        self.assertEqual((), snapshot['crew'])
         self.assertIsNone(snapshot['camouflage_id'])
         self.assertEqual('', snapshot['outfit'])
         self.assertIsNone(snapshot['fitting'])
@@ -102,8 +99,10 @@ class WorkerGarageLoadoutTests(unittest.TestCase):
             snapshot = battle._garage_loadout_snapshot()
 
         self.assertEqual({101: 30}, snapshot['shells'])
-        self.assertEqual(('ration', 'repair-kit'), snapshot['equipments'])
-        self.assertEqual(crew, snapshot['crew'])
+        self.assertEqual(
+            ['camouflage_id', 'crew_group', 'fitting', 'outfit',
+             'personal_mission_ids', 'shell_order', 'shells'],
+            sorted(snapshot))
         self.assertEqual(37, snapshot['camouflage_id'])
         self.assertEqual(b'wz111g-ft-outfit', snapshot['outfit'])
         self.assertEqual(
@@ -111,67 +110,6 @@ class WorkerGarageLoadoutTests(unittest.TestCase):
             snapshot['fitting'])
         self.assertEqual((), snapshot['personal_mission_ids'])
 
-    def test_worker_uses_target_default_crew_for_any_garage_role_shape(self):
-        target_type = types.SimpleNamespace(
-            id=(3, 1),
-            crewRoles=(
-                ('commander',), ('gunner',), ('driver',),
-                ('loader', 'radioman')))
-        target = types.SimpleNamespace(type=target_type, optionalDevices=[])
-        default_crew = tuple(
-            'type62-default:%s' % roles[0]
-            for roles in target_type.crewRoles)
-
-        source_shapes = {
-            # Ch37_WZ111G_FT -> Ch02_Type62 used to fail on slot 1.
-            'different-role-order': (
-                'commander', 'driver', 'gunner', 'loader'),
-            # A same-order foreign vehicle used to pass native validation and
-            # silently apply its specialization penalty to the target tank.
-            'same-role-order': (
-                'commander', 'gunner', 'driver', 'loader'),
-        }
-        for label, roles in source_shapes.items():
-            with self.subTest(label=label):
-                source_crew = tuple(
-                    (index, types.SimpleNamespace(
-                        strCD='garage-source:%s:%s' % (role, index)))
-                    for index, role in enumerate(roles))
-                item = self._garage_item(crew=source_crew)
-                battle = self._battle(worker=True)
-                utils = types.SimpleNamespace(
-                    generateDefaultCrew=mock.Mock(return_value=default_crew),
-                    makeDefaultVehicleAttributeFactors=mock.Mock(
-                        return_value={}))
-                modules = (
-                    utils, types.SimpleNamespace(MAX_SKILL_LEVEL=100),
-                    object(), types.SimpleNamespace(DEFAULT=0, WHEN_STILL=1),
-                    object(), object(), object())
-                calls = []
-
-                def update(unused_descriptor, compact_descrs,
-                           unused_equipments, unused_factors, unused_flags,
-                           unused_is_fire, unused_aspects,
-                           unused_qualifier_type, unused_crew_class,
-                           unused_qualifiers_class):
-                    calls.append(tuple(compact_descrs))
-
-                with mock.patch.dict(
-                        sys.modules, self._client_modules(item)), \
-                        mock.patch.object(
-                            loadout, '_client_modules', return_value=modules), \
-                        mock.patch.object(
-                            loadout,
-                            '_update_native_attribute_factors_with_split',
-                            side_effect=update):
-                    snapshot = battle._garage_loadout_snapshot()
-                    factors = loadout.attribute_factors(
-                        target, snapshot['crew'] or None)
-
-                utils.generateDefaultCrew.assert_called_once_with(
-                    target_type, 100)
-                self.assertEqual([default_crew], calls)
-                self.assertEqual((0, 1), factors['_aspects'])
 
 
 if __name__ == '__main__':

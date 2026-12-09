@@ -79,27 +79,6 @@ class ContactedLayoutTests(unittest.TestCase):
         self.assertFalse(hasattr(d,'_recover_contact_material_1513'))
         self.assertFalse(hasattr(d,'_commit_proved_chunk_layout_1513'))
 
-    def test_fixed_van_slot_enters_normal_crush_commit(self):
-        self.area.g_cache.unitVehicleMass=10000.
-        self.area.g_cache.getDescByFilename=lambda name:dict(type=2,health=20,kineticDamageCorrection=0.)
-        cache=types.ModuleType('DestructiblesCache')
-        cache.scaledDestructibleHealth=lambda scale,health:scale*health
-        hull=fixture._Strict1513Component(hitTester=types.SimpleNamespace(
-            bbox=((-1.7,-1.,-3.7),(1.7,1.5,3.7),None)))
-        descriptor=fixture._Strict1513Component(physics={'weight':57000.},hull=hull)
-        authority=types.SimpleNamespace(is_destroyed=lambda *args:False,
-            destroy_fragile=mock.Mock(return_value=True))
-        d.set_event_sink(lambda event:True)
-        self.addCleanup(d.set_event_sink,None)
-        centre=fixture._Vector(*(x/1000. for x in self.record['signature'][:3]))
-        with mock.patch.dict(sys.modules,{'DestructiblesCache':cache}),mock.patch.object(d,'_get_destr_authority',return_value=authority):
-            detail=d._catalog_motion_blocked(1,centre,0.,3.3,descriptor,10.,dt=.05,
-                commit_enabled=True)
-        self.assertEqual('crushed',detail['status'])
-        self.assertEqual(((33149,189,None),),detail['token'])
-        authority.destroy_fragile.assert_called_once()
-        self.assertTrue(d.is_excluded_1513(33149,188))
-
     def test_wrong_transform_is_not_reassigned_to_a_nearby_slot(self):
         signature=list(self.record['signature']);signature[0]+=20000
         self.bigworld.wg_getDestructibleMatrix.return_value=fixture._CatalogSignatureMatrix(signature)

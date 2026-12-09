@@ -1,7 +1,7 @@
 """CPython 2 host conformance for the in-process native worker pool.
 
 Usage: python2.7 tools/check_native_workers.py EXTENSION [CLIENT_SCRIPTS]
-This proves owned-data scheduling and Python-oracle parity, not BigWorld or
+This proves owned-data scheduling and fixed-vector parity, not BigWorld or
 Windows frame pacing. All waits require acknowledgements and have deadlines.
 """
 from __future__ import print_function
@@ -63,9 +63,25 @@ def graph_for(width=19, height=13, blocked=(), shallow=(), slope=False):
                 bounds=[-2., -2., (width-1)*4.+2., (height-1)*4.+2.])
 
 
+class SceneCorridor(object):
+    """The worker's corridor oracle for these flat graphs: a fixed receipt
+    from the scene's own blocker, clear where there is none."""
+    last_receipt = {'reason': 'fixed_scene'}
+
+    def __init__(self, blocked=None):
+        self.blocked = blocked
+
+    def run(self, start, end, *unused, **unused_keywords):
+        if self.blocked is not None and self.blocked(start, end, 2.15):
+            return (0, 0, 0)
+        return (1, 0, 0)
+
+
 def grid_for(graph):
-    return navigation.TerrainGrid(lambda *unused: 0.,
+    grid = navigation.TerrainGrid(lambda *unused: 0.,
                                   lambda *unused: False, baked_graph=graph)
+    grid.native_query_oracle = SceneCorridor()
+    return grid
 
 
 def graph_values(graph, grid):
@@ -76,8 +92,8 @@ def graph_values(graph, grid):
 
 
 def search_values(grid, job_id, start, goal, maximum=4096,
-                  clearance=True, avoid=(), edges=(), hard=(), world=()):
-    return [job_id, list(start), list(goal), maximum, clearance, list(avoid),
+                  clearance=True, edges=(), hard=(), world=()):
+    return [job_id, list(start), list(goal), maximum, clearance,
             list(edges), list(hard), list(world), sorted(grid._native_review_cells),
             grid.static_hull_revision]
 
@@ -111,6 +127,8 @@ def nav_wait(context, identities, grid, receipts=None, waves=None):
 
 
 def navigation_checks():
+    from native_fixed_vectors import Vectors
+    vectors = Vectors('workers_navigation')
     cases = [graph_for(slope=True),
              graph_for(blocked=[(9, z) for z in range(13) if z not in (2, 3)]),
              graph_for(7, 1, shallow=[(3, 0)]),
@@ -121,29 +139,27 @@ def navigation_checks():
         goal_cell = (graph['width']-2, graph['height']-1)
         goal = grid.point_for(goal_cell, grid._baked_cell_height(goal_cell))
         maximum = 8 if index == 0 else 4096
-        avoid = [(24., 0., 12.)] if index == 1 else []
-        expected = grid.plan(start, goal, avoid, maximum, 0., True)
         data = graph_values(graph, grid)
         refs = [sys.getrefcount(value) for value in (data, data[5], data[6])]
         context = backend.nav_open(data)
         assert context is not None
         assert refs == [sys.getrefcount(value) for value in (data, data[5], data[6])]
-        arguments = search_values(grid, 1, start, goal, maximum, avoid=avoid)
+        arguments = search_values(grid, 1, start, goal, maximum)
         before = copy.deepcopy(arguments)
-        references = [sys.getrefcount(value) for value in (arguments[1], arguments[2], arguments[5])]
+        references = [sys.getrefcount(value) for value in (arguments[1], arguments[2])]
         assert backend.nav_submit(context, *arguments)
         assert before == arguments
-        assert references == [sys.getrefcount(value) for value in (arguments[1], arguments[2], arguments[5])]
+        assert references == [sys.getrefcount(value) for value in (arguments[1], arguments[2])]
         # Mutating every borrowed source after admission must not alter work.
         arguments[1][:] = [800., 500., 800.]
         arguments[2][:] = [900., 500., 900.]
-        arguments[5][:] = [(0., 0., 0.)]
         data[5][:] = [None]*len(data[5])
         del data, arguments
         gc.collect()
         row = nav_wait(context, [1], grid)[1]
         assert row[1] == 'done'
-        equal(row[2], expected)
+        vectors.check('graph.%d' % index, row[2])
+        checks[0] += 1
         assert backend.nav_close(context) and backend.nav_close(context)
         assert backend.nav_poll(context)[0:2] == ((), ())
 
@@ -151,12 +167,13 @@ def navigation_checks():
     grid = grid_for(graph)
     grid._native_review_cells = set((x, z) for x in range(19) for z in range(13))
     start, goal = (4., 0., 4.), (60., 0., 40.)
-    expected = grid.plan(start, goal, max_expansions=4096, prefer_clearance=True)
     context = backend.nav_open(graph_values(graph, grid))
     assert backend.nav_submit(context, *search_values(grid, 11, start, goal))
     receipts = set()
     waves = []
-    equal(nav_wait(context, [11], grid, receipts, waves)[11][2], expected)
+    expected = nav_wait(context, [11], grid, receipts, waves)[11][2]
+    vectors.check('review', expected)
+    checks[0] += 1
     assert receipts, 'Review region must issue main-thread corridor queries'
     assert len(waves) == 1, 'A clear reviewed route must be proved in one batch'
     # Cancel while awaiting native proof, then submit the same actor job ID.
@@ -286,7 +303,7 @@ def navigation_checks():
         hit = (first[0]+fraction*dx-32.)**2+(first[2]+fraction*dz-24.)**2 < 36.
         if hit: rejected[0] += 1
         return hit
-    grid.obstacle_probe = blocked
+    grid.native_query_oracle = SceneCorridor(blocked)
     grid._native_review_cache.clear()
     context = backend.nav_open(graph_values(graph, grid))
     assert backend.nav_submit(context, *search_values(grid, 14, start, goal))
@@ -296,35 +313,174 @@ def navigation_checks():
     for first, second in zip(result[2], result[2][1:]):
         assert grid.segment_clear(first, second), 'Unproved or blocked path was published'
     backend.nav_close(context)
+    vectors.finish()
 
 
-def check_points(descriptor):
-    points = spotting.descriptor_check_points(descriptor)
-    hull = descriptor.get('chassis', {}).get('hullPosition')
-    mounts = descriptor.get('hull', {}).get('turretPositions', [])
-    mount = tuple(hull[i]+mounts[0][i] for i in range(3)) if hull and mounts else None
-    return (tuple(points[:6]) if len(points) >= 6 else (), mount,
-            descriptor.get('gun', {}).get('staticTurretYaw'))
+class SightVector(object):
+    """The Math.Vector3 operations the native sight frontier calls."""
+
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
+
+    def __sub__(self, other):
+        return SightVector(self.x-other.x, self.y-other.y, self.z-other.z)
+
+    @property
+    def length(self):
+        return math.sqrt(self.x*self.x+self.y*self.y+self.z*self.z)
 
 
-def pose_values(pose):
-    return [list(pose['position']), pose['yaw'], pose['pitch'], pose['roll'], pose['turret_yaw']]
+class Namespace(object):
+    def __init__(self, **values):
+        self.__dict__.update(values)
 
 
-def visibility_wait(context, identities):
-    done = {}
-    deadline = time.time()+10.
-    while len(done) < len(identities):
-        for row in backend.vis_poll(context):
-            assert row[0] in identities and row[0] not in done
-            assert row[1] in ('done', 'cancelled') and row[3] >= 0.
-            done[row[0]] = row
-        assert time.time() < deadline, 'Visibility acknowledgement timed out'
-        if len(done) < len(identities): time.sleep(.001)
-    return done
+class SightWorld(object):
+    """The BattleRuntime part the native sight frontier reads.
+
+    Both Bots carry ``descriptor`` and the world's foliage is ``foliage_map``.
+    The engine ray callback names each ray by the expected ray (``rays``, in
+    the Python law's order) whose end points it joins, records it in ``cast``
+    as (index, start, end) and answers it clear when ``clear`` holds that
+    index.
+    """
+
+    def __init__(self, descriptor, foliage_map):
+        self._avatar = Namespace(spaceID=9)
+        self._bots = Namespace(round_id=3)
+        self._generation = 4
+        self._foliage = foliage_map
+        self._destructibles = None
+        self._records = {'bot:1': {'engine_id': 11}, 'bot:2': {'engine_id': 12}}
+        self._entities = {11: Namespace(typeDescriptor=descriptor),
+                          12: Namespace(typeDescriptor=descriptor)}
+        self._native_visibility = None
+        self._native_visibility_owner = None
+        self._runtime = Namespace(
+            bigworld=Namespace(wg_collideSegment=self._collide),
+            math=Namespace(Vector3=SightVector))
+        self.rays, self.clear, self.cast, self.errors = (), (), [], []
+
+    def _optional_feature_enabled(self, name):
+        return name == 'foliage camouflage'
+
+    def _server_entity(self, identity):
+        return self._entities[identity]
+
+    def _sight_collision_filter(self):
+        return None
+
+    def _turret_server_time_ms(self):
+        # The observer looks from checkpoint floor(ms / 2000) % 2: phase 1.
+        return 2000.
+
+    def _collide(self, unused_space, start, end, unused_flags, *unused_filter):
+        points = ((start.x, start.y, start.z), (end.x, end.y, end.z))
+        for index, ray in enumerate(self.rays):
+            if all(abs(value - wanted) <= 1.e-7 * max(1., abs(wanted))
+                   for point, expected in zip(points, ray[:2])
+                   for value, wanted in zip(point, expected)):
+                break
+        else:
+            # An exception here would only fail this pair inside the frontier.
+            self.errors.append(('sight ray joins no expected checkpoints', points))
+            return None
+        self.cast.append((index,) + points)
+        if self.clear[index]:
+            return None
+        return (SightVector(*[(first+last)*.5 for first, last in zip(*points)]),
+                SightVector(0., 1., 0.))
+
+
+# Bot 2's (moving, still) camouflage; it also has additive .01, multiplier
+# 1.1 and shot factor .5, moves and has just fired.
+SIGHT_BASE = (.10, .20)
+
+
+def horizontal_distance(first, second):
+    """The control store's horizontal distance between two positions."""
+    dx = first['position'][0]-second['position'][0]
+    dz = first['position'][2]-second['position'][2]
+    return math.sqrt(dx*dx+dz*dz)
+
+
+def sight_law(descriptor, source, target, foliage_map, view, clear):
+    """The visible client's Python spotting laws for Bot 1's sight of Bot 2.
+
+    Return the ordered (start, end, foliage cover) rays, the indices of the
+    rays a detection-only sight query casts (it skips a ray whose cover
+    makes detection impossible and stops at the first clear eligible ray)
+    and the detection.
+    """
+    distance = horizontal_distance(source, target)
+    rays = []
+    for start in spotting.vehicle_check_points(descriptor, source, True, 1):
+        for end in spotting.vehicle_check_points(descriptor, target):
+            rays.append((start, end, foliage_map.camouflage_bonus(
+                source['position'], target['position'], True, start=start, end=end)))
+    cast, detected = [], distance <= spotting.PROXIMITY_SPOT_DISTANCE
+    for index, ray in enumerate(rays):
+        camouflage = spotting.effective_camouflage(SIGHT_BASE, True, .01, 1.1, .5, True, ray[2])
+        if not spotting.is_detected(distance, view, camouflage, True):
+            continue
+        cast.append(index)
+        if clear[index]:
+            detected = True
+            break
+    return rays, cast, detected
+
+
+def frontier_answer(world, states, view, clear):
+    """Bot 1's sight of Bot 2 answered by the production sight frontier.
+
+    Frame one admits the pair, whose job the frontier prepares on a worker.
+    In frame two Bot 2 has fired: the changed fire sequence makes the
+    frontier prepare the pair again in the asking call and answer it there,
+    so the answer does not depend on worker timing. Return the detection
+    and the cast rays as (index, start, end).
+    """
+    from gui.mods.offline_lan_0922 import battle_visibility, native_control_core
+    runtime = Namespace(states=states, sight_owner=world, _radio_network=None,
+                        _probe_totals=[0, 0])
+    control = native_control_core.NativeControl(runtime, backend, backend.sim_open(5, 6))
+    keys = ((1, 1), (1, 2))
+    control.configure(keys[0], (1, 0, view, view, -1., .2, .1, 0., 0., 1., 1., 1.,
+                                -1., 0., 0., 0.))
+    control.configure(keys[1], (2, 0, 360., 360., -1., SIGHT_BASE[1], SIGHT_BASE[0], .01,
+                                0., 1.1, 1.1, .5, -1., 0., 0., 0.))
+    world.clear, world.cast = clear, []
+    for fire, now in ((0, 1.), (1, 1.1)):
+        states[2]['fire_seq'] = fire
+        control.update_samples(tuple((key, native_control_core._pose(states[key[1]]),
+                                      states[key[1]]['fire_seq'], 9, None) for key in keys))
+        # NativeControl.begin installs the frontier's sources and templates;
+        # this scene drives the store below begin.
+        control._sources = dict((key, states[key[1]]) for key in keys)
+        control._templates = dict(control._sources)
+        control.begin_samples(keys, now, 1, False)
+        control._sight_binding = battle_visibility.bind_visibility(control)
+        rows = control.contacts(keys[0], control._sight_binding)
+        control.finish()
+    assert runtime._probe_totals[0] == 2 and not world.errors, (
+        'one admitted and one answered sight request', runtime._probe_totals, world.errors)
+    control.detach()
+    backend.sim_close(control.handle)
+    return bool(rows[0][1] & 2), world.cast
 
 
 def visibility_checks():
+    """Native sight parity with the visible client's Python spotting laws.
+
+    The control store asks the production sight frontier
+    (battle_visibility.bind_visibility), which prepares the descriptor
+    checkpoint rays and their foliage cover on a worker and casts them
+    through the engine ray callback. The ray end points and the detection
+    are compared with spotting.vehicle_check_points, FoliageMap
+    camouflage_bonus, effective_camouflage and is_detected. The frontier
+    reports no foliage cover, so the cover of each ray is compared through
+    the rays it casts.
+    """
+    from gui.mods.offline_lan_0922 import native_math, native_visibility
     descriptor = dict(chassis=dict(hullPosition=(0., .4, 0.)),
                       hull=dict(turretPositions=[(0., 1., .2)],
                                 hitTester=dict(bbox=((-1., 0., -2.), (1., 1.5, 2.)))),
@@ -339,65 +495,73 @@ def visibility_checks():
     # Explicit cell memberships match the fixture, including both sides of z=0.
     fm.cells = {(1, 0): [0], (1, -1): [0]}
     snapshot = [True, 32., [(0, list(row))], [(1, 0, [0]), (1, -1, [0])], []]
-    detection = [100., 360., (.10, .20), True, True, .01, 1.1, .5]
-    pair = [check_points(descriptor), check_points(descriptor),
-            pose_values(source), pose_values(target), 1, list(detection)]
     refs = [sys.getrefcount(v) for v in (snapshot, snapshot[2], snapshot[3])]
     context = backend.vis_open(snapshot)
     assert context is not None
     assert refs == [sys.getrefcount(v) for v in (snapshot, snapshot[2], snapshot[3])]
-    refs = [sys.getrefcount(v) for v in (pair, pair[2], pair[3], pair[5])]
-    assert backend.vis_submit(context, 1, pair)
-    assert refs == [sys.getrefcount(v) for v in (pair, pair[2], pair[3], pair[5])]
-    # Future jobs get the new foliage snapshot; the admitted one stays frozen.
-    assert backend.vis_update(context, [], [], [0])
-    assert backend.vis_submit(context, 2, pair)
-    pair[2][0][:] = [900., 100., 900.]
-    pair[3][0][:] = [800., 100., 800.]
-    pair[5][:] = [1., 50., (.9, .9), False, False, 0., 0., 0.]
+    # The map owns its foliage: the frontier below sees the fixture after the
+    # borrowed lists are emptied and dropped.
     snapshot[2][:] = []
-    del pair, snapshot
+    del snapshot
     gc.collect()
-    done = visibility_wait(context, [1, 2])
-    rays = []
-    for a in spotting.vehicle_check_points(descriptor, source, True, 1):
-        for b in spotting.vehicle_check_points(descriptor, target):
-            cover = fm.camouflage_bonus(source['position'], target['position'], True, start=a, end=b)
-            rays.append((a, b, cover))
-    equal(done[1][2], rays)
-    equal(done[2][2], [(a, b, 0.) for a, b, unused in rays])
-    assert len(rays) == 6 and any(ray[2] > 0. for ray in rays)
-    clear = [False, True, False, True, False, True]
-    cover = min(ray[2] for ray, flag in zip(rays, clear) if flag)
-    camo = spotting.effective_camouflage((.10, .20), True, .01, 1.1, .5, True, cover)
-    expected = (True, cover, camo, spotting.is_detected(100., 360., camo, True),
-                spotting.detection_distance(360., camo))
-    assert backend.vis_reduce(context, 1, [False]) is None
-    equal(backend.vis_reduce(context, 1, clear), expected)
-    assert backend.vis_reduce(context, 1, clear) is None
-    # A clear zero-cover ray completes the ordered native-query prefix.
-    camo = spotting.effective_camouflage((.10, .20), True, .01, 1.1, .5, True, 0.)
-    equal(backend.vis_reduce(context, 2, [True]),
-          (True, 0., camo, spotting.is_detected(100., 360., camo, True),
-           spotting.detection_distance(360., camo)))
-    pair = [check_points(descriptor), check_points(descriptor),
-            pose_values(source), pose_values(target), 1, detection]
-    assert backend.vis_submit(context, 3, pair)
-    assert backend.vis_cancel(context, [3])
-    assert visibility_wait(context, [3])[3][1:3] == ('cancelled', ())
-    assert backend.vis_submit(context, 4, pair)
-    visibility_wait(context, [4])
-    assert backend.vis_cancel(context, [4])
-    assert backend.vis_reduce(context, 4, [True]) is None
-    # Row replacement and cell removal publish together; invalid updates do
-    # not replace the previous immutable snapshot.
-    assert backend.vis_update(context, [(0, (0, row))], [(1, -1, []), (1, 0, [])], [])
-    assert backend.vis_update(context, [(4, (0, row))], [], []) == 0
-    assert backend.vis_submit(context, 5, pair)
-    equal(visibility_wait(context, [5])[5][2], [(a, b, 0.) for a, b, unused in rays])
-    assert backend.vis_submit(context, 6, pair)
-    assert backend.vis_close(context) and backend.vis_close(context)
-    assert backend.vis_poll(context) == () and backend.vis_reduce(context, 5, [True]) is None
+    previous = native_math._backend, native_math._attempted
+    native_math._backend, native_math._attempted = backend, True
+    try:
+        world = SightWorld(descriptor, fm)
+        # BattleRuntime's sight map, holding the context opened above.
+        service = native_visibility.NativeVisibility(backend, fm, True)
+        assert backend.vis_close(service.context)
+        service.context = context
+        world._native_visibility = service
+        world._native_visibility_owner = (4, 3, 9)
+        states = {1: dict(source, id=1, speed=0., fire_seq=0),
+                  2: dict(target, id=2, speed=2., fire_seq=0)}
+
+        def compare(view, clear, cast):
+            rays, expected, detected = sight_law(descriptor, source, target, fm, view, clear)
+            assert expected == list(cast), ('scene premise', view, expected, list(cast))
+            world.rays = rays
+            actual = frontier_answer(world, states, view, clear)
+            assert [ray[0] for ray in actual[1]] == expected and actual[0] == detected, (
+                'native sight differs from the Python laws', view, actual, expected, detected)
+            equal([ray[1:] for ray in actual[1]], [rays[index][:2] for index in expected])
+            return rays
+
+        # All six rays cross the fixture's foliage, so they all carry its
+        # cover; with a 360 m view range every ray is eligible, and the first
+        # clear one ends the ordered query.
+        rays = compare(360., (False, True, False, True, False, True), [0, 1])
+        covers = set(ray[2] for ray in rays)
+        assert len(covers) == 1 and min(covers) > 0., covers
+        # At the view range that just detects Bot 2 through that cover, a view
+        # range 1e-4 m shorter must cast no ray and one 1e-4 m longer every
+        # ray: the native cover of each ray equals the Python cover within
+        # about 1e-6.
+        camouflage = spotting.effective_camouflage(SIGHT_BASE, True, .01, 1.1, .5, True, min(covers))
+        threshold = ((horizontal_distance(source, target) -
+                      spotting.PROXIMITY_SPOT_DISTANCE*camouflage) / (1.-camouflage))
+        compare(threshold-1.e-4, (False,)*6, [])
+        compare(threshold+1.e-4, (False,)*6, range(6))
+        # A foliage update reaches the next answer: without the volume's cover
+        # every ray is eligible at the view range that rejected them all.
+        assert backend.vis_update(context, [], [], [0])
+        fm.inactive_instances = set([0])
+        compare(threshold-1.e-4, (False, False, True, False, False, False), [0, 1, 2])
+        # Row replacement and cell removal publish together; invalid updates do
+        # not replace the previous immutable snapshot.
+        assert backend.vis_update(context, [(0, (0, row))], [(1, -1, []), (1, 0, [])], [])
+        assert backend.vis_update(context, [(4, (0, row))], [], []) == 0
+        fm.inactive_instances, fm.cells = set(), {}
+        compare(threshold-1.e-4, (False, False, True, False, False, False), [0, 1, 2])
+        # A clear zero-cover ray completes the ordered native-query prefix.
+        compare(360., (True,)+(False,)*5, [0])
+        service.close()
+        assert backend.vis_close(context)
+        assert not backend.vis_frontier_frame(context, (), 0, 1.)
+        assert not backend.vis_update(context, [], [], [])
+        assert tuple(backend.vis_frontier_snapshot(context)) == (0, 0, 0, 0, 0., 0., (0,)*7, 0)
+    finally:
+        native_math._backend, native_math._attempted = previous
 
 
 def background_checks():
@@ -513,11 +677,26 @@ def release_navigation_receipt_checks():
         native_math._backend,native_math._attempted=previous
 
 
+def _parking_fingerprint(distances):
+    """Reachable set exactly; distances by total, maximum and every 97th."""
+    indices = sorted(distances)
+    ranges = []
+    for index in indices:
+        if ranges and ranges[-1][1] == index:
+            ranges[-1][1] = index + 1
+        else:
+            ranges.append([index, index + 1])
+    values = [distances[index] for index in indices]
+    return [len(indices), ranges, sum(values), max(values), values[::97]]
+
+
 def parking_distance_checks():
     import json
     import random
     import timeit
+    from native_fixed_vectors import Vectors
     from gui.mods.offline_lan_0922 import spg_positions, native_math, prebaked_navigation
+    vectors = Vectors('workers_parking')
     previous = native_math._backend, native_math._attempted
     native_math._backend, native_math._attempted = backend, True
     try:
@@ -536,10 +715,10 @@ def parking_distance_checks():
             graph['heights_mm'][0] = 250; graph['hazards'][0] = 0
             if sample % 3 == 0: graph['bounds'] = (0., 0., 17.5, 12.5)
             grid = spg_positions._Graph(graph, graph['bounds'])
-            reference = grid._reference_distances(0)
             actual = grid.distances((0., .25, 0.))
-            assert set(actual) == set(reference), sample
-            for key in reference: equal(actual[key], reference[key])
+            assert actual.get(0) == 0.0, sample
+            vectors.check('random.%d' % sample, sorted(actual.items()))
+            checks[0] += 1
         assert backend.parking_distances(1, 1, 2., (0., 0.), (0., 0., 1., 1.),
             directions, (None,), (255,), (0,), 0) is None
         # Resolve from the repository, not the interpreter's working directory.
@@ -549,20 +728,14 @@ def parking_distance_checks():
         assert isinstance(graph['links'], bytearray)
         assert isinstance(graph['hazards'], bytearray)
         grid = spg_positions._Graph(graph, graph['bounds'])
-        reference_distances = grid._reference_distances
-        def forbid_fallback(unused_start):
-            raise AssertionError('packed runtime graph fell back to Python')
-        grid._reference_distances = forbid_fallback
         for position in ((213.2, -6.04, 172.49), (216.4, -6.74, 213.22), (208.2, -3.12, -187.47)):
-            start = grid.closest(position)
-            began = timeit.default_timer(); reference = reference_distances(start)
-            reference_ms = (timeit.default_timer() - began) * 1000.
             began = timeit.default_timer(); actual = grid.distances(position)
             native_ms = (timeit.default_timer() - began) * 1000.
-            assert set(actual) == set(reference)
-            for key in reference: equal(actual[key], reference[key])
-            print('Parking parity: %d reachable nodes; reference %.3f ms; native bridge %.3f ms' %
-                  (len(reference), reference_ms, native_ms))
+            assert actual, 'packed runtime graph was rejected'
+            vectors.check('thepit.%r' % (position,), _parking_fingerprint(actual))
+            checks[0] += 1
+            print('Parking: %d reachable nodes; native bridge %.3f ms' %
+                  (len(actual), native_ms))
         position = (213.2, -6.04, 172.49)
         start = grid.closest(position)
         original_distances = grid.distances(position)
@@ -571,14 +744,10 @@ def parking_distance_checks():
         assert grid.distances(position) == {start: 0.0}
         graph['links'][start] = old_links
         # Water rebaking can legitimately add reachable nodes. Prove cache
-        # restoration against the complete original and reference maps,
-        # rather than pinning the obsolete 0.9 m graph's node count.
+        # restoration against the complete original map rather than pinning
+        # the obsolete 0.9 m graph's node count.
         restored = grid.distances(position)
-        reference = reference_distances(start)
-        assert set(restored) == set(original_distances) == set(reference)
-        for key in reference:
-            equal(restored[key], reference[key])
-            equal(restored[key], original_distances[key])
+        assert restored == original_distances
         checks[0] += 2
         with open(os.path.join(os.path.dirname(path), '08_ruinberg.json')) as stream:
             graph = json.load(stream)
@@ -593,14 +762,18 @@ def parking_distance_checks():
                     yaw=yaw, speed=0., alive=True))
         for kwargs in ({}, {'actor_ids': (10,)}, {'allocation_seed': 49}):
             actual = spg_positions.assign_initial_positions('08_ruinberg', graph, states, **kwargs)
-            native_math._backend = None
-            reference = spg_positions.assign_initial_positions('08_ruinberg', graph, states, **kwargs)
-            native_math._backend = backend
-            assert actual == reference, (actual, reference)
-            assert actual[0], 'selection parity must exercise real plans'
+            assert actual[0], 'selection must exercise real plans'
+            vectors.check('ruinberg.%r' % (sorted(kwargs.items()),), actual)
             checks[0] += 1
+        # A rejected distance query makes no parking place reachable.
+        native_math._backend = None
+        plans, outcomes = spg_positions.assign_initial_positions('08_ruinberg', graph, states)
+        assert plans == {} and set(outcomes.values()) == set(
+            ['no_reachable_unreserved_sourced_cell']), outcomes
+        checks[0] += 1
     finally:
         native_math._backend, native_math._attempted = previous
+    vectors.finish()
 
 
 parking_distance_checks()

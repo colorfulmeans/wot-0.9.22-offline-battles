@@ -28,7 +28,7 @@ def snapshot(tick, health=100, x=0.0):
 class SnapshotDeltaTransportTests(unittest.TestCase):
     def test_replaced_candidate_diffs_against_completed_inflight_write(self):
         connection = _BlockingConnection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player._force_async_outbox = True
         try:
             self.assertTrue(player.offer_snapshot(snapshot(1)))
@@ -53,7 +53,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_reliable_full_rebases_in_actual_event_and_snapshot_order(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         self.assertTrue(player.send(snapshot(1)))
         player._force_async_outbox = True
         try:
@@ -82,7 +82,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_delayed_candidate_freezes_nested_caller_state(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player._force_async_outbox = True
         message = snapshot(1)
         expected = copy.deepcopy(message)
@@ -101,7 +101,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_failed_write_does_not_advance_baseline(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player.offer_snapshot(snapshot(1))
         baseline = player._snapshot_baseline
         connection.sendall = mock.Mock(side_effect=BrokenPipeError('closed'))
@@ -113,7 +113,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_lifecycle_barrier_forces_next_snapshot_full(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player.offer_snapshot(snapshot(1))
         player.send({'type': 'roster', 'round_id': 1})
         player.offer_snapshot(snapshot(2, health=75))
@@ -122,7 +122,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_delta_preserves_monotonic_wire_clock(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player.offer_snapshot(snapshot(5))
         second = snapshot(6, x=9)
         second['server_time_ms'] = 1
@@ -135,7 +135,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_cached_reliable_clock_is_clamped_after_newer_snapshot_write(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         older = {'type': 'events', 'round_id': 1, 'server_tick': 4,
                  'server_time_ms': 100, 'events': []}
         cached = player._serialize_message(older)
@@ -146,7 +146,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_metadata_budget_overflow_keeps_complete_state_and_connection(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         message = snapshot(1)
         message['padding'] = ''
         raw_size = len((json.dumps(message, separators=(',', ':')) + '\n').encode())
@@ -162,7 +162,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_invalid_local_actor_falls_back_without_killing_writer(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player.offer_snapshot(snapshot(1))
         invalid = snapshot(2)
         invalid['bots'][0]['id'] = None
@@ -174,7 +174,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_repair_resets_sparse_frontiers_after_older_inflight_write(self):
         connection = _BlockingConnection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player._force_async_outbox = True
         older = snapshot(1)
         older.update(bot_orders=[], bot_order_revision=7,
@@ -195,7 +195,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
 
     def test_page_prepared_before_repair_cannot_hide_missing_prefix(self):
         connection = _Connection()
-        player = server.Player(1, connection, ('127.0.0.1', 1))
+        player = server.Player(1, connection, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1')
         player.destructible_revision_sent = 80
         stale_page = snapshot(3)
         stale_page.update(destructibles=[{'revision': 81}],
@@ -234,7 +234,7 @@ class SnapshotDeltaTransportTests(unittest.TestCase):
         subsequent = connection.messages[repair_index:]
         self.assertTrue(any('bot_orders' in message for message in subsequent))
         self.assertTrue(any('destructibles' in message for message in subsequent))
-        stale = server.Player(player.player_id, _Connection(), ('127.0.0.1', 2))
+        stale = server.Player(player.player_id, _Connection(), ('127.0.0.1', 2), vehicle='ussr:R11_MS-1')
         self.assertFalse(state.request_snapshot_resync(stale))
 
 

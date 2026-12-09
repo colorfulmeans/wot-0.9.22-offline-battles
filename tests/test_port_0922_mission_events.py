@@ -94,7 +94,7 @@ class MissionEventConditionsTests(unittest.TestCase):
 
 class MissionEventReceiptTests(unittest.TestCase):
     def state(self, path=None):
-        state = BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', receipt_state_path=path, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build, state.phase = CLIENT_BUILD_0922, 'battle'
         state.tick = int((server.PREBATTLE_SECONDS + 60) * server.TICK_HZ)
         first = Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
@@ -128,7 +128,7 @@ class MissionEventReceiptTests(unittest.TestCase):
                 ['damage', 60000, 240, True, 100., True, None],
                 ['kill', 60000, 0, True, 100., True, True]], history)
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            restarted = BattleState(map_name='01_karelia', receipt_state_path=path, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, first.account_key)
             self.assertEqual(receipt, replay)
             self.assertEqual(1.125, replay['interactions'][0]['stun_duration'])
@@ -376,7 +376,7 @@ class SpotKillReceiptTests(MissionEventReceiptTests):
         for target_kind in ('player', 'bot'):
             with self.subTest(target_kind=target_kind):
                 state, spotter, target_player = self.state()
-                shooter = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+                shooter = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
                 state.players[3] = shooter
                 target = (target_kind, 2)
                 if target_kind == 'bot':
@@ -407,7 +407,7 @@ class SpotKillReceiptTests(MissionEventReceiptTests):
 
     def test_shooter_own_spot_suppresses_radio_kill_credit(self):
         state, spotter, target_player = self.state()
-        state.players[3] = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        state.players[3] = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         target = ('player', 2)
         state.player_spotted.update({1: {target}, 3: {target}})
         target_player.alive, target_player.health = False, 0
@@ -417,7 +417,7 @@ class SpotKillReceiptTests(MissionEventReceiptTests):
 
     def test_canonical_zero_hp_loss_kill_credits_received_sources_only(self):
         state, spotter, victim = self.state()
-        state.players[3] = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        state.players[3] = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         target = ('player', 2)
         # A crew knockout leaves positive hull HP, yet is a canonical kill.
         victim.alive, victim.health = False, 100
@@ -431,7 +431,7 @@ class SpotKillReceiptTests(MissionEventReceiptTests):
         # expires. The friendly kill path must not award it either.
         for team in (1, 2):
             state, spotter, victim = self.state()
-            state.players[3] = Player(3, _Socket(), ('127.0.0.1', 3), team=team)
+            state.players[3] = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=team)
             state.player_spotted[1] = {target}
             state.radio_assist_sources[(('player', 3), target)] = {('player', 1): float('inf')}
             state._record_damage(('player', 3), target, 20, {})

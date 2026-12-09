@@ -5,7 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
-from gui.mods.offline_lan_0922 import spotting, radio
+from gui.mods.offline_lan_0922 import spotting
 import test_port_0922_battle_runtime as fixtures
 from runtime_bundle_fixture import with_runtime
 
@@ -113,147 +113,6 @@ class LegacyDetectionPointsTests(unittest.TestCase):
         self.assertFalse(battle._spot_line_of_sight(observer, (446, 0, 0), descriptor))
 
 
-class LegacyRadioNetworkTests(unittest.TestCase):
-    def setUp(self):
-        self.net = radio.RadioNetwork()
-        self.a, self.b, self.c = ('human', 1), ('bot', 2), ('bot', 3)
-        self.enemy = ('bot', 4)
-        self.actors = {self.a: (1, (0, 0, 0), 200),
-                       self.b: (1, (350, 0, 0), 200),
-                       self.c: (1, (700, 0, 0), 200)}
-        self.net.configure(self.actors, 10)
-
-    def test_combined_ranges_share_direct_observation(self):
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 400})
-        self.assertEqual((10, True, {'x': 400}),
-                         self.net.contact(self.a, self.enemy, 10))
-
-    def test_contact_does_not_hop_through_an_intermediate_ally(self):
-        self.net.observe(self.c, self.enemy, 10, 10, {'x': 800})
-        self.assertTrue(self.net.connected(self.a, self.b))
-        self.assertTrue(self.net.connected(self.b, self.c))
-        self.assertTrue(self.net.contact(self.b, self.enemy, 10)[1])
-        self.assertEqual((0.0, False, None), self.net.contact(self.a, self.enemy, 10))
-
-    def test_lost_link_cannot_reuse_a_team_lease(self):
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 400})
-        self.assertTrue(self.net.contact(self.a, self.enemy, 10)[1])
-        self.actors[self.b] = (1, (800, 0, 0), 200)
-        self.net.configure(self.actors, 11)
-        self.assertEqual((0.0, False, None), self.net.contact(self.a, self.enemy, 11))
-        self.assertEqual(9, self.net.contact(self.b, self.enemy, 11)[0])
-
-    def test_missing_radios_do_not_create_full_team_visibility(self):
-        self.net.configure({self.a: (1, (0, 0, 0), 0),
-                            self.b: (1, (0, 0, 0), 0)}, 10)
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 400})
-        self.assertEqual(0, self.net.contact(self.a, self.enemy, 10)[0])
-        self.assertEqual(10, self.net.contact(self.b, self.enemy, 10)[0])
-        self.net.configure({self.a: (1, (0, 0, 0), 700),
-                            self.b: (1, (100, 0, 0), 0)}, 10)
-        self.assertFalse(self.net.connected(self.a, self.b))
-
-    def test_disconnected_observer_cannot_refresh_a_known_pose(self):
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 400})
-        self.net.observe(self.c, self.enemy, 12, 10, {'x': 999})
-        self.assertEqual((8, False, {'x': 400}),
-                         self.net.contact(self.a, self.enemy, 12))
-
-    def test_destroyed_observer_stops_reporting(self):
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 400})
-        del self.actors[self.b]
-        self.net.configure(self.actors, 11)
-        self.assertEqual(0, self.net.contact(self.a, self.enemy, 11)[0])
-
-    def test_other_team_cannot_receive(self):
-        self.actors[self.a] = (2, (0, 0, 0), 2000)
-        self.net.configure(self.actors, 10)
-        self.net.observe(self.b, self.enemy, 10, 10, {})
-        self.assertEqual(0, self.net.contact(self.a, self.enemy, 10)[0])
-
-    def test_relaying_boosts_allied_range_without_relaying_contacts(self):
-        self.net.configure({self.a: (1, (0, 0, 0), 100),
-                            self.b: (1, (215, 0, 0), 100),
-                            self.c: (1, (100, 0, 0), 100, 0.1)}, 10)
-        self.assertTrue(self.net.connected(self.a, self.b))
-        self.assertAlmostEqual(110.0, self.net.actors[self.a][2])
-        self.assertEqual(100, self.net.actors[self.c][2])
-
-    def test_shared_neighborhood_receipt_keeps_long_lease_and_first_tied_pose(self):
-        self.net.configure({self.a: (1, (0, 0, 0), 1000),
-                            self.b: (1, (10, 0, 0), 1000)}, 10)
-        self.net.observe(self.a, self.enemy, 10, 15, {'x': 1})
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 2})
-        first = next(iter(self.net.observations))
-        expected_pose = self.net.observations[first][self.enemy][2]
-        self.assertEqual((15, True, expected_pose),
-                         self.net.contact(self.a, self.enemy, 10))
-        self.assertEqual(self.net.contact(self.a, self.enemy, 10),
-                         self.net.contact(self.b, self.enemy, 10))
-        self.assertEqual(1, len(self.net.receipts[self.enemy]))
-        self.net.observe(self.b, self.enemy, 11, 10, {'x': 3})
-        self.assertEqual((14, True, {'x': 3}),
-                         self.net.contact(self.a, self.enemy, 11))
-
-    def test_same_time_update_refreshes_winning_pose_without_global_invalidation(self):
-        other_enemy = ('bot', 5)
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 1})
-        self.net.observe(self.b, other_enemy, 10, 10, {'x': 20})
-        self.net.contact(self.a, other_enemy, 10)
-        unrelated = next(iter(self.net.receipts[other_enemy].values()))
-        self.net.contact(self.a, self.enemy, 10)
-        self.net.observe(self.b, self.enemy, 10, 10, {'x': 2})
-        self.assertEqual((10, True, {'x': 2}),
-                         self.net.contact(self.a, self.enemy, 10))
-        self.assertIs(unrelated, next(iter(
-            self.net.receipts[other_enemy].values())))
-
-    def test_delayed_sample_rebuilds_latest_pose_and_freshness(self):
-        self.net.observe(self.a, self.enemy, 10, 10, {'x': 1})
-        self.net.observe(self.b, self.enemy, 10.4, 10, {'x': 2})
-        self.assertEqual((20.4 - 10.4, True, {'x': 2}),
-                         self.net.contact(self.a, self.enemy, 10.4))
-        self.net.observe(self.b, self.enemy, 9, 10, {'x': 3})
-        self.assertEqual((20.4 - 10.4, True, {'x': 1}),
-                         self.net.contact(self.a, self.enemy, 10.4))
-        self.assertEqual((20.4 - 10.6, False, {'x': 1}),
-                         self.net.contact(self.a, self.enemy, 10.6))
-
-    def test_hiding_freshest_observer_retains_other_direct_sample(self):
-        self.net.observe(self.a, self.enemy, 10, 15, {'x': 1})
-        self.net.observe(self.b, self.enemy, 10.2, 10, {'x': 2})
-        self.net.contact(self.a, self.enemy, 10.4)
-        self.net.hidden(self.b, self.enemy)
-        self.assertEqual((14.6, True, {'x': 2}),
-                         self.net.contact(self.a, self.enemy, 10.4))
-        receipt = next(iter(self.net.receipts[self.enemy].values()))
-        self.net.hidden(self.b, self.enemy)
-        self.assertIs(receipt, next(iter(self.net.receipts[self.enemy].values())))
-        self.net.hidden(self.a, self.enemy)
-        self.assertEqual((14.6, False, {'x': 2}),
-                         self.net.contact(self.a, self.enemy, 10.4))
-
-    def test_expired_lease_does_not_supply_pose_or_freshness(self):
-        self.net.observe(self.a, self.enemy, 10, 15, {'x': 1})
-        self.net.observe(self.b, self.enemy, 11, 0.1, {'x': 2})
-        self.assertEqual((13.8, False, {'x': 1}),
-                         self.net.contact(self.a, self.enemy, 11.2))
-        self.assertEqual((0.0, False, None),
-                         self.net.contact(self.a, self.enemy, 25))
-
-    def test_new_observer_recomputes_equal_time_dictionary_winner(self):
-        actors = dict((('bot', index), (1, (index, 0, 0), 1000))
-                      for index in range(1, 40))
-        self.net.configure(actors, 10)
-        recipient = ('bot', 1)
-        for observer in actors:
-            self.net.observe(observer, self.enemy, 10, 10,
-                             {'x': observer[1]})
-            winner = next(iter(self.net.observations))
-            self.assertEqual((10, True, {'x': winner[1]}),
-                             self.net.contact(recipient, self.enemy, 10))
-
-
 class ClientRadioPresentationTests(unittest.TestCase):
     def battle(self):
         runtime = fixtures._runtime()
@@ -284,16 +143,13 @@ class ClientRadioPresentationTests(unittest.TestCase):
         battle._apply_team_observation(message, 11.0)
         self.assertEqual(11.0, battle._records['bot:9']['radio_spot_until'])
 
-    def test_old_message_without_radio_data_only_preserves_self_spot(self):
+    def test_a_contact_without_radio_recipients_is_ignored(self):
         battle = self.battle()
-        contact = self.contact()
+        contact = self.contact(visible_by_player_ids=[1])
         del contact['radio_recipients']
         message = {'type': 'bot_observation', 'contacts': [contact]}
         battle._apply_team_observation(message, 10.0)
-        self.assertEqual(10.0, battle._records['bot:9']['radio_spot_until'])
-        contact['visible_by_player_ids'] = [1]
-        battle._apply_team_observation(message, 11.0)
-        self.assertEqual(21.0, battle._records['bot:9']['radio_spot_until'])
+        self.assertEqual(0.0, battle._records['bot:9']['radio_spot_until'])
 
     def test_empty_radio_links_clear_prior_ally_minimap_knowledge(self):
         battle = self.battle()

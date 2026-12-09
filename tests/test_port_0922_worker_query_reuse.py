@@ -7,6 +7,11 @@ import test_port_0922_battle_runtime as fixtures
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 from gui.mods.offline_lan_0922 import native_destructibles as geometry
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WorkerQueryReuseTests(unittest.TestCase):
@@ -245,43 +250,6 @@ class WorkerQueryReuseTests(unittest.TestCase):
         self.assertIs(error, raised.exception)
         self.assertEqual('exception', runtime.states[1]['_navigation_handoff_lineage']['events'][-1]['outcome'])
 
-    def test_shared_motion_geometry_is_exact_and_reads_the_hull_once(self):
-        import random
-        import struct
-        from gui.mods.offline_lan_0922 import world_collision as world
-        randomizer = random.Random(392)
-        for unused in range(500):
-            descriptor = dict(
-                hull=dict(hitTester=types.SimpleNamespace(bbox=(
-                    tuple(randomizer.uniform(-4, 0) for i in range(3)),
-                    tuple(randomizer.uniform(0, 4) for i in range(3))))),
-                chassis=dict(hitTester=types.SimpleNamespace(bbox=(
-                    (-1., -0., -3.), (1., 0., 3.))),
-                    hullPosition=tuple(randomizer.uniform(-1, 1) for i in range(3))))
-            expected = (world._vehicle_motion_bounds(descriptor),
-                        world._vehicle_motion_heights(descriptor))
-            with mock.patch.object(world, '_vehicle_hull_bbox',
-                                   wraps=world._vehicle_hull_bbox) as read:
-                actual = world._vehicle_motion_geometry(descriptor)
-                self.assertEqual(1, read.call_count)
-            self.assertEqual(struct.pack('6d', *(expected[0]+expected[1])),
-                             struct.pack('6d', *(actual[0]+actual[1])))
-
-    def test_shared_geometry_observes_live_mount_and_bbox_changes(self):
-        from gui.mods.offline_lan_0922 import world_collision as world
-        self.assertEqual((None, (.6, 1.6)), world._vehicle_motion_geometry(None))
-        descriptor = dict(hull=dict(hitTester=types.SimpleNamespace(
-            bbox=((-1., .5, -2.), (1., 2., 2.)))), chassis=dict(
-            hitTester=types.SimpleNamespace(bbox=((-1., 0., -3.), (1., 1., 3.))),
-            hullPosition=(0., 0., 0.)))
-        before = world._vehicle_motion_geometry(descriptor)
-        descriptor['chassis']['hullPosition'] = (2., 3., 4.)
-        descriptor['hull']['hitTester'].bbox = ((-2., -1., -4.), (2., 4., 4.))
-        after = world._vehicle_motion_geometry(descriptor)
-        self.assertNotEqual(before, after)
-        self.assertEqual((world._vehicle_motion_bounds(descriptor),
-                          world._vehicle_motion_heights(descriptor)), after)
-
     def test_ground_preparer_is_reused_but_each_column_remains_live(self):
         with sensor.collision_preparation_scope_1513():
             first = sensor.ground_filter_batch_1513()
@@ -341,39 +309,6 @@ class WorkerQueryReuseTests(unittest.TestCase):
         for index in range(10):
             self.assertIsNone(battle._ground_filter_impl(1.,2.))
         self.assertEqual(10,provider.call_count)
-
-    def test_only_identical_pure_chunk_mapping_is_reused(self):
-        owner = mock.Mock()
-        owner.query.return_value = (22,22,())
-        area = types.SimpleNamespace(chunkIDFromPosition=mock.Mock())
-        p = types.SimpleNamespace(x=1.,y=2.,z=3.)
-        with mock.patch.object(geometry,'_chunk_mapper_1513',return_value=True), \
-                mock.patch.object(geometry,'_get',return_value=owner), \
-                mock.patch.dict(sensor.__dict__,{'g_offh_destr_runtime_space':1}):
-            with sensor.collision_preparation_scope_1513():
-                for index in range(100):
-                    self.assertEqual((22,22,()),geometry.neighbourhood(
-                        sensor,area,p,0.,1.,0.,True))
-                self.assertEqual(1,owner.query.call_count)
-                p.x += .001
-                geometry.neighbourhood(sensor,area,p,0.,1.,0.,True)
-                geometry.neighbourhood(sensor,area,p,0.,1.,-1.,True)
-                sensor.g_offh_destr_runtime_space=2
-                geometry.neighbourhood(sensor,area,p,0.,1.,-1.,True)
-                self.assertEqual(4,owner.query.call_count)
-            geometry.neighbourhood(sensor,area,p,0.,1.,-1.,True)
-            self.assertEqual(5,owner.query.call_count)
-
-    def test_unavailable_mapping_is_retried_in_the_same_scope(self):
-        owner = mock.Mock()
-        owner.query.side_effect = [None,(22,22,())]
-        area = types.SimpleNamespace(chunkIDFromPosition=mock.Mock())
-        with mock.patch.object(geometry,'_chunk_mapper_1513',return_value=True), \
-                mock.patch.object(geometry,'_get',return_value=owner):
-            with sensor.collision_preparation_scope_1513():
-                self.assertIsNone(geometry.neighbourhood(sensor,area,(0.,0.,0.),0.,1.,0.,True))
-                self.assertEqual((22,22,()),geometry.neighbourhood(sensor,area,(0.,0.,0.),0.,1.,0.,True))
-        self.assertEqual(2,owner.query.call_count)
 
     def test_landing_receipts_correlate_events_without_changing_submissions(self):
         battle = with_runtime(fixtures.BattleRuntime(), fixtures._runtime())

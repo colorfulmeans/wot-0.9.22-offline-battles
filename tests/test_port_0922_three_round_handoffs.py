@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
+import native_host
 
 
 class RecordedHandoffTests(unittest.TestCase):
@@ -14,7 +15,7 @@ class RecordedHandoffTests(unittest.TestCase):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
-        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.runtime.adapter = harness._installed_adapter(self.runtime)
 
     def occupied_emil(self, cache_until=0.):
@@ -125,7 +126,7 @@ class RecordedHandoffTests(unittest.TestCase):
                 runtime, grid, _, _ = self.occupied_emil()
                 key = (grid.cell_for(goal), False)
                 runtime.navigator.bot_states[actor] = dict(replan_generation=1)
-                own = runtime.states[actor] = dict(id=actor, team=2,
+                own = runtime.states[actor] = dict(id=actor, team=2, half_length=3.5, half_width=1.7,
                     route=dict(id='class_td_city', waypoints=[(goal[0], goal[2], False)] * (index + 1)
                                + [(following[0], following[2], False)]),
                     _occupied_route_leg=(key, bypass, dict(epoch=(0, 1), phase='active')),
@@ -137,7 +138,7 @@ class RecordedHandoffTests(unittest.TestCase):
                 order = dict(combat_mode='route', route_id='class_td_city', route_index=index,
                              route_join=True, route_anchor=(goal[0], 0., goal[2] - 50.))
                 start = (bypass[0], 0., bypass[2] - 10.)
-                decision = dict(speed=0., yaw=0., now=120.)
+                decision = dict(speed=0., yaw=0., now=120., half_length=3.5, half_width=1.7)
                 self.assertEqual(bypass, runtime._navigation_target_impl(actor, start, goal, order, decision))
                 self.assertEqual(['cached_result'], [r['reason'] for r in own['_occupied_route_bypass_observations']])
 
@@ -210,7 +211,9 @@ class RecordedHandoffTests(unittest.TestCase):
             _baked_index=lambda cell:None,static_hull_revision=0)
         runtime.navigator=harness._NavigatorStandIn(grid=grid,bot_segment_penalized=lambda *args:True)
         state={'id':10,'_occupied_route_targets':{(grid.cell_for(b),True):(400.,a,True)},
-               '_occupied_route_leg':((grid.cell_for(b),True),a)}
+               '_occupied_route_leg':((grid.cell_for(b),True),a),
+               'half_length':3.5,'half_width':1.7,
+               'collision_shape':bot_descriptor_resolvers.SHAPE}
         runtime.states[10]=state
         self.assertIsNone(runtime._occupied_route_target(10,p,b,317.936,True))
         self.assertEqual('active_private_refusal',state['_occupied_route_refusal']['reason'])
@@ -298,7 +301,9 @@ class RecordedHandoffTests(unittest.TestCase):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         adapter=BotAdapter('04_himmelsdorf',1)
         bot=7
-        state=dict(id=bot,slot=1,team=1,x=0.,y=0.,z=0.,yaw=0.,speed=0.,dt=.2)
+        state=dict(id=bot,slot=1,team=1,x=0.,y=0.,z=0.,yaw=0.,speed=0.,dt=.2,
+                   half_length=3.5,half_width=1.7,
+                   collision_shape=bot_descriptor_resolvers.SHAPE)
         driver_state=adapter.driver._state(bot,1,(0.,0.,0.))
         driver_state['traffic_waiting']=True
         order=dict(combat_mode='route',move_position=(0.,0.,20.))

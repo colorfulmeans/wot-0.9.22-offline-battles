@@ -413,7 +413,7 @@ void Store::completed(const PairKey &p) {
   backfill();
 }
 void Store::begin(const TickToken &token, const std::vector<ActorKey> &order,
-                  int budget, bool asynchronous, bool humans, double now) {
+                  int budget, bool humans, double now) {
   const bool continuing_frame = frame_open_;
   if (token_.generation &&
       ((token.generation != token_.generation) ||
@@ -424,8 +424,7 @@ void Store::begin(const TickToken &token, const std::vector<ActorKey> &order,
   actor_order_ = order;
   if (!continuing_frame) {
     budget_ = std::max(0, budget);
-    prepare_budget_ = asynchronous ? budget_ : 0;
-    asynchronous_ = asynchronous;
+    prepare_budget_ = budget_;
   }
   events_.clear();
   frame_open_ = true;
@@ -549,7 +548,7 @@ void Store::begin(const TickToken &token, const std::vector<ActorKey> &order,
   query_order_.clear();
   prepare_order_.clear();
   for (const auto &p : order_) {
-    if (asynchronous_ && !inflight_.count(p))
+    if (!inflight_.count(p))
       prepare_order_.push_back(p);
     else
       query_order_.push_back(p);
@@ -584,7 +583,7 @@ bool Store::visible(const ActorKey &skey, const ActorKey &tkey,
   if (!changed && c != visibility_.end() &&
       c->second.fire_sequence == t.sample.fire_sequence &&
       now_ - c->second.sampled_at < 1. / 6.) {
-    sampled = asynchronous_ ? std::min(now_, c->second.sampled_at) : now_;
+    sampled = std::min(now_, c->second.sampled_at);
     return c->second.detected;
   }
   double dist = distance(s.sample.pose.position, t.sample.pose.position);
@@ -657,8 +656,6 @@ bool Store::visible(const ActorKey &skey, const ActorKey &tkey,
     for (std::size_t i = 0; i < 256; ++i)
       visibility_.erase(old[i].second);
   }
-  if (!asynchronous_)
-    sampled = now_;
   return value;
 }
 std::vector<Contact> Store::contacts(const ActorKey &source,
@@ -736,15 +733,6 @@ void Store::observe_humans(const SightProbe &probe) {
 std::vector<Observation> Store::take_observations() {
   auto result = std::move(events_);
   events_.clear();
-  return result;
-}
-std::vector<TeamContact> Store::team_contacts() const {
-  std::vector<TeamContact> result;
-  for (const auto &row : team_spots_)
-    if (row.second.deadline > now_)
-      result.push_back({row.first.first, row.first.second,
-                        std::min(14., row.second.deadline - now_),
-                        row.second.pose});
   return result;
 }
 void Store::finish() {

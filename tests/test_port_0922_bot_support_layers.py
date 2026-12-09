@@ -8,6 +8,10 @@ from unittest import mock
 
 import test_port_0922_battle_runtime as fixture
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class BotSupportLayerTests(unittest.TestCase):

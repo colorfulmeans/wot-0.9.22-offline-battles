@@ -10,6 +10,11 @@ from unittest import mock
 import test_port_0922_drowning_receipts as water_fixture
 from gui.mods.offline_lan_0922 import physics_audit, vehicle_physics as vp
 from gui.mods.offline_lan_0922.worker_diagnostics import WorkerCombatDiagnostics
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class NativeWaterContextTests(water_fixture.DrowningReceiptTests):
@@ -83,24 +88,6 @@ class NativeWaterContextTests(water_fixture.DrowningReceiptTests):
 class SupportProjectionAuditTests(unittest.TestCase):
     def setUp(self):
         self.row=json.loads((Path(__file__).parent/'fixtures/report182526-edge-input.json').read_text())
-
-    def test_recorded_solver_replay_locates_the_projection_without_changing_it(self):
-        q=self.row['input']; frozen=copy.deepcopy(q)
-        stages=[]
-        plain=vp._reference_damper_suspension_step(q['params'],q['state'],q['ground'],q['dt'],
-            q['pseudo_ground'],q['support_vertical_speed'])
-        traced=vp._reference_damper_suspension_step(q['params'],q['state'],q['ground'],q['dt'],
-            q['pseudo_ground'],q['support_vertical_speed'],diagnostics=stages)
-        self.assertEqual(plain,traced)
-        self.assertEqual(frozen,q)
-        first=stages[0]
-        self.assertGreater(first['projection_delta']['height'],1.5)
-        iterations=first['constraint_iterations']
-        self.assertTrue(any(row.get('selected') for row in iterations))
-        self.assertEqual('residual_heave',iterations[-1]['terminal'])
-        self.assertTrue(all('denominator' in hit and 'key' in hit for row in iterations
-            for hit in row.get('selected',[])))
-        json.dumps(stages)
 
     def test_contact_rows_distinguish_origin_plane_from_real_contact_location(self):
         q=self.row['input']

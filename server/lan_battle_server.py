@@ -2207,8 +2207,8 @@ class Player(_EndpointSendMixin):
     player_id: int
     conn: socket.socket
     address: Tuple[str, int]
+    vehicle: str
     name: str = "Player"
-    vehicle: str = "ussr:R11_MS-1"
     team: int = 1
     slot: int = 0
     requested_team: Optional[int] = None
@@ -2382,20 +2382,16 @@ class SimulationWorker(_EndpointSendMixin):
 
 class BattleState:
     def __init__(self, map_name=DEFAULT_MAP, max_players=30, clock=None,
-                 team_size=15,
-                 receipt_state_path=None, team1_size=None, team2_size=None,
+                 receipt_state_path=None,
                  bot_tier_mode='random', bot_lineup=None,
-                 bot_skill_mode=None, *, bot_excluded_vehicles, bot_tactics_path):
+                 bot_skill_mode=None, *, team1_size, team2_size,
+                 bot_excluded_vehicles, bot_tactics_path):
         self.map_option = map_name
         self.map_name = self._choose_map()
         self.client_build = None
         self.max_players = max(1, min(int(max_players), 30))
-        legacy_team_size = _team_capacity(team_size, "team_size")
-        team1_size = (legacy_team_size if team1_size is None else
-                      _team_capacity(team1_size, "team1_size"))
-        team2_size = (legacy_team_size if team2_size is None else
-                      _team_capacity(team2_size, "team2_size"))
-        self.team_sizes = {1: team1_size, 2: team2_size}
+        self.team_sizes = {1: _team_capacity(team1_size, "team1_size"),
+                           2: _team_capacity(team2_size, "team2_size")}
         self.team_classes = bot_tactics.team_class_choices(sizes=self.team_sizes)
         self.team_class_notice = None
         self.last_bot_class_error = None
@@ -2482,7 +2478,6 @@ class BattleState:
         self.human_ram_probe_requests = {}
         self.human_ram_retired_probe_pairs = OrderedDict()
         self.human_ram_probe_fingerprints = OrderedDict()
-        self._reward_tier_cache = {}
         self.vehicle_statistics = {}
         self._piercing_series_runs = {}
         self.vehicle_end_ticks = {}
@@ -3112,6 +3107,12 @@ class BattleState:
                     hello.get("max_health"), 1, 100000)
             except (TypeError, ValueError, OverflowError):
                 return None, "invalid_max_health"
+            # Every tier is read from the pinned #1513 table, so a hello
+            # whose vehicle it does not list, or that names none, cannot
+            # join.
+            vehicle = _safe_vehicle(hello.get("vehicle"), "")
+            if vehicle not in credit_coefficients.VEHICLE_TIERS:
+                return None, "invalid_vehicle"
             connected_players = [
                 participant for participant in self.players.values()
                 if participant.connected]
@@ -3158,8 +3159,7 @@ class BattleState:
                 conn=conn,
                 address=address,
                 name=self._unique_name(hello.get("name"), address, player_id),
-                vehicle=_safe_vehicle(
-                    hello.get("vehicle"), "ussr:R11_MS-1"),
+                vehicle=vehicle,
                 team=team,
                 slot=slot,
                 requested_team=requested_team,
@@ -3474,7 +3474,9 @@ class BattleState:
                     message.get("max_health"), 1, 100000)
             except (TypeError, ValueError, OverflowError):
                 return False
-            vehicle = _safe_vehicle(message.get("vehicle"), player.vehicle)
+            vehicle = _safe_vehicle(message.get("vehicle"), "")
+            if vehicle not in credit_coefficients.VEHICLE_TIERS:
+                return False
             try:
                 outfits = _validated_outfits(message.get("outfits"))
                 marks_on_gun = _validated_marks_on_gun(
@@ -3770,7 +3772,6 @@ class BattleState:
         self.human_ram_probe_requests = {}
         self.human_ram_retired_probe_pairs = OrderedDict()
         self.human_ram_probe_fingerprints = OrderedDict()
-        self._reward_tier_cache = {}
         self.vehicle_statistics = {}
         self._piercing_series_runs = {}
         self.vehicle_end_ticks = {}
@@ -3921,9 +3922,13 @@ class BattleState:
                     for participant in self.players.values()
                     if participant.connected):
                 return None, "invalid_effective_params"
+            # The host's client publishes its eligible-vehicle catalogue on
+            # connection. Bot pools and classes need it.
+            host_catalog = self.vehicle_catalogs.get(self.host_player_id)
+            if not host_catalog:
+                return None, "vehicle_catalog_missing"
             if self.bot_lineup:
-                allowed_names = _bot_lineup_allowed_names(
-                    self.vehicle_catalogs.get(self.host_player_id))
+                allowed_names = _bot_lineup_allowed_names(host_catalog)
                 if any(
                         raw["vehicle"] not in allowed_names
                         for raw in self.bot_lineup if "vehicle" in raw):
@@ -3938,12 +3943,13 @@ class BattleState:
             if battle_mode=='regular' or training_bots:
                 from gui.mods.offline_lan_0922 import team_class_policy as policy
                 from gui.mods.offline_lan_0922.bot_fitting_data import CLASSES
-                catalog=self.vehicle_catalogs.get(self.host_player_id) or ()
+                catalog=host_catalog
+                pinned_tiers=credit_coefficients.VEHICLE_TIERS
                 allowed_names=_bot_lineup_allowed_names(catalog)-set(self.bot_excluded_vehicles)
                 host=self.players[self.host_player_id]
-                host_tier=next((r['level'] for r in catalog if r.get('name')==host.vehicle),1)
+                host_tier=pinned_tiers[host.vehicle]
                 pool=[r for r in catalog if r.get('name') in allowed_names and
-                      lineup_rules.vehicle_in_bot_tier_mode(host_tier,r.get('level',1),self.bot_tier_mode)]
+                      lineup_rules.vehicle_in_bot_tier_mode(host_tier,pinned_tiers[r['name']],self.bot_tier_mode)]
                 occupied = {(side, slot) for participant, side, slot in assignment_plan}
                 slot_tiers = []
                 for row in self.bot_lineup:
@@ -3955,7 +3961,7 @@ class BattleState:
                     if (row.get('enabled') and not row.get('vehicle') and
                             (row['team'], row['slot']) not in occupied and
                             (row.get('nation') or row.get('vehicle_class'))):
-                        slot_tiers.append([candidate.get('level', 1) for candidate in pool
+                        slot_tiers.append([pinned_tiers[candidate['name']] for candidate in pool
                                            if lineup_slots.matches(row, candidate)])
                 # The worker reserves every connected human's tier/class, even
                 # in a mixed-tier room outside the host's ordinary tier band.
@@ -3970,12 +3976,12 @@ class BattleState:
                     row=self.team_classes[str(side)]
                     needed.update(policy.required(row,pinned))
                     if automatic and not row['random']:groups.append([tag for tag in bot_tactics.CLASSES if row[tag]])
-                human_tiers=[next((r['level'] for r in catalog if r.get('name')==p.vehicle),host_tier)
+                human_tiers=[pinned_tiers[p.vehicle]
                              for p,side,slot in assignment_plan]
                 proposed=lineup_rules.bot_match_tiers(host_tier,self.bot_tier_mode,
-                    available_tiers=[r.get('level',1) for r in pool],required_tiers=human_tiers)
+                    available_tiers=[pinned_tiers[r['name']] for r in pool],required_tiers=human_tiers)
                 proposed=tuple(sorted(set(proposed)|set(human_tiers)))
-                tiers=policy.matching_tiers([(r.get('level',1),CLASSES.get(r['name']) or lineup_rules.vehicle_match_class(r)) for r in pool],
+                tiers=policy.matching_tiers([(pinned_tiers[r['name']],CLASSES.get(r['name']) or lineup_rules.vehicle_match_class(r)) for r in pool],
                     needed,human_tiers,proposed,self.bot_tier_mode=='random',groups,slot_tiers)
                 if tiers is None:
                     if slot_tiers:
@@ -3996,10 +4002,7 @@ class BattleState:
                     row=self.team_classes[str(team)]
                     automatic,pinned,human_spgs=self._class_context(team,assignment_plan)
                     quota=policy.artillery_limit(self.team_sizes[team],human_spgs,pinned.count('SPG'),row)
-                    classes=set(CLASSES.get(r['name']) or lineup_rules.vehicle_match_class(r) for r in pool if r.get('level',1) in (tiers or ()))
-                    # Legacy probes without a native catalog can still use the
-                    # default random mode; explicit guarantees require evidence.
-                    if row['random'] and not catalog:continue
+                    classes=set(CLASSES.get(r['name']) or lineup_rules.vehicle_match_class(r) for r in pool if pinned_tiers[r['name']] in (tiers or ()))
                     reason=policy.validate(row,automatic,pinned,classes,quota)
                     if reason:
                         self.last_bot_class_error=dict(team=team,reason=reason,
@@ -4126,12 +4129,6 @@ class BattleState:
         """Retain receipt identity after a participant disconnects."""
         frozen = {}
         for participant in players:
-            tier = 1
-            for row in self.vehicle_catalogs.get(
-                    participant.player_id, ()):
-                if row.get("name") == participant.vehicle:
-                    tier = max(1, min(10, int(row.get("level", 1))))
-                    break
             frozen[participant.account_key] = {
                 "player_id": int(participant.player_id),
                 "account_key": participant.account_key,
@@ -4139,7 +4136,8 @@ class BattleState:
                 "vehicle": participant.vehicle,
                 "vehicle_compact_descr": participant.vehicle_compact_descr,
                 "vehicle_outfits": copy.deepcopy(participant.outfits),
-                "vehicle_tier": tier,
+                "vehicle_tier": credit_coefficients.VEHICLE_TIERS[
+                    participant.vehicle],
                 "team": int(participant.team),
                 "alive": bool(participant.alive),
                 "health": int(participant.health),
@@ -4185,12 +4183,8 @@ class BattleState:
                         "not an object" % (player_id, index))
                     return False
                 name = _safe_vehicle(raw.get("name"), "")
-                try:
-                    level = int(raw.get("level"))
-                except (TypeError, ValueError):
-                    level = 0
                 tags = raw.get("tags")
-                if (not name or name in seen or not 1 <= level <= 10 or
+                if (not name or name in seen or
                         not isinstance(tags, list) or len(tags) > 32):
                     _server_log(
                         "DESCRIPTOR CATALOG rejected id=%d row=%d: %r" % (
@@ -4198,7 +4192,7 @@ class BattleState:
                     return False
                 seen.add(name)
                 catalog.append({
-                    "name": name, "level": level,
+                    "name": name,
                     "tags": tuple(sorted(str(tag)[:32] for tag in tags)),
                 })
             self.vehicle_catalogs[player_id] = tuple(catalog)
@@ -5027,12 +5021,15 @@ class BattleState:
                 except bot_tactics.TacticsError:
                     self.last_bot_manifest_reject_code='invalid_bot_profile'
                     return False
+                vehicle = _safe_vehicle(raw.get("vehicle"), "")
+                if not vehicle:
+                    return False
                 entry = {
                     "id": bot_id,
                     "team": identity["team"],
                     "slot": identity["slot"],
                     "name": identity["name"],
-                    "vehicle": _safe_vehicle(raw.get("vehicle"), "ussr:R11_MS-1"),
+                    "vehicle": vehicle,
                     "max_health": max_health,
                     "health": health,
                     "profile": clean_profile,
@@ -5059,12 +5056,8 @@ class BattleState:
                         entry['stack_mass'] = _bounded_float(raw['stack_mass'],1.0,1000000.0)
                     except (TypeError,ValueError,OverflowError):
                         return False
-                previous = next((item for item in self.bot_manifest
-                    if item['id'] == bot_id and
-                    item['vehicle'] == entry['vehicle']), None)
-                entry['vehicle_tier'] = (previous['vehicle_tier']
-                    if previous is not None and 'vehicle_tier' in previous else
-                    self._result_vehicle_tier(entry['vehicle']))
+                entry['vehicle_tier'] = credit_coefficients.VEHICLE_TIERS[
+                    entry['vehicle']]
                 if raw['skill'] not in bot_gunnery.SKILL_TIERS:
                     return False
                 # Keep the worker's resolved tier on canonical identity;
@@ -5521,6 +5514,8 @@ class BattleState:
                             "visible_by_player_ids"), (list, tuple)) or
                         not isinstance(contact.get(
                             "shootable_by_bot_ids"), (list, tuple)) or
+                        not isinstance(contact.get(
+                            "radio_recipients"), (list, tuple)) or
                         len(contact.get("visible_by_bot_ids")) >
                         len(known_bots) or
                         len(contact.get("visible_by_player_ids")) >
@@ -5568,21 +5563,20 @@ class BattleState:
                         (not contact['visible'] and
                          contact["shootable_by_bot_ids"])):
                     return False
-                if "radio_recipients" in contact:
-                    try:
-                        contact["radio_recipients"] = self._validated_radio_rows(
-                            contact["radio_recipients"], radio_actors,
-                            observing_team, max_duration=time_left, with_sources=True)
-                    except (ValueError, TypeError):
-                        return False
-                    result_target = ("player" if target_kind == "human" else "bot", target_id)
-                    for recipient in contact["radio_recipients"]:
-                        receiver = ("player" if recipient["kind"] == "human" else "bot",
-                                    recipient["id"])
-                        assist_sources[(receiver, result_target)] = {
-                            ("player" if source["kind"] == "human" else "bot", source["id"]):
-                            source["time_left"]
-                            for source in recipient.get("sources", ())}
+                try:
+                    contact["radio_recipients"] = self._validated_radio_rows(
+                        contact["radio_recipients"], radio_actors,
+                        observing_team, max_duration=time_left, with_sources=True)
+                except (ValueError, TypeError):
+                    return False
+                result_target = ("player" if target_kind == "human" else "bot", target_id)
+                for recipient in contact["radio_recipients"]:
+                    receiver = ("player" if recipient["kind"] == "human" else "bot",
+                                recipient["id"])
+                    assist_sources[(receiver, result_target)] = {
+                        ("player" if source["kind"] == "human" else "bot", source["id"]):
+                        source["time_left"]
+                        for source in recipient.get("sources", ())}
                 bot_observer_ids = []
                 for raw_bot_id in contact.get("visible_by_bot_ids"):
                     try:
@@ -5638,11 +5632,10 @@ class BattleState:
                         stale_observation = True
                 shooter_ids = [bot_id for bot_id in shooter_ids
                                if known_bots[bot_id].get("alive")]
-                if "radio_recipients" in contact:
-                    radio_bots = {row["id"] for row in contact["radio_recipients"]
-                                  if row["kind"] == "bot"}
-                    shooter_ids = [identity for identity in shooter_ids
-                                   if identity in radio_bots]
+                radio_bots = {row["id"] for row in contact["radio_recipients"]
+                              if row["kind"] == "bot"}
+                shooter_ids = [identity for identity in shooter_ids
+                               if identity in radio_bots]
                 contact["shootable_by_bot_ids"] = sorted(shooter_ids)
                 pending_ids = set()
                 raw_pending = contact.get("pending_lane_by_bot_ids")
@@ -5656,7 +5649,7 @@ class BattleState:
                         if (pending_bot is not None and pending_bot.get("alive") and
                                 int(pending_bot.get("team", 0)) == observing_team and
                                 pending_id not in shooter_ids and
-                                ("radio_recipients" not in contact or pending_id in radio_bots)):
+                                pending_id in radio_bots):
                             pending_ids.add(pending_id)
                 contact["pending_lane_by_bot_ids"] = sorted(pending_ids)
                 fresh = bool(bot_observer_ids or observer_ids)
@@ -6618,7 +6611,7 @@ class BattleState:
             "team": int(identity["team"]),
             "slot": int(identity["slot"]),
             "name": identity["name"],
-            "vehicle": identity.get("vehicle", "ussr:R11_MS-1"),
+            "vehicle": identity["vehicle"],
             "world_pose": bool(raw.get(
                 "world_pose", (previous or {}).get("world_pose", True))),
             "x": round(_clamp(_finite_float(raw.get("x")), -2000.0, 2000.0), 4),
@@ -7056,7 +7049,7 @@ class BattleState:
             "team": int(identity["team"]),
             "slot": int(identity["slot"]),
             "name": identity["name"],
-            "vehicle": identity.get("vehicle", "ussr:R11_MS-1"),
+            "vehicle": identity["vehicle"],
             "max_health": max_health,
             "health": health,
             "alive": bool(raw["alive"]) and health > 0,
@@ -10974,18 +10967,6 @@ class BattleState:
                 return tag
         return ""
 
-    def _achievement_vehicle_tier(self, vehicle):
-        """Return a catalogued tier, or 0 when this client never listed it.
-
-        ``_result_vehicle_tier`` defaults an unknown vehicle to tier 1 so
-        rewards stay bounded.  A medal must not read that guess as a real
-        tier, or every kill would look like a higher-tier kill.
-        """
-        entry = self._catalogued_vehicle(vehicle)
-        if entry is None:
-            return 0
-        return max(1, min(10, int(entry.get("level", 1))))
-
     def _achievement_actor_rows(self, winner, public_results):
         """Project frozen public rows plus round state into award inputs."""
         kills_by_actor = {}
@@ -10998,7 +10979,7 @@ class BattleState:
         def described(identity):
             if identity not in tiers:
                 vehicle = vehicles.get(identity, "")
-                tiers[identity] = self._achievement_vehicle_tier(vehicle)
+                tiers[identity] = credit_coefficients.VEHICLE_TIERS[vehicle]
                 classes[identity] = self._result_vehicle_class(vehicle)
             return tiers[identity], classes[identity]
 
@@ -11107,19 +11088,6 @@ class BattleState:
                 return max(1, int(entry.get("max_health", 1) or 1))
         return 1
 
-    def _result_vehicle_tier(self, vehicle, preferred_player_id=None):
-        catalog_ids = []
-        if preferred_player_id is not None:
-            catalog_ids.append(int(preferred_player_id))
-        catalog_ids.extend(sorted(
-            player_id for player_id in self.vehicle_catalogs
-            if player_id not in catalog_ids))
-        for player_id in catalog_ids:
-            for entry in self.vehicle_catalogs.get(player_id, ()):
-                if entry.get("name") == vehicle:
-                    return max(1, min(10, int(entry.get("level", 1))))
-        return 1
-
     def _actor_vehicle_name(self, kind, vehicle_id):
         """Return one actor's vehicle type name from authoritative state."""
         try:
@@ -11189,17 +11157,8 @@ class BattleState:
             participant = self._frozen_player_participant(identity[1])
             if participant is not None and participant.get('vehicle_tier'):
                 return int(participant['vehicle_tier'])
-        if name in credit_coefficients.VEHICLE_TIERS:
-            return credit_coefficients.VEHICLE_TIERS[name]
-        cache = self.__dict__.setdefault('_reward_tier_cache', {})
-        if name not in cache:
-            tier = self._result_vehicle_tier(name)
-            # A catalogue can arrive after a room is created; do not cache an
-            # unknown type as tier I before a donor has published its identity.
-            if tier != 1:
-                cache[name] = tier
-            return tier
-        return cache[name]
+        # The pinned #1513 tiers name every vehicle a battle can contain.
+        return credit_coefficients.VEHICLE_TIERS[name]
 
     def _reward_weight(self, actor, target):
         return tier_weight(self._reward_tier(actor), self._reward_tier(target))
@@ -11343,8 +11302,8 @@ class BattleState:
                     "account_key": player.account_key,
                     "name": player.name,
                     "vehicle": player.vehicle,
-                    "vehicle_tier": self._result_vehicle_tier(
-                        player.vehicle, player.player_id),
+                    "vehicle_tier": credit_coefficients.VEHICLE_TIERS[
+                        player.vehicle],
                     "team": int(player.team),
                     "alive": bool(player.alive),
                     "health": int(player.health),
@@ -15526,7 +15485,7 @@ class BattleState:
                 for order in self.bot_orders.get('orders', ()):
                     attempt = order.get('route_attempt') or {}
                     if attempt.get('action') in ('skip_parking', 'skip_gate',
-                                                 'switch_route', 'no_alternative',
+                                                 'no_alternative',
                                                  'physical_progress_renewed'):
                         _server_log('BOT ROUTE ATTEMPT ' + json.dumps(dict(
                             attempt, bot=order['id'], round=self.round_id),
@@ -17198,15 +17157,14 @@ def _run_tick_loop(state, tick_clock=None, sleeper=None,
 
 
 def run_server(host, port, map_name, max_players,
-               team_size=15, receipt_state_path=None,
-               team1_size=None, team2_size=None,
+               receipt_state_path=None,
                bot_tier_mode="random", bot_lineup=None,
                bot_skill_mode=None,
-               *, vehicle_overlay_root, bot_excluded_vehicles, bot_tactics_path):
+               *, team1_size, team2_size, vehicle_overlay_root,
+               bot_excluded_vehicles, bot_tactics_path):
     if receipt_state_path is None:
         receipt_state_path = _default_result_receipt_state_path(port)
     state = BattleState(map_name=map_name, max_players=max_players,
-                        team_size=team_size,
                         receipt_state_path=receipt_state_path,
                         team1_size=team1_size, team2_size=team2_size,
                         bot_tier_mode=bot_tier_mode,

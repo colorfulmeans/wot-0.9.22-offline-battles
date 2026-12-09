@@ -3,12 +3,17 @@ import unittest
 from unittest import mock
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class MagazineFollowupTests(unittest.TestCase):
     def setUp(self):
         self.f = harness.BotRuntimeTests(); self.f.setUp()
-        self.rt = self.f.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.rt = native_host.bot_runtime(self, self.f.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.s = dict(id=23, alive=True, health=1000, x=408.25, y=-16.06,
             z=-143.43, yaw=3.02, speed=0., fire_seq=9, clip_size=4, clip=3,
             reload_time=3., profile={'class_tag': 'AT-SPG'},

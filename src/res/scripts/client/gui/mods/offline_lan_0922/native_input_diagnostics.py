@@ -12,7 +12,9 @@ try:
 except NameError:
     _NUMBERS = (int, bool, float)
     _STRINGS = (str,)
-_METHODS = ('control_pose', 'driver_geometry', 'destr_required_chunks', 'destr_prepare', 'destr_box_geometry')
+_METHODS = ('control_pose', 'driver_geometry', 'destr_required_chunks', 'destr_prepare', 'destr_box_geometry',
+            'projectile_math', 'projectile_spatial')
+_OPERATION_METHODS = ('driver_geometry', 'destr_box_geometry', 'projectile_math', 'projectile_spatial')
 _FIELDS = frozenset(('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'aim_yaw',
     'turret_yaw', 'gun_pitch', 'speed', 'velocity', 'position', 'id',
     'network_id', 'kind', 'team', 'alive', 'half_length', 'half_width', 'shape', 'pos'))
@@ -118,7 +120,7 @@ def _detail_admitted(encoded):
 
 
 def _write_record(payload):
-    write_json_record('NATIVE INPUT FALLBACK', payload)
+    write_json_record('NATIVE INPUT REJECTED', payload)
 
 
 def write_json_record(label, payload):
@@ -233,7 +235,7 @@ def record(method, args, reason='unsupported_input', error=None):
     try:
         reason = reason[:_MAX_TEXT] if type(reason) is str else 'unknown'
         operation = None
-        if (method in ('driver_geometry', 'destr_box_geometry') and type(args) is tuple and args and
+        if (method in _OPERATION_METHODS and type(args) is tuple and args and
                 any(type(args[0]) is t for t in _NUMBERS) and type(args[0]) is not float):
             operation = args[0]
             if not -2147483648 <= operation <= 2147483647:
@@ -277,6 +279,8 @@ def record(method, args, reason='unsupported_input', error=None):
             profile = (method, operation if operation in (0, 1, 9, 10) else -1)
         elif method == 'destr_box_geometry':
             profile = (method, operation if operation in (0, 1, 2, 3) else -1)
+        elif method in ('projectile_math', 'projectile_spatial'):
+            profile = (method, -1 if operation is None else operation)
         _write_record({'method': method, 'operation': operation, 'reason': reason,
                         'native_profile': {'family': profile[0], 'opcode': profile[1]},
                         'inputs': evidence, 'callers': callers, 'exception_type': error_type,

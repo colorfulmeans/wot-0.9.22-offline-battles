@@ -9,11 +9,11 @@ crew compact descriptors and the mounted consumables - and returns the same
 takes its crew and artefact contribution from that dictionary, so the panel
 and the battle cannot drift apart.
 
-Off the client (the Python 3 test harness) ``attribute_factors`` returns None
-and the name-matching bundle below stays in charge.  That bundle reproduces
-#1513's own curve, ``factor = 0.57 + 0.43 * efficiency``, rather than the
-0.8.2 approximation, and reads the artefact strengths from
-``descriptor.miscAttrs`` instead of inferring them from a device name.
+When that chain is unavailable (``attribute_factors`` returns None) a
+spotting profile uses the bare descriptor rule: the descriptor's own
+``miscAttrs`` and mounted devices, with every crew and equipment factor at
+1.0, so the view range is the descriptor's ``circularVisionRadius``.  The
+modifier bundle has no such rule; every caller of it requires the chain.
 
 Brothers in Arms still counts only when every crew member carries it.
 """
@@ -37,25 +37,9 @@ except NameError:
 
 _MISSING = object()
 
-# VehicleDescrCrew._processSkills: factor = 0.57 + 0.43 * (level / 100).
-CREW_FACTOR_BASE = 0.57
-CREW_FACTOR_SLOPE = 0.0043
-BASE_CREW_LEVEL = 100.0
 # #1513 trains a tankman between 50 and MAX_SKILL_LEVEL; a generated default
 # crew below that range is not a level the client can express.
 MIN_DEFAULT_CREW_LEVEL = 50
-COMMANDER_SHARE = 0.1
-VENTILATION_CREW_BONUS = 5.0
-BROTHERHOOD_CREW_BONUS = 5.0
-RATION_CREW_BONUS = 10.0
-
-RAMMER_RELOAD_FACTOR = 0.9
-# 0.8.2 divides by 1.1 rather than multiplying by 0.9; keep its exact value.
-AIM_DRIVE_DIVISOR = 1.1
-STABILISER_BLOOM_FACTOR = 0.8
-SNAP_SHOT_TURRET_FACTOR = 0.925
-SMOOTH_RIDE_MOVE_FACTOR = 0.96
-
 _RATION_MARKERS = ('ration', 'chocolate', 'cola', 'coffee', 'pudding',
                    'stimulator', 'improvedcombatrations', 'extrarations',
                    'strongcoffee', 'buchty', 'onigiri', 'gulaschkanone')
@@ -486,24 +470,26 @@ def crew_skill_names(crew):
     return tuple(result)
 
 
-def _misc_factor(misc, name, fallback):
-    """Read one descriptor factor, falling back when #1513 omits it."""
+def _misc_factor(misc, name):
+    """Read one descriptor factor; a missing or invalid entry is 1.0.
+
+    ``VehicleDescriptor.__updateAttributes`` starts each of these factors at
+    1.0 before the mounted devices fold themselves in, so 1.0 is #1513's own
+    value for a descriptor that carries no such device.
+    """
     try:
-        value = float(misc.get(name, None))
+        value = float(misc.get(name, 1.0))
     except (AttributeError, TypeError, ValueError):
-        return float(fallback)
-    return value if value > 0.0 else float(fallback)
+        return 1.0
+    return value if value > 0.0 else 1.0
 
 
-def modifiers(descriptor=None, equipments=(), crew_skills=None, factors=None):
-    """Return the passive modifier bundle for one vehicle loadout.
+def _name_flags(descriptor, equipments=(), crew_skills=None):
+    """Name-matched loadout flags carried by the effective-params wire row.
 
     ``crew_skills`` is the per-member skill-name sequence from
-    ``crew_skill_names``; ``None`` means the crew is unknown, which keeps the
-    bare-crew baseline instead of claiming Brothers in Arms.  ``factors`` is
-    the dictionary ``attribute_factors`` built; when it is present every crew
-    and artefact contribution below comes from it, including the level a Bot
-    skill tier trained the generated default crew to.
+    ``crew_skill_names``; ``None`` means the crew is unknown, which never
+    claims Brothers in Arms.  A fitted Bot supplies its own crew skills.
     """
     from gui.mods.offline_lan_0922 import bot_fittings
     fitting = bot_fittings.context(descriptor)
@@ -511,125 +497,88 @@ def modifiers(descriptor=None, equipments=(), crew_skills=None, factors=None):
         crew_skills = fitting['crew_skills']
     devices = device_names(descriptor) if descriptor is not None else ()
     consumables = equipment_names(equipments)
+    flags = {
+        'has_rammer': any('rammer' in name for name in devices),
+        'has_aim_drives': any('aimdrives' in name for name in devices),
+        'has_ventilation': any('ventilation' in name for name in devices),
+        'has_stabiliser': any('stabilizer' in name for name in devices),
+        'has_rations': any(
+            _matches(name, _RATION_MARKERS) for name in consumables),
+        'has_big_kit': any(
+            _matches(name, _BIG_REPAIR_KIT_MARKERS) for name in consumables),
+        'has_brotherhood': bool(crew_skills),
+        'has_snap_shot': False,
+        'has_smooth_ride': False,
+        'has_sixth_sense': False,
+    }
+    for names in (crew_skills or ()):
+        if not any(_matches(name, _BROTHERHOOD_MARKERS) for name in names):
+            flags['has_brotherhood'] = False
+        if any(_matches(name, _SNAP_SHOT_MARKERS) for name in names):
+            flags['has_snap_shot'] = True
+        if any(_matches(name, _SMOOTH_RIDE_MARKERS) for name in names):
+            flags['has_smooth_ride'] = True
+        if any(_matches(name, _SIXTH_SENSE_MARKERS) for name in names):
+            flags['has_sixth_sense'] = True
+    return flags
 
-    has_rammer = any('rammer' in name for name in devices)
-    has_aim_drives = any('aimdrives' in name for name in devices)
-    has_ventilation = any('ventilation' in name for name in devices)
-    has_stabiliser = any('stabilizer' in name for name in devices)
-    has_rations = any(_matches(name, _RATION_MARKERS) for name in consumables)
-    has_big_kit = any(_matches(name, _BIG_REPAIR_KIT_MARKERS)
-                      for name in consumables)
 
-    has_brotherhood = False
-    has_snap_shot = False
-    has_smooth_ride = False
-    has_sixth_sense = False
-    repair_share = 0.0
-    if crew_skills:
-        has_brotherhood = True
-        for names in crew_skills:
-            if any('repair' == name for name in names):
-                repair_share += 1.0 / len(crew_skills)
-            if not any(_matches(name, _BROTHERHOOD_MARKERS)
-                       for name in names):
-                has_brotherhood = False
-            if any(_matches(name, _SNAP_SHOT_MARKERS) for name in names):
-                has_snap_shot = True
-            if any(_matches(name, _SMOOTH_RIDE_MARKERS) for name in names):
-                has_smooth_ride = True
-            if any(_matches(name, _SIXTH_SENSE_MARKERS) for name in names):
-                has_sixth_sense = True
+def modifiers(descriptor=None, equipments=(), crew_skills=None, factors=None):
+    """Return the passive modifier bundle for one vehicle loadout.
 
-    crew_level = BASE_CREW_LEVEL
-    commander_level = BASE_CREW_LEVEL
-    if has_ventilation:
-        crew_level += VENTILATION_CREW_BONUS
-        commander_level += VENTILATION_CREW_BONUS
-    if has_brotherhood:
-        crew_level += BROTHERHOOD_CREW_BONUS
-        commander_level += BROTHERHOOD_CREW_BONUS
-    if has_rations:
-        crew_level += RATION_CREW_BONUS
-        commander_level += RATION_CREW_BONUS
-    effective_level = crew_level + commander_level * COMMANDER_SHARE
-    # #1513 builds one factor per crew role, 0.57 + 0.43 * efficiency, in
-    # VehicleDescrCrew._processSkills.  Times divide by it and speeds multiply
-    # by it, so both directions come from the same number.
-    crew_factor = CREW_FACTOR_BASE + CREW_FACTOR_SLOPE * effective_level
-    crew_multiplier = 1.0 / crew_factor
+    ``factors`` is the dictionary ``attribute_factors`` built and is
+    required: every crew and artefact contribution below comes from it,
+    including the level a Bot skill tier trained the generated default crew
+    to.  ``crew_skills`` only feeds the name-matched wire flags.
+    """
+    if not factors:
+        raise ValueError('#1513 attribute factors are required')
+    flags = _name_flags(descriptor, equipments, crew_skills)
 
-    # #1513 folds these into the descriptor, and the delux variants differ
-    # from the plain ones (0.875 and 0.89), so read the value rather than
-    # inferring one from the device name.
+    # #1513 folds the mounted devices into the descriptor, and the delux
+    # variants differ from the plain ones (0.875 and 0.89), so read the value
+    # rather than inferring one from the device name.
     # ``reload_factor``, ``aim_time_factor`` and ``dispersion_factor`` are the
     # COMPLETE multipliers on the gun's own descriptor values, crew included,
     # exactly like items.utils.getReloadTime and getGunAimingTime.
     misc = getattr(descriptor, 'miscAttrs', None) or {}
-    reload_factor = crew_multiplier * _misc_factor(
-        misc, 'gunReloadTimeFactor',
-        RAMMER_RELOAD_FACTOR if has_rammer else 1.0)
-    aim_time_factor = crew_multiplier * _misc_factor(
-        misc, 'gunAimingTimeFactor',
-        (1.0 / AIM_DRIVE_DIVISOR) if has_aim_drives else 1.0)
-    dispersion_factor = crew_multiplier
-    repair_factor = CREW_FACTOR_BASE + (1.0 - CREW_FACTOR_BASE) * repair_share
-    gun_rotation_factor = crew_factor
-    vehicle_rotation_factor = 1.0
-    terrain_resistance_factors = (1.0, 1.0, 1.0)
-    radio_factor = 1.0
-    if factors:
-        # Every crew and artefact contribution now comes from the dictionary
-        # the garage panel reads, so the two sides cannot drift.
-        crew_factor = _factor(factors, 'turret/rotationSpeed')
-        crew_multiplier = 1.0 / max(crew_factor, 1e-6)
-        gun_rotation_factor = _factor(factors, 'gun/rotationSpeed')
-        reload_factor = (_misc_factor(misc, 'gunReloadTimeFactor', 1.0) *
-                         _factor(factors, 'gun/reloadTime'))
-        aim_time_factor = (_misc_factor(misc, 'gunAimingTimeFactor', 1.0) *
-                           _factor(factors, 'gun/aimingTime'))
-        try:
-            dispersion_factor = float(factors['shotDispersion'][0])
-        except (KeyError, IndexError, TypeError, ValueError):
-            dispersion_factor = crew_multiplier
-        repair_factor = _factor(factors, 'repairSpeed')
-        vehicle_rotation_factor = _factor(factors, 'vehicle/rotationSpeed')
-        radio_factor = _factor(factors, 'radio/distance')
-        try:
-            resistances = factors['chassis/terrainResistance']
-            terrain_resistance_factors = (
-                float(resistances[0]), float(resistances[1]),
-                float(resistances[2]))
-        except (KeyError, IndexError, TypeError, ValueError):
-            terrain_resistance_factors = (1.0, 1.0, 1.0)
+    crew_factor = _factor(factors, 'turret/rotationSpeed')
+    crew_multiplier = 1.0 / max(crew_factor, 1e-6)
+    gun_rotation_factor = _factor(factors, 'gun/rotationSpeed')
+    reload_factor = (_misc_factor(misc, 'gunReloadTimeFactor') *
+                     _factor(factors, 'gun/reloadTime'))
+    aim_time_factor = (_misc_factor(misc, 'gunAimingTimeFactor') *
+                       _factor(factors, 'gun/aimingTime'))
+    try:
+        dispersion_factor = float(factors['shotDispersion'][0])
+    except (KeyError, IndexError, TypeError, ValueError):
+        dispersion_factor = crew_multiplier
+    repair_factor = _factor(factors, 'repairSpeed')
+    vehicle_rotation_factor = _factor(factors, 'vehicle/rotationSpeed')
+    radio_factor = _factor(factors, 'radio/distance')
+    try:
+        resistances = factors['chassis/terrainResistance']
+        terrain_resistance_factors = (
+            float(resistances[0]), float(resistances[1]),
+            float(resistances[2]))
+    except (KeyError, IndexError, TypeError, ValueError):
+        terrain_resistance_factors = (1.0, 1.0, 1.0)
     move_factor = 1.0
     rotation_factor = 1.0
     turret_factor = 1.0
-    if has_stabiliser:
-        stabiliser = _misc_factor(
-            misc, 'additiveShotDispersionFactor', STABILISER_BLOOM_FACTOR)
+    if flags['has_stabiliser']:
+        stabiliser = _misc_factor(misc, 'additiveShotDispersionFactor')
         move_factor *= stabiliser
         rotation_factor *= stabiliser
         turret_factor *= stabiliser
-    if factors:
-        directive_bloom = _factor(factors, 'additiveShotDispersionFactor')
-        move_factor *= directive_bloom
-        rotation_factor *= directive_bloom
-        turret_factor *= directive_bloom
-    if has_snap_shot:
-        turret_factor *= ((factors or {}).get(
-            'offline/turretBloom', SNAP_SHOT_TURRET_FACTOR))
-    elif factors:
-        turret_factor *= factors.get('offline/turretBloom', 1.0)
-    if has_smooth_ride:
-        move_factor *= ((factors or {}).get(
-            'offline/moveBloom', SMOOTH_RIDE_MOVE_FACTOR))
-    elif factors:
-        move_factor *= factors.get('offline/moveBloom', 1.0)
+    directive_bloom = _factor(factors, 'additiveShotDispersionFactor')
+    move_factor *= directive_bloom
+    rotation_factor *= directive_bloom
+    turret_factor *= directive_bloom
+    turret_factor *= factors.get('offline/turretBloom', 1.0)
+    move_factor *= factors.get('offline/moveBloom', 1.0)
 
-    return {
-        'crew_level': crew_level,
-        'commander_level': commander_level,
-        'effective_crew_level': effective_level,
+    result = {
         'crew_multiplier': crew_multiplier,
         'crew_factor': crew_factor,
         'gun_rotation_factor': gun_rotation_factor,
@@ -640,26 +589,13 @@ def modifiers(descriptor=None, equipments=(), crew_skills=None, factors=None):
         'vehicle_rotation_factor': vehicle_rotation_factor,
         'terrain_resistance_factors': terrain_resistance_factors,
         'radio_factor': radio_factor,
-        'has_big_kit': has_big_kit,
-        'from_client_factors': bool(factors),
+        'from_client_factors': True,
         'bloom_move_factor': move_factor,
         'bloom_rotation_factor': rotation_factor,
         'bloom_turret_factor': turret_factor,
-        'has_rammer': has_rammer,
-        'has_aim_drives': has_aim_drives,
-        'has_ventilation': has_ventilation,
-        'has_stabiliser': has_stabiliser,
-        'has_rations': has_rations,
-        'has_brotherhood': has_brotherhood,
-        'has_snap_shot': has_snap_shot,
-        'has_smooth_ride': has_smooth_ride,
-        'has_sixth_sense': has_sixth_sense,
     }
-
-
-def baseline():
-    """The bare-crew bundle used when no loadout is known."""
-    return modifiers()
+    result.update(flags)
+    return result
 
 
 # The two situational devices are absent from ``miscAttrs``: #1513 gives
@@ -669,16 +605,9 @@ def baseline():
 # ``miscAttrs['circularVisionRadiusFactor']`` and must not be applied twice.
 _BINOCULAR_MARKERS = ('stereoscope',)
 _CAMOUFLAGE_NET_MARKERS = ('camouflagenet',)
-_RECON_SKILL = 'commander_eagleeye'
-_SITUATIONAL_SKILL = 'radioman_finder'
-_CAMOUFLAGE_SKILL = 'camouflage'
 _INTUITION_SKILL = 'loader_intuition'
 # tankmen.xml loader_intuition: one independent chance per finished perk.
 INTUITION_CHANCE = 0.17
-# tankmen.xml: commander_eagleEye distanceFactorPerLevelWhenDeviceWorking and
-# radioman_finder visionRadiusFactorPerLevel.
-RECON_FACTOR_PER_LEVEL = 0.0002
-SITUATIONAL_FACTOR_PER_LEVEL = 0.0003
 
 
 def _number(value, default=0.0):
@@ -734,26 +663,6 @@ def project_skill_state(skill):
         'active': active,
         'enabled': enabled,
     }
-
-
-def _skill_level(member, wanted):
-    """Return one crew member's level in a named skill, 0.0 when absent."""
-    skills = getattr(member, 'skills', None)
-    if skills is None:
-        skills = getattr(getattr(member, 'descriptor', None), 'skills', None)
-    for skill in (skills or ()):
-        if _name_of(skill) != wanted:
-            continue
-        # ``TankmanSkill.isActive`` owns proficiency/perk activation, while
-        # ``isEnable`` owns combined-role eligibility on the mounted vehicle.
-        # Both must agree: a saved loader perk on a crewman who does not occupy
-        # a loader-capable seat must not affect this vehicle.
-        active = _skill_flag(skill, 'isActive')
-        enabled = _skill_flag(skill, 'isEnable')
-        if active is False or enabled is False:
-            return 0.0
-        return max(0.0, _number(getattr(skill, 'level', 100.0), 100.0))
-    return 0.0
 
 
 def finished_skill_count(crew, wanted):
@@ -815,28 +724,7 @@ def intuition_chances(crew):
     return finished_skill_count(crew, _INTUITION_SKILL)
 
 
-def crew_level_increase(descriptor, equipments=(), crew_skills=None):
-    """Return #1513's per-crewman level increase for this loadout.
-
-    ``miscAttrs['crewLevelIncrease']`` is where a mounted ventilation folds
-    itself into the descriptor; Brothers in Arms and rations add on top of it
-    the same way ``VehicleDescrCrew`` does.
-    """
-    misc = getattr(descriptor, 'miscAttrs', None) or {}
-    try:
-        increase = float(misc.get('crewLevelIncrease', 0.0) or 0.0)
-    except (AttributeError, TypeError, ValueError):
-        increase = 0.0
-    bundle = modifiers(descriptor, equipments, crew_skills)
-    if bundle['has_brotherhood']:
-        increase += BROTHERHOOD_CREW_BONUS
-    if bundle['has_rations']:
-        increase += RATION_CREW_BONUS
-    return increase
-
-
-def spotting_profile(descriptor=None, crew=None, level_increase=0.0,
-                     factors=None):
+def spotting_profile(descriptor=None, factors=None):
     """Return the vision and concealment inputs our spotting law needs.
 
     With ``factors`` the vision and camouflage multipliers are the client's
@@ -844,12 +732,13 @@ def spotting_profile(descriptor=None, crew=None, level_increase=0.0,
     ventilation, a trained commander and a coated optic all arrive together.
     The still-only stereoscope is divided back out because the battle gates it
     on three stationary seconds while the garage panel shows it always.
+
+    Without ``factors`` the bare descriptor rule applies: the crew vision and
+    camouflage factors stay 1.0, so the view range is the descriptor's own
+    ``circularVisionRadius`` and optics factor, and only the descriptor's
+    camouflage-net bonus settles in the stationary aspect.
     """
     profile = {
-        'commander_level': 100.0,
-        'recon_level': 0.0,
-        'situational_level': 0.0,
-        'camouflage_level': 0.0,
         'binocular_factor': 1.0,
         'binocular_delay': 3.0,
         'camouflage_net_bonus': 0.0,
@@ -857,7 +746,7 @@ def spotting_profile(descriptor=None, crew=None, level_increase=0.0,
         'has_binoculars': False,
         'has_camouflage_net': False,
         'vision_factor': 1.0,
-        'camouflage_factor': CREW_FACTOR_BASE,
+        'camouflage_factor': 1.0,
         'invisibility_moving': (0.0, 1.0),
         'invisibility_still': (0.0, 1.0),
         'from_client_factors': bool(factors),
@@ -899,43 +788,6 @@ def spotting_profile(descriptor=None, crew=None, level_increase=0.0,
             except (AttributeError, TypeError, ValueError):
                 profile['camouflage_net_bonus'] = 0.0
 
-    members = []
-    for member in (crew or ()):
-        if isinstance(member, tuple) and len(member) == 2:
-            member = member[1]
-        if member is not None:
-            members.append(member)
-    if members:
-        camouflage_total = 0.0
-        for member in members:
-            role = str(getattr(member, 'role', '') or '').lower()
-            if role == 'commander' or not profile.get('_commander_seen'):
-                level = getattr(member, 'roleLevel', None)
-                if role == 'commander' and level is not None:
-                    profile['commander_level'] = max(
-                        0.0, _number(level, 100.0))
-                    profile['_commander_seen'] = True
-            # #1513 takes the single best crewman for a role-specific skill.
-            profile['recon_level'] = max(
-                profile['recon_level'], _skill_level(member, _RECON_SKILL))
-            profile['situational_level'] = max(
-                profile['situational_level'],
-                _skill_level(member, _SITUATIONAL_SKILL))
-            camouflage_total += _skill_level(member, _CAMOUFLAGE_SKILL)
-        # Camouflage is crew-wide: the sum is divided by the whole crew, so a
-        # member without the skill contributes zero rather than being skipped.
-        profile['camouflage_level'] = camouflage_total / float(len(members))
-    profile.pop('_commander_seen', None)
-    # #1513 adds the increase to every crewman before any efficiency is taken,
-    # so ventilation raises the commander and every trained skill alike.
-    increase = max(0.0, _number(level_increase, 0.0))
-    if increase:
-        profile['commander_level'] += increase
-        for name in ('recon_level', 'situational_level'):
-            if profile[name] > 0.0:
-                profile[name] += increase
-        if profile['camouflage_level'] > 0.0:
-            profile['camouflage_level'] += increase
     if factors:
         binocular = profile['binocular_factor'] if profile[
             'has_binoculars'] else 1.0
@@ -946,24 +798,31 @@ def spotting_profile(descriptor=None, crew=None, level_increase=0.0,
         profile['invisibility_moving'] = invisibility_pair(factors, False)
         profile['invisibility_still'] = invisibility_pair(factors, True)
     else:
-        profile['vision_factor'] = _legacy_vision_factor(profile)
-        profile['camouflage_factor'] = (
-            CREW_FACTOR_BASE + (1.0 - CREW_FACTOR_BASE) *
-            min(1.0, max(0.0, profile['camouflage_level'] / 100.0)))
         profile['invisibility_still'] = (
             profile['camouflage_net_bonus'] if profile['has_camouflage_net']
             else 0.0, 1.0)
     return profile
 
 
-def _legacy_vision_factor(profile):
-    """Reproduce the client's own vision chain without the client modules."""
-    factor = (CREW_FACTOR_BASE + (1.0 - CREW_FACTOR_BASE) *
-              min(1.5, max(0.0, profile['commander_level'] / 100.0)))
-    factor *= 1.0 + RECON_FACTOR_PER_LEVEL * max(0.0, profile['recon_level'])
-    factor *= 1.0 + SITUATIONAL_FACTOR_PER_LEVEL * max(
-        0.0, profile['situational_level'])
-    return factor
+_BARE_FACTOR_NOTICES = set()
+
+
+def note_bare_factors(descriptor):
+    """Say once per remote vehicle that the bare descriptor rule is in force.
+
+    ``attribute_factors`` has already logged the failure itself.
+    """
+    vehicle_type = getattr(descriptor, 'type', None)
+    name = str(getattr(vehicle_type, 'name', None) or
+               getattr(descriptor, 'name', None) or '?')
+    if name in _BARE_FACTOR_NOTICES:
+        return False
+    _BARE_FACTOR_NOTICES.add(name)
+    sys.stdout.write(
+        '[Offline LAN 0.9.22] remote vehicle %s has no #1513 attribute '
+        'factors; using its bare descriptor factors (crew and equipment '
+        '1.0)\n' % name)
+    return True
 
 
 def still_device_active(still_seconds, delay_seconds):

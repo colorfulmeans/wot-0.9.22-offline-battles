@@ -15,6 +15,7 @@ from gui.mods.offline_lan_0922 import personal_campaign_battle as policy
 from test_port_0922_postbattle import lan_server_module as server, lan_client_module as client
 import bot_descriptor_resolvers
 import bot_tactics_fixture
+import native_host
 
 
 class MissionVisibilityPolicyTests(unittest.TestCase):
@@ -156,7 +157,7 @@ class MissionVisibilityReceiptTests(unittest.TestCase):
             self.assertEqual(frozen, receipt['vehicle_compact_descr'])
             self.assertEqual([100., True, 425.], receipt['interactions'][0]['mission_events'][0][4:])
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, player.account_key)
             self.assertEqual(receipt, replay)
             self.assertEqual(frozen, postbattle_store._receipt(replay)['vehicle_compact_descr'])
@@ -224,16 +225,25 @@ class MissionVisibilityReceiptTests(unittest.TestCase):
 
     def test_worker_observation_uses_the_same_dynamic_radius_as_spotting(self):
         import test_port_0922_bot_runtime as fixture
-        runtime = fixture._load().BotRuntime(
+        import native_host
+        native_host.install(self)
+        runtime = native_host.bot_runtime(self, fixture._load().BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: fixture._combat_descriptor()))
+        control = native_host.open_simulation(self, runtime).control
         player = fixture._admit_player({
             'id': 2, 'team': 1, 'alive': True, 'x': 0., 'y': 0., 'z': 0.})
         player['effective_params']['spotting']['has_binoculars'] = True
         player['effective_params']['spotting']['binocular_factor'] = 1.25
-        first, armed = {}, {}
-        runtime._append_human_observations([player], 1., {}, {}, first)
-        runtime._append_human_observations([player], 4., {}, {}, armed)
-        moving = first['player_vision_ranges'][0]
-        still = armed['player_vision_ranges'][0]
+
+        def observe(now):
+            tick = {}
+            control.begin([player], now, True, tick)
+            try:
+                control.append_human_observations([player], now, {}, {}, tick)
+            finally:
+                control.finish()
+            return tick['player_vision_ranges'][0]
+        moving = observe(1.)
+        still = observe(4.)
         self.assertEqual(2, moving['id'])
         self.assertAlmostEqual(moving['radius'] * 1.25, still['radius'])

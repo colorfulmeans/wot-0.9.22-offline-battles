@@ -17,6 +17,12 @@ from bot_tactics_store import Store, ViewTransform, graph_data
 from test_port_0922_spg_initial_positions import _graph, _states
 import bot_descriptor_resolvers
 import bot_tactics_fixture
+import vehicle_catalog_fixture
+import native_host
+
+
+def setUpModule():
+    native_host.install_module(module=spg_positions.native_math)
 
 
 def profile():
@@ -230,6 +236,7 @@ class TacticsContractTests(unittest.TestCase):
     def test_unreachable_manual_zone_does_not_teleport_or_pick_random_location(self):
         raw=profile();graph=_graph();graph['links']=[0]*len(graph['links'])
         states=_states(graph,1)
+        grid=planning.graph_view('08_ruinberg',graph)
         plans,status=planning.assign_manual_positions(raw,'08_ruinberg',graph,states)
         self.assertFalse(plans);self.assertTrue(all(s=='manual_no_reachable_parking_space' for s in status.values()))
 
@@ -259,8 +266,9 @@ class RoundFreezeTests(unittest.TestCase):
         from test_port_0922_server_team_size import _attach_worker,_Connection,_hello
         with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(io.StringIO()):
             store=Store(tmp);store.save(profile(),apply=True)
-            state=BattleState(map_name='08_ruinberg',team_size=2,bot_tactics_path=store.ensure_active(), bot_excluded_vehicles=[])
+            state=BattleState(map_name='08_ruinberg',team1_size=2, team2_size=2,bot_tactics_path=store.ensure_active(), bot_excluded_vehicles=[])
             worker=_attach_worker(state);player,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1));self.assertIsNone(error)
+            vehicle_catalog_fixture.publish(state,player.player_id)
             start,error=state.request_start(player.player_id);self.assertIsNone(error)
             first=copy.deepcopy(start['bot_tactics']);self.assertEqual(first,state.bot_tactics)
             new=profile();new['behavior'][0]['values']['reaction_seconds']=4;store.save(new,apply=True)
@@ -277,8 +285,9 @@ class RoundFreezeTests(unittest.TestCase):
         from test_port_0922_server_team_size import _attach_worker,_Connection,_hello
         with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(io.StringIO()):
             store=Store(tmp);path=store.ensure_active();Path(path).write_text('bad')
-            state=BattleState(map_name='08_ruinberg',team_size=2,bot_tactics_path=path, bot_excluded_vehicles=[])
+            state=BattleState(map_name='08_ruinberg',team1_size=2, team2_size=2,bot_tactics_path=path, bot_excluded_vehicles=[])
             _attach_worker(state);player,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1))
+            vehicle_catalog_fixture.publish(state,player.player_id)
             out,error=state.request_start(player.player_id)
             self.assertIsNone(out);self.assertEqual('invalid_bot_tactics',error);self.assertEqual('waiting',state.phase)
 
@@ -300,7 +309,7 @@ class RealRuntimeIntegrationTests(unittest.TestCase):
         graph=_graph()
         def spawn(team,slot):
             row=graph['spawn_formations'][str(team)][slot];return tuple(row[:3]),row[3]
-        return self.module.BotRuntime(1,**bot_descriptor_resolvers.resolvers(self.harness._class_descriptor),
+        return native_host.bot_runtime(self, self.module.BotRuntime, 1,**bot_descriptor_resolvers.resolvers(self.harness._class_descriptor),
             ground_probe=lambda *args:0.,physics_ground_probe=lambda *args:0.,
             direction_probe=lambda *args:{'clear':True,'slope':0.},baked_graph=graph,spawn_resolver=spawn)
 
@@ -347,7 +356,7 @@ class RealRuntimeIntegrationTests(unittest.TestCase):
         from lan_battle_server import BattleState, SIMULATION_WORKER_AUTHORITY_ID
         rt=self.runtime();message=self.message()
         with contextlib.redirect_stdout(io.StringIO()):out=rt.battle_start(message)[0]
-        server=BattleState(map_name='08_ruinberg', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID
+        server=BattleState(map_name='08_ruinberg', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);server.phase='battle';server.bot_authority_id=SIMULATION_WORKER_AUTHORITY_ID
         server.bot_tactics=copy.deepcopy(message['bot_tactics']);server.bot_planner.tactics=server.bot_tactics;server.bot_planner.tactics_map='08_ruinberg'
         server.bot_roster=[{k:b[k] for k in ('id','team','slot','name')} for b in message['bots']]
         out['round_id']=server.round_id
@@ -368,7 +377,7 @@ class RealRuntimeIntegrationTests(unittest.TestCase):
         states=[_state(b['id'],1,-100,250) for b in bots]
         # Direct planner route stage is driven by a visible enemy contact, not omniscient state.
         live=planner._alive_bots(bots,states,planner.tactics)
-        planner._rebalance_routes(1,live,[dict(id=9,position=dict(x=200,y=0,z=0),health=100,max_health=100)],10.)
+        planner._rebalance_routes(1,live,[dict(id=9,position=dict(x=200,y=0,z=0),health=100,max_health=100,radio_bot_until={})],10.)
         for i in (11,12):self.assertEqual('user_west',planner._route_assignments[i]['route']['id'])
 
 

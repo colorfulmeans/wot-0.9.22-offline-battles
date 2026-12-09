@@ -9,6 +9,10 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as fixture
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PassiveWreckPoseTests(unittest.TestCase):
@@ -38,6 +42,7 @@ class PassiveWreckPoseTests(unittest.TestCase):
         return dict(id=16, alive=False, x=0., y=0., z=0., yaw=yaw,
             aim_yaw=self.angle(yaw+relative), turret_yaw=relative,
             gun_pitch=.018, speed=0., push_x=0., push_z=0., push_yaw=0.,
+            half_length=3.5, half_width=1.7,
             collision_shape=(1.7, 3.5), mass=29300., movement_dir=1)
 
     @staticmethod

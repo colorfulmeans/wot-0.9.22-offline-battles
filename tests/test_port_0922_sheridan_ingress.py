@@ -4,6 +4,11 @@ import math
 from unittest import mock
 from test_port_0922_navigation import (
     TerrainNavigator, LocalDriver, baked_flat_graph, erase_cells)
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class SheridanIngressTests(unittest.TestCase):
@@ -36,13 +41,13 @@ class SheridanIngressTests(unittest.TestCase):
         state = {}
         for now in (0.0, 30.0, 60.0):
             self.assertIsNone(nav._stationary_ingress_escape(
-                29, state, (0.0, 0.0, 0.0), (40.0, 0.0, 0.0), now, False, None))
+                29, state, (0.0, 0.0, 0.0), (40.0, 0.0, 0.0), now, False))
         self.assertNotIn('ingress_replans', state)
 
     def test_short_translation_precedes_another_available_pivot(self):
         driver = LocalDriver()
         position, target = (0.0, 0.0, 0.0), (0.0, 0.0, 40.0)
-        def clear(yaw, distance=None):
+        def clear(yaw, distance=None, *unused):
             return distance is not None and distance <= 2.0 and math.cos(yaw) > 0.5
         orders = []
         for unused in range(100):

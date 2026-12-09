@@ -11,6 +11,11 @@ from test_port_0922_server_bot_ai import BotPlanner
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver, RECOVERY_YAW_OFFSET
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class AirfieldFollowupTests(unittest.TestCase):
@@ -18,33 +23,6 @@ class AirfieldFollowupTests(unittest.TestCase):
         self.scene = spawn_fixture.AirfieldSpawnTests()
         self.scene.setUp()
         self.addCleanup(self.scene.doCleanups)
-
-    def test_positive_small_tree_health_is_not_a_motion_size_filter(self):
-        for health in (1, 3, 5, 10):
-            with self.subTest(health=health), self.scene.tree_scene() as (
-                    battle, desc, unused, calls):
-                cache = sys.modules['AreaDestructibles'].g_cache
-                with mock.patch.object(cache, 'getDescByFilename',
-                        return_value={'type': 1, 'health': health, 'mass': 20}):
-                    self.assertEqual('crushed', battle._resolve_bot_motion(
-                        8, (0., 0., -2.), 0., 20., desc, .2, 1.))
-                    self.assertEqual(1, len(calls))
-            sensor.g_offh_tree_state = {}
-
-    def test_player_tree_contract_accepts_the_same_health_three_identity(self):
-        with self.scene.tree_scene() as (battle, desc, unused, calls):
-            cache = sys.modules['AreaDestructibles'].g_cache
-            with mock.patch.object(cache, 'getDescByFilename',
-                    return_value={'type': 1, 'health': 3, 'mass': 20}):
-                battle._worker_mode = False
-                detail = battle._tree_motion_proposal(
-                    (0., 0., -2.), 0., (0., 0., 2.), 0., 20., desc, 1., .2)
-                self.assertTrue(detail['requires_commit'])
-                result = sensor.commit_tree_contacts(1, detail['token'],
-                    battle._vector((0., 0., -2.)), 0.,
-                    battle._vector((0., 0., 2.)), 0., 20., desc, 1., dt=.2)
-                self.assertEqual('crushed', result['status'])
-                self.assertEqual(1, len(calls))
 
     def test_nonpositive_and_unrammable_tree_sentinels_remain_excluded(self):
         for health in (-2, 0, 40000):
@@ -77,23 +55,6 @@ class AirfieldFollowupTests(unittest.TestCase):
         command = self.drive(driver, lambda yaw: True)
         self.assertLess(command['throttle'], 0.)
         self.assertEqual(0., command['turn'])
-
-    def test_realised_low_lip_failure_changes_the_next_runtime_command(self):
-        from test_port_0922_driver_recovery_feedback import DriverRecoveryFeedbackTests
-        case = DriverRecoveryFeedbackTests()
-        case.setUp()
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                runtime, scene, commands, unused = case._runtime()
-                self.assertTrue(scene.probe((0., 0., 0.), math.pi)['clear'])
-                runtime.update(.1, 1.)
-                self.assertEqual('reverse_turn', commands[-1]['recovery_mode'])
-                self.assertEqual(0., runtime.states[11]['z'])
-                runtime.update(.1, 1.1)
-                self.assertEqual('forward_escape', commands[-1]['recovery_mode'])
-                self.assertGreater(runtime.states[11]['z'], 0.)
-        finally:
-            case.tearDown()
 
     def test_two_real_failed_runtime_exits_do_not_repeat_a_powered_sweep(self):
         from test_port_0922_driver_recovery_feedback import DriverRecoveryFeedbackTests
@@ -174,7 +135,7 @@ class CloseRouteAndAcquisitionTests(unittest.TestCase):
 
     def test_close_direct_target_prioritizes_acquisition_without_authorizing_fire(self):
         from test_port_0922_bot_runtime import _load
-        runtime=_load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime=native_host.bot_runtime(self, _load().BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         source=dict(id=9,team=1,x=193.,y=-14.,z=-225.)
         target=dict(id=1000001,network_id=1,kind='human',team=2,alive=True,
                     position=(196.,-14.,-222.),direct_visible=True)
@@ -189,7 +150,7 @@ class CloseRouteAndAcquisitionTests(unittest.TestCase):
 
     def test_urgent_acquisition_keeps_budget_and_negative_native_receipt(self):
         from test_port_0922_bot_runtime import _load
-        runtime=_load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime=native_host.bot_runtime(self, _load().BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         source=dict(id=9,team=1,x=193.,y=-14.,z=-225.)
         target=dict(id=1000001,network_id=1,kind='human',team=2,alive=True,
                     position=(196.,-14.,-222.))

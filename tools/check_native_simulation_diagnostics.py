@@ -110,10 +110,10 @@ bodies = [dict(id=index + 1, x=x, y=0., z=0., yaw=0., mass=10000.,
                shape=(1.5, 3.5, -.8, 2.), alive=True)
           for index, x in enumerate((0., 1., 100.))]
 original = copy.deepcopy(bodies)
-plain = backend.contact_roster(bodies, (1, 2, 3), .1, ())
+plain = backend.contact_roster(bodies, (1, 2, 3), .1, (), ())
 assert plain is not None and bodies == original
 assert backend.sim_diag_begin(handle, 5) == 1
-assert backend.contact_roster(bodies, (1, 2, 3), .1, ()) == plain
+assert backend.contact_roster(bodies, (1, 2, 3), .1, (), ()) == plain
 contacts = backend.sim_diag_end(handle)
 entries, unused_callbacks = rows(contacts)
 assert set(name for name, unused_op in entries) == set((

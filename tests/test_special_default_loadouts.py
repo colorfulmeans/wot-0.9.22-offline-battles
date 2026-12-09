@@ -63,12 +63,22 @@ class SpecialDefaultsTests(unittest.TestCase):
                                                   {'ammo_remaining': [0, 9, 0]}, False))
 
     def test_worker_initial_inventory_and_load_use_the_same_roles(self):
+        from gui.mods.offline_lan_0922 import bot_runtime
         from gui.mods.offline_lan_0922.bot_runtime import _BotAmmoState
+        from test_port_0922_bot_ammo import _native_weapon_state
         descriptor = self.descriptor()
         state = _BotAmmoState(descriptor, vehicle_profile(descriptor))
         self.assertEqual([0, 5, 18], state.remaining)
         self.assertEqual((2, 2), (state.loaded, state.next))
-        self.assertEqual(2, state._available(0))
+        # A request for the empty first role loads the third (native prepare
+        # at a ready frame).
+        # The fixture gun needs the dispersion the native gun state requires.
+        descriptor.gun.shotDispersionAngle = 0.03
+        unused_gun, ammo, weapons = _native_weapon_state(
+            self, bot_runtime, descriptor, vehicle_profile(descriptor),
+            prepare=lambda gun, ammo: setattr(gun, 'elapsed', 10.0))
+        weapons.prepare(11, 0.0, 1.0, 0)
+        self.assertEqual((2, 2), (ammo.loaded, ammo.next))
 
     def test_excluded_rounds_serialize_for_native_worker_without_restoring_inventory(self):
         from gui.mods.offline_lan_0922.bot_runtime import _BotAmmoState

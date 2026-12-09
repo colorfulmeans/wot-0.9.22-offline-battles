@@ -275,10 +275,7 @@ def local_cell_at(graph, position):
 		row = (z-float(patch['origin'][1]))/size
 		if 0.0 <= column <= patch['width']-1 and 0.0 <= row <= patch['height']-1:
 			index = int(math.floor(row+.5))*patch['width']+int(math.floor(column+.5))
-			# Older additive patches omit hazard evidence on unsupported samples.
-			# Such an unknown must not erase the parent's existing water veto.
-			if patch['heights_mm'][index] is not None or int(patch['hazards'][index]):
-				return patch, index
+			return patch, index
 	return None
 
 

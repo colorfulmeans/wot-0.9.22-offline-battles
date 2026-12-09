@@ -119,12 +119,12 @@ PyObject *WOT_CDECL driver_aim(PyObject *,PyObject *args) {
             });
             return driver_aim_law::pitch_pair(result);
         }
-        if(op<0 || op>3)throw Unsupported();
-        const int count=op==0?7:op==1?4:op==2?7:2;
+        if(op<0 || op>3 || op==2)throw Unsupported();
+        const int count=op==0?7:op==1?4:2;
         require_sequence(a[1],count,true);double v[7]={};
         for(int i=0;i<count;++i) {
             v[i]=finite_number(items(a[1])[i]);
-            // Bound normalization work; unusual inputs retain the reference law.
+            // Bound normalization work; unusual inputs are rejected.
             if(std::abs(v[i])>100.*driver_aim_law::pi)throw Unsupported();
         }
         require_sequence(a[2],op==0?6:0,true);int flags[6]={};
@@ -138,16 +138,12 @@ PyObject *WOT_CDECL driver_aim(PyObject *,PyObject *args) {
             if(op==1)return std::array<double,3>{{
                 (v[3]!=0. && std::abs(v[0])>pi*.5 && !(v[1]<=v[0] && v[0]<=v[2]))?
                     (v[3]>0.?v[2]:v[1]):clamp(v[0],v[1],v[2]),0.,0.}};
-            if(op==2)return std::array<double,3>{{
-                (std::abs(delta(v[0],v[1]+v[2]))<=v[5] &&
-                 std::abs(v[3]-v[4])<=v[6])?1.:0.,0.,0.}};
             const double horizontal=std::cos(v[1]);
             return std::array<double,3>{{std::sin(v[0])*horizontal,-std::sin(v[1]),
                                          std::cos(v[0])*horizontal}};
         });
         if(op==1)return float_new(result[0]);
-        if(op==2)return int_new(result[0]!=0.);
         return driver_aim_law::triple(result);
     }catch(const PythonAllocationFailed &){profile.fail();return 0;}
-     catch(...){profile.fail();return fallback();}
+     catch(...){profile.fail();return rejected();}
 }

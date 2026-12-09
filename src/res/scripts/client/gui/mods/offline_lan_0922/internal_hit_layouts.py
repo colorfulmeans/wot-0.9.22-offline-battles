@@ -26,42 +26,10 @@ except Exception:
 	except Exception:
 		_layout_console = None
 
-try:
-	from gui.mods.offline_lan_0922 import internal_layout_profiles as _layout_profiles
-except Exception:
-	try:
-		import internal_layout_profiles as _layout_profiles
-	except Exception:
-		_layout_profiles = None
-if _layout_profiles is None:
-	try:
-		import os
-		import sys
-		import types
-		_profile_module_name = 'gui.mods.offline_lan_0922.internal_layout_profiles'
-		_layout_profiles = sys.modules.get(_profile_module_name)
-		if _layout_profiles is None:
-			_profile_path = os.path.join(os.path.dirname(
-				os.path.abspath(__file__)), 'internal_layout_profiles.py')
-			_layout_profiles = types.ModuleType(_profile_module_name)
-			_layout_profiles.__file__ = _profile_path
-			_layout_profiles.__package__ = 'gui.mods.offline_lan_0922'
-			sys.modules[_profile_module_name] = _layout_profiles
-			try:
-				execfile(_profile_path, _layout_profiles.__dict__)
-			except Exception:
-				del sys.modules[_profile_module_name]
-				raise
-	except Exception:
-		_layout_profiles = None
-
 
 try:
-	from gui.mods.offline_lan_0922.logging import LOG_EVENT, LOG_EXCEPTION, TRACE_CALL
+	from gui.mods.offline_lan_0922.logging import LOG_EXCEPTION, TRACE_CALL
 except Exception:
-	def LOG_EVENT(category, event, **fields):
-		return None
-
 	def LOG_EXCEPTION(category='python', event='exception', *args, **fields):
 		return None
 
@@ -100,21 +68,6 @@ _MODULE_EXTRA_NAMES = {
 	'radio': 'radioHealth',
 	'fuelTank': 'fuelTankHealth',
 }
-
-WOT_082_MODULE_DAMAGE_CHANCE = {
-	'leftTrack': 1.00,
-	'rightTrack': 1.00,
-	'surveyingDevice': 0.45,
-	'fuelTank': 0.45,
-	'turretRotator': 0.45,
-	'radio': 0.45,
-	'engine': 0.45,
-	'gun': 0.33,
-	'ammoBay': 0.27,
-}
-WOT_082_CREW_PROJECTILE_DAMAGE_CHANCE = 0.33
-WOT_082_CREW_EXPLOSION_DAMAGE_CHANCE = 0.10
-WOT_082_SAVING_THROW_RULE = 'uniform_roll_0_to_1_success_if_roll_less_than_chance'
 
 SUPPORTED_PARENTS = ('hull', 'turret', 'gun', 'chassis')
 
@@ -219,10 +172,11 @@ def _decoded_layout(key):
 	'''The decoded interior for this vehicle, or None.
 
 	These zones are collision surfaces read out of the exact-era resources by
-	tools/bake_internal_layout_console_0922.py, not reconstructions, so they
-	take precedence over the retained archetypes. Indexed triangles retain
-	component-local metres; source part and PC reference bounds fence them
-	to the installed component without fitting or relocation.'''
+	tools/bake_internal_layout_console_0922.py, not reconstructions. They are
+	the only interior source: a vehicle without a decoded record has no
+	interior targets. Indexed triangles retain component-local metres; source
+	part and PC reference bounds fence them to the installed component
+	without fitting or relocation.'''
 	if _layout_console is None:
 		return None
 	record = getattr(_layout_console, 'CONSOLE_LAYOUTS_0922', {}).get(key)
@@ -267,32 +221,11 @@ def decoded_unmodelled_entities(vehicle_name):
 
 
 def _compiled_profile(vehicle_name):
-	if _layout_profiles is None:
-		return None, None
+	'''(key, decoded record) for this vehicle, or (key, None) without one.'''
 	key = _profile_key(vehicle_name)
 	if key is None:
 		return None, None
-	decoded = _decoded_layout(key)
-	authored_key, authored = _profile_for_key(key)
-	if decoded is not None:
-		return key, decoded
-	return authored_key, authored
-
-
-def _profile_for_key(key):
-	'''The retained archetype for this key, through the alias table.'''
-	profile = _layout_profiles.PROFILES.get(key)
-	if profile is not None:
-		return key, profile
-	# The retained geometry was authored for 0.8.2 names.  Resolve renamed
-	# #1513 vehicles only through the reviewed full-name table: suffix matching
-	# can attach an old profile to an unrelated vehicle which reused the name.
-	alias = getattr(_layout_profiles, 'PROFILE_ALIASES_0922', {}).get(key)
-	if alias is not None:
-		profile = _layout_profiles.PROFILES.get(alias)
-		if profile is not None:
-			return alias, profile
-	return key, None
+	return key, _decoded_layout(key)
 
 
 def _profile_record(profile):
@@ -366,34 +299,6 @@ def _official_geometry_bindings(vehicle_descriptor, crew):
 		for entity, records in bindings.items())
 
 
-def _fraction_point(bounds, fractions):
-	minimum, maximum = bounds
-	return tuple(minimum[index] + (maximum[index] - minimum[index]) *
-		float(fractions[index]) for index in range(3))
-
-
-def _fraction_half_extents(bounds, fractions, minimum_size=0.035):
-	minimum, maximum = bounds
-	return tuple(max(float(minimum_size),
-		(maximum[index] - minimum[index]) * float(fractions[index]))
-		for index in range(3))
-
-
-def _clamp_volume(bounds, center, half_extents):
-	minimum, maximum = bounds
-	clamped_center = []
-	clamped_half = []
-	for axis in range(3):
-		span = maximum[axis] - minimum[axis]
-		half = min(max(0.01, half_extents[axis]), span * 0.45)
-		low = minimum[axis] + half
-		high = maximum[axis] - half
-		value = min(high, max(low, center[axis]))
-		clamped_center.append(value)
-		clamped_half.append(half)
-	return tuple(clamped_center), tuple(clamped_half)
-
-
 def _validation_ray(center, half_extents):
 	axis = 0
 	if half_extents[1] < half_extents[axis]:
@@ -441,149 +346,62 @@ def _material_hit_chance(vehicle_descriptor, entity, kind,
 
 
 	expected_extra = _expected_extra_name(entity, kind)
-	candidates = []
+	chances = []
 	for parent_name in SUPPORTED_PARENTS:
 		component = getattr(vehicle_descriptor, parent_name, None)
-		for material_kind, material in _iter_materials(
+		for unused_kind, material in _iter_materials(
 				_value(component, 'materials', None)):
 			if _material_extra_name(material) != expected_extra:
 				continue
 			chance = _value(material, chance_attribute, None)
 			if chance is None:
 				continue
-			candidates.append({
-				'chance': max(0.0, min(1.0, _number(chance, 0.0))),
-				'material_kind': str(material_kind),
-				'extra': expected_extra,
-				'source': ('VehicleDescr.%s.materials:%s' % (
-					parent_name, chance_attribute)),
-			})
-	if not candidates:
+			chances.append(max(0.0, min(1.0, _number(chance, 0.0))))
+	if not chances:
 		try:
 			from items import vehicles as vehicles_module
 			common_materials = vehicles_module.g_cache.commonConfig.get(
 				'materials', {})
 		except Exception:
 			common_materials = {}
-		for material_kind, material in _iter_materials(common_materials):
+		for unused_kind, material in _iter_materials(common_materials):
 			if _material_extra_name(material) != expected_extra:
 				continue
 			chance = _value(material, chance_attribute, None)
 			if chance is None:
 				continue
-			candidates.append({
-				'chance': max(0.0, min(1.0, _number(chance, 0.0))),
-				'material_kind': str(material_kind),
-				'extra': expected_extra,
-				'source': ('items.vehicles.g_cache.commonConfig.materials:%s' %
-					chance_attribute),
-			})
-	if not candidates:
+			chances.append(max(0.0, min(1.0, _number(chance, 0.0))))
+	if not chances:
 		return None
+	# Several materials can carry this extra; the lowest chance is used.
+	return min(chances)
 
 
-	selected = min(candidates, key=lambda item: (
-		item['chance'], item['source'], item['material_kind']))
-	return {
-		'chance': selected['chance'],
-		'source': selected['source'],
-		'extra': expected_extra,
-		'material_kind': selected['material_kind'],
-		'candidates': tuple(candidates),
-		'selection_rule': ('exact_extra_single_candidate' if len(candidates) == 1
-			else 'exact_extra_conservative_minimum'),
-	}
+def interior_hit_chance(vehicle_descriptor, extra_name, by_explosion=False):
+	'''Live #1513 saving throw for one interior hit, or None.
 
-
-def _saving_throw_chance(vehicle_descriptor, entity, kind,
-		damage_mode):
-	mode = ('explosion' if str(damage_mode) == 'explosion' else 'projectile')
-	if str(kind) == 'crew':
-		chance = (WOT_082_CREW_EXPLOSION_DAMAGE_CHANCE
-			if mode == 'explosion' else
-			WOT_082_CREW_PROJECTILE_DAMAGE_CHANCE)
-	else:
-		chance = WOT_082_MODULE_DAMAGE_CHANCE.get(str(entity))
-	if chance is None:
-		attribute = ('chanceToHitByExplosion' if mode == 'explosion' else
-			'chanceToHitByProjectile')
-		return _material_hit_chance(vehicle_descriptor, entity, kind, attribute)
-
-	attribute = ('chanceToHitByExplosion' if mode == 'explosion' else
-		'chanceToHitByProjectile')
-	descriptor = _material_hit_chance(
-		vehicle_descriptor, entity, kind, attribute)
-	result = {
-		'chance': float(chance),
-		'base_chance': float(chance),
-		'base_chance_percent': float(chance) * 100.0,
-		'source': 'table',
-		'extra': _expected_extra_name(entity, kind),
-		'material_kind': (descriptor or {}).get('material_kind', ''),
-		'candidates': tuple((descriptor or {}).get('candidates', ())),
-		'selection_rule': 'table',
-		'saving_throw_rule': WOT_082_SAVING_THROW_RULE,
-		'success_roll_min': 0.0,
-		'success_roll_max_exclusive': float(chance),
-	}
-	if descriptor is not None:
-		result['descriptor_chance'] = descriptor.get('chance')
-		result['descriptor_source'] = descriptor.get('source')
-	return result
-
-
-def _projectile_hit_chance(vehicle_descriptor, entity, kind):
-	return _saving_throw_chance(
-		vehicle_descriptor, entity, kind, 'projectile')
-
-
-def _profile_shape_hint(profile_key, entity, kind, parent, zone_id,
-		half_fractions=None):
-	if _layout_profiles is None:
-		return 'crew_capsule_head' if kind == 'crew' else 'box'
-	method = getattr(_layout_profiles, 'zone_shape_hint', None)
-	if not callable(method):
-		return 'crew_capsule_head' if kind == 'crew' else 'box'
-	try:
-		return str(method(profile_key, entity, kind, parent, zone_id,
-			half_fractions))
-	except Exception:
-		return 'crew_capsule_head' if kind == 'crew' else 'box'
+	``extra_name`` names the hit device or crewman, for example
+	``engineHealth`` or ``gunner1Health``. HE splash reads
+	chanceToHitByExplosion and every other hit chanceToHitByProjectile, from
+	the installed components' materials and then from
+	items.vehicles.g_cache.commonConfig. None means no live material carries
+	that chance; the caller then makes no critical roll for that device.'''
+	name = str(extra_name or '')
+	if not name.endswith('Health'):
+		return None
+	entity = name[:-len('Health')]
+	kind = 'module' if entity in _MODULE_EXTRA_NAMES else 'crew'
+	return _material_hit_chance(vehicle_descriptor, entity, kind,
+		'chanceToHitByExplosion' if by_explosion else 'chanceToHitByProjectile')
 
 
 def _target(vehicle_descriptor, entity, kind, parent, bounds,
-		center_fractions, half_fractions, descriptor_source, hit_chance_info,
+		center_fractions, half_fractions, descriptor_source,
 		role_data=None, zone_id='', profile_id='', profile_confidence='',
 		shape_hint=None, mesh=None):
 	if mesh is not None:
 		fit = _internal_geometry.fit_mesh(vehicle_descriptor, parent, entity,
 			kind, bounds, zone_id, mesh)
-	elif _internal_geometry is None:
-		center = _fraction_point(bounds, center_fractions)
-		half_extents = _fraction_half_extents(bounds, half_fractions)
-		center, half_extents = _clamp_volume(bounds, center, half_extents)
-		minimum = tuple(center[i] - half_extents[i] for i in range(3))
-		maximum = tuple(center[i] + half_extents[i] for i in range(3))
-		fit = {
-			'center': center,
-			'half_extents': half_extents,
-			'minimum': minimum,
-			'maximum': maximum,
-			'shape': 'compound',
-			'primitives': ({
-				'shape': 'aabb', 'primitive_id': zone_id + ':fallback',
-				'center': center, 'half_extents': half_extents,
-				'minimum': minimum, 'maximum': maximum,
-			},),
-			'fit_mode': 'bbox_only_runtime_fallback',
-			'fit_source': descriptor_source,
-			'model_signature': None,
-			'geometry_mode': 'BBOX_FALLBACK',
-			'resistance': {
-				'penetration_resistance_mm_per_meter': 20.0,
-				'resistance_source': 'conservative_runtime_fallback',
-			},
-		}
 	else:
 		fit = _internal_geometry.fit_target(
 			vehicle_descriptor, parent, entity, kind, bounds,
@@ -637,19 +455,6 @@ def _target(vehicle_descriptor, entity, kind, parent, bounds,
 		'shape_hint': fit.get('shape_hint', shape_hint or 'box'),
 		'shape_source': fit.get('shape_source', 'profile'),
 		'validation_ray': (test_start, test_end),
-		'hit_chance': hit_chance_info['chance'],
-		'hit_chance_source': hit_chance_info['source'],
-		'hit_chance_extra': hit_chance_info['extra'],
-		'hit_chance_material_kind': hit_chance_info['material_kind'],
-		'hit_chance_candidates': hit_chance_info['candidates'],
-		'hit_chance_selection_rule': hit_chance_info['selection_rule'],
-		'hit_chance_rule': hit_chance_info.get(
-			'saving_throw_rule', WOT_082_SAVING_THROW_RULE),
-		'hit_chance_success_roll_min': hit_chance_info.get(
-			'success_roll_min', 0.0),
-		'hit_chance_success_roll_max_exclusive': hit_chance_info.get(
-			'success_roll_max_exclusive', hit_chance_info['chance']),
-		'hit_chance_application': 'table',
 		'penetration_resistance_mm_per_meter': float(resistance.get(
 			'penetration_resistance_mm_per_meter', 20.0)),
 		'penetration_resistance_source': resistance.get(
@@ -753,7 +558,7 @@ def _decoded_candidates(vehicle_descriptor, profile, crew, bounds, official_geom
 
 
 @TRACE_CALL('modules', 'build_internal_hit_layout')
-def build_layout(vehicle_descriptor, log_build=True):
+def build_layout(vehicle_descriptor):
 	vehicle_name = vehicle_type_name(vehicle_descriptor)
 	fingerprint = configuration_fingerprint(vehicle_descriptor)
 	bounds = {}
@@ -779,25 +584,22 @@ def build_layout(vehicle_descriptor, log_build=True):
 		vehicle_descriptor)
 	profile_key, compiled_profile = _compiled_profile(vehicle_name)
 	profile = _profile_record(compiled_profile)
-	# Provenance and unavailable targets belong to the selected profile.
-	# Incomplete decoded interiors retain their explicit missing targets.
-	decoded_geometry = (profile is not None and
-		profile['source_id'].startswith('decoded_collision_surfaces'))
+	# Every profile is a decoded record. Incomplete decoded interiors retain
+	# their explicit missing targets.
+	decoded_geometry = profile is not None
 	if _layout_console is not None:
 		layouts = getattr(_layout_console, 'CONSOLE_LAYOUTS_0922', None)
 		if (not isinstance(layouts, dict) or
 				getattr(_layout_console, 'DECODED_COUNT', -1) != len(layouts)):
 			errors.append('decoded_layout_table_invalid')
-	if _layout_profiles is None:
-		errors.append('compiled_profile_module_unavailable')
-	elif (getattr(_layout_profiles, 'PROFILE_COUNT', 0) != 251 or
-			len(getattr(_layout_profiles, 'PROFILES', {})) != 251):
-		errors.append('compiled_profile_count_invalid')
-	elif getattr(_layout_profiles, 'LAYOUT_PROFILE_KEY', 0) not in (1, 2, 3, 4):
-		errors.append('compiled_profile_invalid')
 	if profile is None:
 		errors.append('compiled_vehicle_profile_missing:%s' % (
 			str(profile_key or vehicle_name)))
+	if _internal_geometry is None:
+		# No interior target can be built without the geometry runtime. The
+		# layout is published invalid, so this vehicle takes no interior
+		# critical hits and critical_damage reports it once.
+		errors.append('internal_geometry_module_unavailable')
 
 	active_crew_roles = tuple(tuple(item.get('roles', ())) for item in crew)
 	if profile is not None and profile['crew_roles'] != active_crew_roles:
@@ -816,52 +618,6 @@ def build_layout(vehicle_descriptor, log_build=True):
 	if decoded_geometry:
 		candidate_specs, unmodelled_entities, mesh_rejections = _decoded_candidates(
 			vehicle_descriptor, profile, crew, bounds, official_geometry)
-	if profile is not None and not decoded_geometry:
-		for module_zone in profile['module_zones']:
-			entity, parent, zone_id, center_fractions, half_fractions = (
-				module_zone)
-			if entity in official_geometry:
-				continue
-			candidate_specs.append({
-				'entity': entity,
-				'kind': 'module',
-				'parent': parent,
-				'zone_id': zone_id,
-				'center_fractions': center_fractions,
-				'half_fractions': half_fractions,
-				'role_data': None,
-				'shape_hint': _profile_shape_hint(profile_key, entity,
-					'module', parent, zone_id, half_fractions),
-			})
-		for crew_index, role_data in enumerate(crew):
-			if crew_index >= len(profile['crew_zones']):
-				errors.append('compiled_crew_zone_missing:%s' % crew_index)
-				continue
-			if role_data['entity'] in official_geometry:
-				continue
-			crew_zone = profile['crew_zones'][crew_index]
-			if crew_zone is None:
-				# The exact-era resources model no station for this crewman on
-				# this vehicle.  Publish him unavailable, the same way a module
-				# the resources do not model is published, rather than seating
-				# him at a guessed position or discarding the vehicle's whole
-				# decoded interior over one absent surface.
-				unmodelled_entities = unmodelled_entities.union(
-					(role_data['entity'],))
-				continue
-			parent, zone_id, center_fractions, half_fractions = crew_zone
-			candidate_specs.append({
-				'entity': role_data['entity'],
-				'kind': 'crew',
-				'parent': parent,
-				'zone_id': zone_id,
-				'center_fractions': center_fractions,
-				'half_fractions': half_fractions,
-				'role_data': role_data,
-				'shape_hint': _profile_shape_hint(profile_key,
-					role_data['entity'], 'crew', parent, zone_id,
-					half_fractions),
-			})
 
 	if profile is not None:
 		if 'gun' not in official_geometry and 'gun' in bounds:
@@ -873,9 +629,8 @@ def build_layout(vehicle_descriptor, log_build=True):
 				'center_fractions': (0.5, 0.5, 0.5),
 				'half_fractions': (0.40, 0.40, 0.40),
 				'role_data': None,
-				'shape_hint': _profile_shape_hint(profile_key, 'gun',
-					'module', 'gun', 'single_installed_gun_model',
-					(0.40, 0.40, 0.40)),
+				# internal_geometry builds the installed gun as a z-axis capsule.
+				'shape_hint': 'capsule_z',
 			})
 
 	candidate_entities = set(item['entity'] for item in candidate_specs)
@@ -902,9 +657,9 @@ def build_layout(vehicle_descriptor, log_build=True):
 				}
 			elif entity in unmodelled_entities:
 				# The exact-era resources model no surface for this module on
-				# this vehicle and no archetype covers it, so it is published
-				# unavailable rather than placed at a guessed position.  Every
-				# other module and every crew station here is decoded.
+				# this vehicle, so it is published unavailable rather than
+				# placed at a guessed position.  Every other module and every
+				# crew station here is decoded.
 				logical_entity_sources[entity] = {
 					'mode': 'RESOURCE_GEOMETRY_UNMODELLED',
 					'profile_source_id': (profile['source_id']
@@ -920,19 +675,6 @@ def build_layout(vehicle_descriptor, log_build=True):
 	for parent_name in sorted(required_parents):
 		if parent_name not in bounds:
 			errors.append('%s:missing_hit_tester_bbox' % parent_name)
-	hit_chances = {}
-	for candidate in candidate_specs:
-		entity_name = candidate['entity']
-		kind = candidate['kind']
-		if (kind, entity_name) in hit_chances:
-			continue
-		chance_info = _projectile_hit_chance(
-			vehicle_descriptor, entity_name, kind)
-		if chance_info is None:
-			errors.append('projectile_hit_chance_missing:%s' % entity_name)
-		else:
-			hit_chances[(kind, entity_name)] = chance_info
-
 	parent_transforms = {}
 	for parent_name in sorted(required_parents):
 		if parent_name not in bounds:
@@ -954,18 +696,14 @@ def build_layout(vehicle_descriptor, log_build=True):
 	failed_mesh_entities = set()
 	for candidate in candidate_specs:
 		parent = candidate['parent']
-		chance_info = hit_chances.get((
-			candidate['kind'], candidate['entity']))
-		if parent not in bounds or chance_info is None:
+		if parent not in bounds or _internal_geometry is None:
 			continue
 		try:
 			target = _target(
 				vehicle_descriptor, candidate['entity'], candidate['kind'], parent, bounds[parent],
 				candidate['center_fractions'], candidate['half_fractions'],
-				('internal_layout_profiles.PROFILES+%s+'
-					'VehicleDescr.%s.hitTester.bbox') % (
-						profile_key, parent),
-				chance_info, candidate['role_data'], candidate['zone_id'],
+				'VehicleDescr.%s.hitTester.bbox' % parent,
+				candidate['role_data'], candidate['zone_id'],
 				(profile['source_id'] if profile is not None else ''),
 				(profile['confidence'] if profile is not None else ''),
 				candidate.get('shape_hint'), candidate.get('mesh'))
@@ -988,12 +726,6 @@ def build_layout(vehicle_descriptor, log_build=True):
 	for entity in failed_mesh_entities - set(t['entity'] for t in targets):
 		logical_entity_sources[entity] = {'mode': 'RESOURCE_GEOMETRY_UNMODELLED'}
 		unmodelled_entities = unmodelled_entities | frozenset((entity,))
-	if _layout_store is not None and not decoded_geometry:
-		try:
-			targets.extend(_layout_store.append_custom_targets(
-				fingerprint, targets, bounds))
-		except Exception:
-			errors.append('custom_calibration_zones_failed')
 	if _internal_geometry is not None:
 		try:
 			_internal_geometry.normalize_entity_resistance(
@@ -1009,7 +741,7 @@ def build_layout(vehicle_descriptor, log_build=True):
 		'layout_mode': _LAYOUT_MODE,
 		'profile_key': profile_key,
 		'profile_geometry_provenance': ('decoded_collision_surfaces'
-			if decoded_geometry else 'reconstructed_archetype'),
+			if decoded_geometry else None),
 		'profile_unmodelled_entities': tuple(sorted(unmodelled_entities)),
 		'profile_source_id': (profile['source_id']
 			if profile is not None else None),
@@ -1045,25 +777,6 @@ def build_layout(vehicle_descriptor, log_build=True):
 	if len(_LAYOUT_CACHE) >= _LAYOUT_CACHE_LIMIT:
 		_LAYOUT_CACHE.clear()
 	_LAYOUT_CACHE[cache_key] = layout
-	if log_build:
-		LOG_EVENT('modules', 'internal_layout_built',
-			vehicle_type=vehicle_name, configuration=fingerprint,
-			mode=_LAYOUT_MODE,
-			vehicle_architecture=layout['vehicle_architecture'],
-			profile_key=profile_key,
-			profile_source_id=layout['profile_source_id'],
-			profile_confidence=layout['profile_confidence'],
-			required_parents=layout['required_parents'],
-			validation_scope=validation['validation_scope'],
-			original_geometry_found=layout['official_geometry_entities'],
-			profile_zones=len(targets),
-			projectile_probability_sources=sorted(set(target.get(
-				'hit_chance_source', '') for target in targets)),
-			projectile_probability_extras=sorted(set(target.get(
-				'hit_chance_extra', '') for target in targets)),
-			targets=len(targets), expected_targets=len(expected_entities),
-			crew=len(crew), valid=bool(layout['valid']),
-			missing=validation['missing'], errors=layout['errors'])
 	return layout
 
 
@@ -1090,11 +803,10 @@ def _segment_aabb_interval(start, end, minimum, maximum):
 
 
 def _target_intervals(start, end, target):
-	if _internal_geometry is not None and target.get('primitives'):
-		try:
-			return _internal_geometry.target_intervals(start, end, target)
-		except Exception:
-			pass
+	# A failed native mesh query belongs to the shot that asked for it; it
+	# never becomes a bounding-box hit.
+	if target.get('primitives'):
+		return _internal_geometry.target_intervals(start, end, target)
 	interval = _segment_aabb_interval(start, end, target['minimum'],
 		target['maximum'])
 	if interval is None:
@@ -1185,16 +897,10 @@ def validate_layout(layout):
 		if parent not in SUPPORTED_PARENTS or parent not in layout.get('parents', {}):
 			missing.append('parent:%s:%s' % (target.get('entity'), parent))
 			continue
-		if (not target.get('hit_chance_source') or
-				_number(target.get('hit_chance', -1.0), -1.0) < 0.0 or
-				_number(target.get('hit_chance', 2.0), 2.0) > 1.0):
-			missing.append('hit_chance:%s' % target.get('entity'))
-			continue
 		if not target.get('primitives'):
 			missing.append('primitives:%s' % target.get('entity'))
 			continue
-		if (not target.get('model_signature') and
-				target.get('fit_mode') != 'bbox_only_runtime_fallback'):
+		if not target.get('model_signature'):
 			missing.append('model_signature:%s' % target.get('entity'))
 			continue
 		resolved = False
@@ -1687,32 +1393,19 @@ def _primitive_intersects_cone(target, primitive, apex, axis, depth,
 	return _gjk_intersects(support, initial)
 
 
-_PINNED_PRIMITIVE_CONE_LAW = _primitive_intersects_cone
-_PINNED_PRIMITIVE_CONE_NUMERICS = (_vector_subtract, _vector_dot, _vector_length, _vector_scale)
-
-
 def _primitive_cone_entry(target, primitive, apex, axis, depth, tangent,
 		distance_record=None):
 	'''First axial depth at which the growing finite cone touches a primitive.'''
 	distance, closest = (distance_record if distance_record is not None else
 		_primitive_distance_record(apex, target, primitive))
 	# A positive exact mesh distance proves the apex is outside this same
-	# immutable primitive. The nested depth search need not repeat its full
-	# containment ray cast on all fifteen cone queries.
+	# immutable primitive. The native depth search then owns the complete
+	# mesh query; the bounded search below serves the analytic primitives.
 	apex_outside = distance > 0.0000001
-	if (apex_outside and type(primitive) is dict and
-			all(type(key) is str for key in primitive) and
-			type(primitive.get('shape')) is str and primitive['shape'] == 'mesh' and
-			_primitive_intersects_cone is _PINNED_PRIMITIVE_CONE_LAW and
-			all(current is pinned for current, pinned in zip(
-				(_vector_subtract, _vector_dot, _vector_length, _vector_scale),
-				_PINNED_PRIMITIVE_CONE_NUMERICS)) and
-			(type(closest) is tuple or type(closest) is list) and len(closest) == 3 and
-			all(type(value) is float and -1.e6 <= value <= 1.e6 for value in closest)):
-		result = _internal_geometry.internal_mesh.cone_entry_depth(
+	if apex_outside and primitive.get('shape') == 'mesh':
+		hit, entry = _internal_geometry.internal_mesh.cone_entry_depth(
 			primitive, apex, axis, depth, tangent)
-		if result is not None:
-			return result[1] if result[0] else None
+		return entry if hit else None
 	if not _primitive_intersects_cone(
 			target, primitive, apex, axis, depth, tangent,
 			apex_outside=apex_outside):
@@ -1720,15 +1413,12 @@ def _primitive_cone_entry(target, primitive, apex, axis, depth, tangent,
 	if distance <= 0.0000001:
 		return 0.0
 	# Preserve an exact entry for points/volumes whose apex-nearest point is
-	# already inside the cone. The bounded intersection search below also
-	# handles mesh faces: an apex-nearest point need not have the first
-	# occupied axial depth, even when that point is inside the cone.
+	# already inside the cone; otherwise search the analytic primitive.
 	delta = _vector_subtract(closest, apex)
 	axial = _vector_dot(delta, axis)
 	radial = _vector_length(_vector_subtract(
 		delta, _vector_scale(axis, axial)))
-	if (primitive.get('shape') != 'mesh' and
-			axial >= -0.0000001 and axial <= float(depth) + 0.0000001 and
+	if (axial >= -0.0000001 and axial <= float(depth) + 0.0000001 and
 			radial <= max(0.0, axial) * float(tangent) + 0.0000001):
 		return max(0.0, axial)
 	low = 0.0

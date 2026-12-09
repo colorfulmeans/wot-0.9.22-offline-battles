@@ -10,6 +10,8 @@ from bot_tactics_store import graph_data, Store
 from server_bot_ai import BotPlanner
 import test_port_0922_bot_runtime as native
 import bot_descriptor_resolvers
+from effective_params_fixture import DEFAULT_CREW_FACTORS
+import native_host
 
 
 def baseline_source(name, team=1):
@@ -104,7 +106,8 @@ class DefaultRouteTests(unittest.TestCase):
         self.assertEqual(others['2'],routes['2'])
 
     def test_worker_installs_edits_before_assignment_and_host_catalog_receives_geometry(self):
-        module=native._load();runtime=module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        module=native._load();runtime=native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(
+            factors=DEFAULT_CREW_FACTORS))
         runtime.baked_graph=self.graph
         runtime._bot_tactics=config.for_round(edited_profile(self.graph),'31_airfield')
         factory=mock.Mock(return_value=object());runtime.adapter_factory=factory
@@ -159,7 +162,7 @@ class DefaultRouteTests(unittest.TestCase):
                                   config.baseline_routes(name).items()},meta['route_ids'])
 
     def test_scoped_defaults_reach_matching_priority_selected_bots(self):
-        module=native._load();runtime=module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        module=native._load();runtime=native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.baked_graph=self.graph
         profile=edited_profile(self.graph)
         edit=profile['maps']['31_airfield']['default_routes'][0]

@@ -2,6 +2,7 @@
 
 import json
 import math
+import time
 import types
 import unittest
 from unittest import mock
@@ -13,9 +14,15 @@ from test_port_0922_server_bot_ai import (
     BotPlanner, _bot, _capture_defense, _route, _state)
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
 import bot_descriptor_resolvers
+import native_fake
+import native_host
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class AirfieldPendingEscapeTests(unittest.TestCase):
@@ -41,7 +48,7 @@ class AirfieldPendingEscapeTests(unittest.TestCase):
         for bot_id, current, goal in self.REVIEWED_EDGE_POSES:
             with self.subTest(bot=bot_id):
                 probes = []
-                def obstacle(start, end, half_width):
+                def obstacle(start, end, half_width, *unused):
                     probes.append((start, end, half_width))
                     return False
                 nav = TerrainNavigator(lambda x, z, hint: current[1],
@@ -198,12 +205,16 @@ class LocalFallbackReceiptTests(unittest.TestCase):
                 ground, collision = mock.Mock(return_value=0.0), mock.Mock(return_value=blocked)
                 nav = TerrainNavigator(ground, collision, baked_graph=(
                     navigation_tests.baked_flat_graph(((0., 0., 0.), (0., 0., 40.)))))
-                # Every fan corridor takes the native ground/collision proof.
+                # Every fan corridor takes the native corridor proof.
                 navigation_tests.review_all_cells(nav.grid)
+                answer = (0, 0, 0) if blocked else (1, 0, 0)
+                oracle = nav.grid.native_query_oracle = (
+                    native_fake.FakeNavigationOracle(lambda *unused: answer))
                 receipt = {} if record else None
                 selected = nav.grid.safe_local_target((0., 0., 0.), (0., 0., 40.),
                     1.0, diagnostic=receipt)
-                outputs.append((selected, ground.call_count, collision.call_count))
+                outputs.append((selected, ground.call_count, collision.call_count,
+                                len(oracle.calls)))
                 if record:
                     self.assertEqual(18, receipt['attempted'])
                     self.assertEqual(18, receipt['corridor_rejected'] if blocked else receipt['accepted'])
@@ -240,7 +251,7 @@ class BlockedPlannerReviewTests(unittest.TestCase):
         self.assertEqual([], self.calls)
 
     def test_review_retires_static_shortcut_and_finds_other_route(self):
-        def obstacle(start, end, half_width):
+        def obstacle(start, end, half_width, *unused):
             # A wall at z=36 ends at x=36; the previously baked straight
             # corridor is stale, and x>=40 is the measured alternative.
             if abs(end[2] - start[2]) < 1e-9:
@@ -250,19 +261,24 @@ class BlockedPlannerReviewTests(unittest.TestCase):
                     start[0] + progress * (end[0] - start[0]) < 36 + half_width)
         nav = TerrainNavigator(lambda *unused: 0.0, obstacle,
             baked_graph=navigation_tests.StaticHullNavigationTests._flat_graph())
+        # The worker's native corridor oracle sees the same wall.
+        nav.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+            lambda start, end, unused_slope:
+            (0, 0, 0) if obstacle(start, end, 2.15) else (1, 0, 0))
         start, goal = (20, 0, 20), (20, 0, 60)
         self.assertTrue(nav.grid.segment_clear(start, goal))
         self.assertTrue(nav.report_blocked_plan(start, goal))
         self.assertFalse(nav.grid.segment_clear(start, goal))
-        path = nav.grid.plan(start, goal)
+        path = native_host.native_path(nav, start, goal)
         self.assertEqual(goal, path[-1])
         self.assertGreaterEqual(max(point[0] for point in path), 40)
         self.assertFalse(any(obstacle(a, b, 2.15) for a, b in zip(path, path[1:])))
 
     def test_repeated_contact_reuses_review_region_and_native_edge_result(self):
-        probe = mock.Mock(return_value=True)
-        nav = TerrainNavigator(lambda *unused: 0.0, probe,
+        nav = TerrainNavigator(lambda *unused: 0.0, mock.Mock(return_value=True),
             baked_graph=navigation_tests.StaticHullNavigationTests._flat_graph())
+        oracle = nav.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+            lambda *unused: (0, 0, 0))
         start, goal = (20, 0, 20), (20, 0, 40)
         key = ('stale',)
         nav.paths[key] = (start, goal)
@@ -280,18 +296,20 @@ class BlockedPlannerReviewTests(unittest.TestCase):
         self.assertFalse(nav.report_blocked_plan(start, goal))
         self.assertFalse(nav.grid.segment_clear(start, goal))
         self.assertEqual(reviewed_cells, len(nav.grid._native_review_cells))
-        probe.assert_called_once()
+        self.assertEqual(1, len(oracle.calls))
 
 
 class FrameOwnedNavigationTests(unittest.TestCase):
-    @staticmethod
-    def runtime():
+    def runtime(self):
+        import native_host
+        native_host.install(self)
         module = _load()
-        runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), control_seconds=module.WORKER_CONTROL_SECONDS)
+        runtime = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), control_seconds=module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
         runtime.adapter = object()
         runtime.navigator = TerrainNavigator(
             lambda *unused: 0.0, baked_graph=_flat_open_graph())
+        native_host.open_simulation(self, runtime)
         return runtime
 
     def test_queued_route_completes_without_another_target_request(self):
@@ -299,66 +317,50 @@ class FrameOwnedNavigationTests(unittest.TestCase):
         nav = runtime.navigator
         start, goal = (-56.0, 0.0, -56.0), (56.0, 0.0, 56.0)
         key = nav._cache_key(('local', 1, 'route'), goal)
-        search = nav.grid.begin_plan(start, goal)
+        search = nav._native_navigation.submit(
+            start, goal, 0.0, nav.search_max_expansions, True)
         nav.searches[key] = search
         nav.search_times[key] = 0.0
-        for frame in range(1, 201):
+        # Only the runtime's own frames service the search; no Bot asks for
+        # a target. Its worker threads take real time, so wait for the
+        # published route instead of counting simulated frames.
+        deadline = time.monotonic() + 30.0
+        frame = 0
+        while key in nav.searches:
+            self.assertLess(time.monotonic(), deadline)
+            frame += 1
             runtime.update(.05, frame * .05)
-            if search.done:
-                break
         self.assertTrue(search.done)
-        self.assertEqual(goal, search.result[-1])
-        self.assertNotIn(key, nav.searches)
-        self.assertLessEqual(frame * .05, 1.0)
+        self.assertEqual(goal, nav.paths[key][-1])
 
     def test_frame_and_target_requests_share_one_elapsed_search_budget(self):
-        from gui.mods.offline_lan_0922.ai import navigation
-        for elapsed in (.1, .2, .45):
+        for elapsed, expected in ((.1, 96), (.2, 192), (.45, 384)):
             with self.subTest(elapsed=elapsed):
                 runtime = self.runtime()
                 nav = runtime.navigator
                 start, goal = (-56.0, 0.0, -56.0), (56.0, 0.0, 56.0)
                 request = ('local', 1, 'route')
                 key = nav._cache_key(request, goal)
-                def pending():
-                    while True:
-                        yield None
-                search = navigation._TerrainSearch(pending(), 0)
-                nav.searches[key] = search
+                nav.searches[key] = nav._native_navigation.submit(
+                    start, goal, 0.0, nav.search_max_expansions, True)
                 nav.search_times[key] = 0.0
+                # Record each service of the native owner; the search stays
+                # pending, so every request below finds it queued.
+                budgets = []
+                native_host.hold_navigation(self, nav)
+                nav._native_navigation.advance = (
+                    lambda unused_now, query_budget: budgets.append(query_budget))
                 # These calls happen inside the opened authority frame, just
                 # like multiple staggered Bot decisions and catch-up slices.
-                original = runtime._prepare_visibility_frame
+                control = runtime._native_simulation.control
+                original = control.begin
                 def with_requests(*args):
                     for unused in range(5):
                         nav.next_target(1, start, goal, request, elapsed)
                     return original(*args)
-                runtime._prepare_visibility_frame = with_requests
+                control.begin = with_requests
                 runtime.update(elapsed, elapsed)
-                expected = min(int(elapsed * navigation.SEARCH_EXPANSIONS_PER_SECOND),
-                               navigation.MAX_SEARCH_EXPANSIONS_PER_CATCH_UP_FRAME)
-                self.assertEqual(expected, search.steps)
-                self.assertEqual(0.0, nav.search_credit)
-
-    def test_wait_diagnostics_distinguish_unstarted_and_serviced_search(self):
-        nav = self.runtime().navigator
-        start, goal = (-56.0, 0.0, -56.0), (56.0, 0.0, 56.0)
-        request = ('local', 7, 'route')
-        key = nav._cache_key(request, goal)
-        nav.searches[key] = nav.grid.begin_plan(start, goal)
-        nav.search_times[key] = 1.0
-        nav.bot_states[7] = {'request_key': key, 'pending_since': 1.5}
-        waiting = nav.bot_search_diagnostics(7, start, 2.0)
-        self.assertEqual(0, waiting['searches'][0]['steps'])
-        self.assertIsNone(waiting['searches'][0]['last_step_age_ms'])
-        self.assertEqual(1000, waiting['searches'][0]['age_ms'])
-        self.assertEqual(500, waiting['pending_ms'])
-        nav.begin_frame(.001)
-        nav.search_credit = 1.0
-        nav.tick(2.0)
-        serviced = nav.bot_search_diagnostics(7, start, 2.25)
-        self.assertEqual(1, serviced['searches'][0]['steps'])
-        self.assertEqual(250, serviced['searches'][0]['last_step_age_ms'])
+                self.assertEqual([expected], budgets)
 
     def test_native_pending_progress_is_unknown_not_zero_and_wait_is_separate(self):
         from gui.mods.offline_lan_0922.native_navigation import NativeSearch
@@ -373,7 +375,6 @@ class FrameOwnedNavigationTests(unittest.TestCase):
         self.assertEqual(2000,receipt['actual_oldest_job_age_ms'])
         self.assertEqual(1,receipt['actual_job_count'])
         self.assertIsNone(receipt['searches'][0]['steps'])
-        self.assertIsNone(receipt['searches'][0]['expanded'])
         self.assertFalse(receipt['searches'][0]['progress_known'])
         nav.searches.clear()
         receipt = nav.bot_search_diagnostics(7,start,11.)

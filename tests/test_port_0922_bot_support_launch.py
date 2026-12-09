@@ -5,6 +5,7 @@ from unittest import mock
 
 from test_port_0922_bot_runtime import _load
 import bot_descriptor_resolvers
+import native_host
 
 
 class BotSupportLaunchTests(unittest.TestCase):
@@ -13,7 +14,9 @@ class BotSupportLaunchTests(unittest.TestCase):
 
     def state(self, speed=3.5588, pitch=-0.02729):
         return dict(id=8, x=358.95, y=-0.18, z=-47.07, yaw=-0.21857,
-                    speed=speed, half_length=3.0, vertical_speed=0.0,
+                    speed=speed, half_length=3.0, half_width=1.7,
+                    collision_shape=bot_descriptor_resolvers.SHAPE,
+                    vertical_speed=0.0,
                     airborne=False, grounded_once=True, terrain_pitch=pitch,
                     pitch=pitch, last_drive_pitch=pitch)
 
@@ -21,7 +24,7 @@ class BotSupportLaunchTests(unittest.TestCase):
         for step in (0.0001, 1.0 / 120.0, 1.0 / 60.0, 0.04, 0.2):
             with self.subTest(step=step):
                 support = [0.2929]
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: support[0])
                 state = self.state()
                 runtime._update_vertical_motion(state, step)
@@ -41,7 +44,7 @@ class BotSupportLaunchTests(unittest.TestCase):
     def test_stationary_live_hull_and_wreck_get_no_impulse_from_support(self):
         for alive in (True, False):
             with self.subTest(alive=alive):
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: 0.2929)
                 state = self.state(speed=0.0)
                 state['alive'] = alive
@@ -53,7 +56,7 @@ class BotSupportLaunchTests(unittest.TestCase):
         for speed, pitch in ((12.0, -0.2), (-12.0, 0.2)):
             for support in (None, -20.0):
                 with self.subTest(speed=speed, support=support):
-                    runtime = self.module.BotRuntime(
+                    runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                         1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: support)
                     state = self.state(speed, pitch)
                     state['last_drive_pitch'] = -pitch
@@ -66,7 +69,7 @@ class BotSupportLaunchTests(unittest.TestCase):
                         state['vertical_speed'])
 
     def test_corridor_slope_and_suspension_animation_cannot_launch_flat_hull(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: -20.0)
         state = self.state(speed=12.0, pitch=0.0)
         state.update(last_drive_pitch=-0.6, pitch=-0.4,
@@ -77,7 +80,7 @@ class BotSupportLaunchTests(unittest.TestCase):
         self.assertLess(state['vertical_speed'], 0.0)
 
     def test_airborne_velocity_is_not_replaced_by_ground_tangent(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: -20.0)
         state = self.state(speed=12.0, pitch=-0.2)
         state.update(y=8.0, airborne=True, vertical_speed=-7.0)
@@ -90,7 +93,7 @@ class BotSupportLaunchTests(unittest.TestCase):
         for speed, pitch in ((10.0, math.atan(0.25)),
                              (-10.0, -math.atan(0.25))):
             with self.subTest(speed=speed):
-                runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
                 state = self.state(speed, pitch)
                 for unused in range(50):
                     ground = state['y'] - 0.1

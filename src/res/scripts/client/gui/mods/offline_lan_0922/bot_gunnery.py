@@ -41,8 +41,9 @@ tactics available.  An onset of zero is the original behaviour exactly.
 Every draw is seeded from stable round, Bot and target identity, so a
 recomputed draw reproduces the same gunner rather than re-rolling one
 mid-engagement.
-The radius law matches ``bot_runtime._dispersed_barrel_angles`` so the project
-keeps one truncated-half-normal idiom instead of two.
+The radius law matches the native weapon store's shot scatter
+(``NativeWeapons.scattered_angles``) so the project keeps one
+truncated-half-normal idiom instead of two.
 """
 
 import hashlib

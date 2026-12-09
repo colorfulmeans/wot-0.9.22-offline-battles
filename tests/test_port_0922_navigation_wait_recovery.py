@@ -10,6 +10,12 @@ sys.path.insert(0, str(ROOT / 'src' / 'res' / 'scripts' / 'client'))
 
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver, recovery_probe_distance
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class NavigationWaitRecoveryTests(unittest.TestCase):
@@ -21,7 +27,8 @@ class NavigationWaitRecoveryTests(unittest.TestCase):
         state = {'id': 27, 'team': 2, 'slot': 11, 'position': (0.0, 0.0, 0.0),
                  'yaw': 0.0, 'speed': 0.0, 'dt': 0.1,
                  'half_length': 2.8677990436553955,
-                 'half_width': 1.5697760581970215}
+                 'half_width': 1.5697760581970215,
+                 'collision_shape': bot_descriptor_resolvers.SHAPE}
         state.update(changes)
         return state
 
@@ -115,7 +122,8 @@ class NavigationWaitRecoveryTests(unittest.TestCase):
         for terrain_clear, neighbours in (
                 (False, ()),
                 (True, ({'id': 26, 'team': 2, 'position': (0.0, 0.0, -6.0),
-                         'yaw': 0.0, 'half_length': 2.8, 'half_width': 1.6},))):
+                         'yaw': 0.0, 'half_length': 2.8, 'half_width': 1.6,
+                         'shape': bot_descriptor_resolvers.SHAPE},))):
             with self.subTest(terrain_clear=terrain_clear):
                 adapter = self.adapter()
                 state = self.state(navigation_recovery_allowed=True,

@@ -213,5 +213,5 @@ PyObject *WOT_CDECL world_run_native(PyObject *,PyObject *args) {
         if(context.error)std::rethrow_exception(context.error);
         return int_new(result);
     }catch(const PythonAllocationFailed &) {profile.fail();return 0;}
-     catch(...) {profile.fail();return entered?int_new(-2):fallback();}
+     catch(...) {profile.fail();return entered?int_new(-2):rejected();}
 }

@@ -9,6 +9,11 @@ import test_port_0922_oct03_bot_egress as egress
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
 from gui.mods.offline_lan_0922 import prebaked_navigation as pn
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class E5GridTests(unittest.TestCase):
@@ -16,7 +21,7 @@ class E5GridTests(unittest.TestCase):
         module = bots._load()
         graph = pn.with_shore_hazards(json.loads((Path(__file__).resolve().parents[1]/'navgraphs/84_winter.json').read_bytes()))
         grid = TerrainGrid(lambda *a: None, baked_graph=graph)
-        runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.baked_graph = graph
         runtime.navigator = types.SimpleNamespace(grid=grid)
         position = (131.36720942127297, -8.927963256835938, -271.86953915534394)

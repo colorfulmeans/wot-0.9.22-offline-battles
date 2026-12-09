@@ -8,20 +8,20 @@ from unittest import mock
 from test_port_0922_navigation import TerrainNavigator
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from gui.mods.offline_lan_0922 import tank_collision
+import native_host
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = json.loads((ROOT / 'tests/fixtures/caucasus_043353_contact_exits.json').read_text())
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ReverseContactTests(unittest.TestCase):
     def setUp(self):
         self.driver = LocalDriver()
         self.case = DATA['t95']
-
-    def reverse(self, peers=None, distance=2.0):
-        c = self.case
-        return self.driver._reference_reverse_blocked_by_vehicle(c['position'], c['yaw'],
-            c['peers'] if peers is None else peers, c['half_length'], c['half_width'], distance)
 
     def test_recorded_t95_tangent_does_not_deepen_overlap(self):
         c = self.case; p = c['position']; w = c['peers'][0]
@@ -30,41 +30,29 @@ class ReverseContactTests(unittest.TestCase):
             w['yaw'], (w['half_width'], w['half_length']))
         self.assertAlmostEqual(.0027854934275488574, hit[2])
         self.assertAlmostEqual(0., -math.sin(c['yaw'])*hit[0]-math.cos(c['yaw'])*hit[1])
+        # The native sweep's verdict for this pose is a fixed vector of
+        # tools/check_native_driver_geometry.py; this keeps the recorded facts.
         for distance in (.05, .1, .5, 1., 2.):
             with self.subTest(distance=distance):
-                self.assertIsNone(self.reverse(distance=distance))
                 q = [p[0]-math.sin(c['yaw'])*distance, p[1], p[2]-math.cos(c['yaw'])*distance]
                 after = tank_collision._obb_overlap(q[0], q[2], c['yaw'],
                     (c['half_width'], c['half_length']), w['position'][0], w['position'][2],
                     w['yaw'], (w['half_width'], w['half_length']))
                 self.assertLessEqual(after[2], hit[2]+1.e-9)
 
-    def test_other_rear_hull_still_blocks_full_sweep(self):
-        c = self.case; p = c['position']; y = c['yaw']
-        rear = dict(id=99, position=(p[0]-math.sin(y)*8.,p[1],p[2]-math.cos(y)*8.),
-                    yaw=y,half_length=3.,half_width=2.)
-        self.assertEqual(99, self.reverse(c['peers']+[rear]))
-        self.assertIsNone(self.reverse(c['peers']+[rear], .1))
-
-    def test_initial_rear_contact_that_deepens_is_rejected(self):
-        self.assertEqual(4, self.driver._reference_reverse_blocked_by_vehicle(
-            (0.,0.,0.),0.,[dict(id=4,position=(0.,0.,-6.),yaw=0.,
-            half_length=3.5,half_width=1.5)],3.5,1.5,1.))
-
-    def test_intermediate_hull_cannot_be_skipped_by_endpoint(self):
-        self.assertEqual(4, self.driver._reference_reverse_blocked_by_vehicle(
-            (0.,0.,0.),0.,[dict(id=4,position=(0.,0.,-9.),yaw=0.,
-            half_length=1.,half_width=1.)],3.5,1.5,20.))
-
-    def test_native_and_reference_wrapper_publish_same_decision_inputs(self):
+    def test_wrapper_publishes_the_native_decision_and_fails_closed(self):
         c=self.case
-        for native in (None,-1,0):
+        for native,blocker,verdict in ((None,True,'native_rejected'),(-1,None,'clear'),
+                                       (0,23,'vehicle_occupied')):
             with self.subTest(native=native), mock.patch.object(self.driver,'_native_geometry',return_value=native):
                 result=self.driver._reverse_blocked_by_vehicle(c['position'],c['yaw'],c['peers'],
                     c['half_length'],c['half_width'],2.)
                 receipt=self.driver._last_reverse_receipt
-                self.assertEqual(23 if native==0 else None,result)
+                self.assertEqual(blocker,result)
+                self.assertIs(type(blocker),type(result))
                 self.assertEqual(result,receipt['blocker'])
+                self.assertEqual(verdict,receipt['result'])
+                self.assertNotIn('backend',receipt)
                 self.assertEqual(tuple(c['position']),receipt['origin'])
                 self.assertEqual(2.,receipt['distance'])
 
@@ -84,7 +72,7 @@ class NativeExitAdmissionTests(unittest.TestCase):
     def select(self, nav, c):
         state={}
         result=nav._new_local_fallback(c['bot'],tuple(c['current']),tuple(c['origin']),
-            tuple(c['goal']),c['at'],(),state)
+            tuple(c['goal']),c['at'],state)
         return result,state['local_selection']
 
     def test_recorded_e3_and_amx_keep_native_proved_exit_despite_coarse_cost(self):
@@ -172,7 +160,7 @@ class NativeExitAdmissionTests(unittest.TestCase):
     def test_retained_exit_rechecks_and_publishes_wreck_moving_into_corridor(self):
         c=DATA['connectors'][0];nav=self.scene(c);state={}
         target=nav._new_local_fallback(c['bot'],tuple(c['current']),tuple(c['origin']),
-            tuple(c['goal']),c['at'],(),state)
+            tuple(c['goal']),c['at'],state)
         nav.bot_states[c['bot']]=state
         self.assertEqual(target,nav._retained_local_fallback(c['bot'],c['current'],c['goal'],c['at']+.1,state))
         a,b=c['current'],target

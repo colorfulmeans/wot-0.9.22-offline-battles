@@ -1,8 +1,12 @@
-"""Current Python physical owner versus fused C++ world-query frontiers.
+"""Current Python physical owner over the fused C++ world-query frontiers.
 
-Both arms retain the same shipping geometry primitives and source-derived drive
-block. Exact full states, reports, ordered engine queries and committed effects
-are compared. Analytic fixtures do not establish embedded-game performance.
+The source-derived drive block runs with the shipping native extension. The
+reused ray scope must reproduce the uncached run exactly: full states,
+reports, committed effects and the order of every engine query. The uncached
+run is compared with tools/native_vectors/native_world_pipeline.json through
+its physical signature: every actor's final pose, the scenario actor's pose
+in each frame, reports, effects, the engine-query count and the first and
+last 16 queries. Analytic fixtures do not establish embedded-game performance.
 """
 from __future__ import print_function
 import os,sys,imp,copy,time,json,math,re,textwrap
@@ -11,6 +15,7 @@ tools=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,tools)
 scene_module=imp.load_source('simulation_motion_scene',tools+'/native_simulation_motion_fixture.py')
 from gui.mods.offline_lan_0922 import native_math,bot_runtime as bot
 from gui.mods.offline_lan_0922.native_engine_query import EngineQuery
+from native_fixed_vectors import Vectors
 
 
 def near(a, b, label):
@@ -193,6 +198,18 @@ def setup(scene, case, bot):
                      push_x=.25, push_z=.5)
 
 
+POSE_FIELDS = ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'speed', 'vertical_speed',
+               'push_x', 'push_z', 'airborne', 'alive', 'health', 'siege_state')
+
+
+def physical_signature(states, reports, queries, effects):
+    """A compact fixed-vector view of one run; 16 is the scenario actor."""
+    pose = lambda state: [state.get(name) for name in POSE_FIELDS]
+    return (dict((actor, pose(state)) for actor, state in states[-1].items()),
+            [pose(frame[16]) for frame in states], reports, effects,
+            len(queries), queries[:16], queries[-16:])
+
+
 def engine_queries(scene):
     # Keep exact ordered native frontiers. Ignore trace-only simulation labels.
     return [(row['name'], row['args']) for row in scene.frontier_log
@@ -201,15 +218,11 @@ def engine_queries(scene):
 
 extension=sys.argv[1]
 backend=imp.load_dynamic('offline_math_batch_native',extension)
-class Legacy(object):
- def __getattr__(self,name):
-  if name in ('world_run_native', 'rotation_envelope', 'rotation_departure', 'contact_ground'):raise AttributeError(name)
-  return getattr(backend,name)
 drive=reference_drive(bot)
 original_ray=EngineQuery._ray
 def uncached_ray(self,*args):
  # Compare every requested engine frontier before testing the production
- # reuse policy. Legacy dispatch has no EngineQuery cache to disable.
+ # reuse policy.
  scopes=self._ray_scopes
  self._ray_scopes=[]
  try:return original_ray(self,*args)
@@ -230,13 +243,14 @@ def check_reused_queries(actual,expected,label):
  assert index==len(actual), (label,'reordered or additional queries',index,len(actual))
  return omitted
 
+vectors=Vectors('native_world_pipeline')
 results=[]
 for case in ['movement','wall','wreck','landing','fatal_landing','airborne_wall','drowning','overturn','new_siege','motion_trace']:
  arms=[]
- for selected,reuse in ((Legacy(),False),(backend,False),(backend,True)):
+ for reuse in (False,True):
   EngineQuery._ray=original_ray if reuse else uncached_ray
-  scene=scene_module.HostScene(case,native_library='');setup(scene,case,bot)
-  native_math._backend,native_math._attempted=selected,True
+  scene=scene_module.HostScene(case,native_library=extension);setup(scene,case,bot)
+  native_math._backend,native_math._attempted=backend,True
   commands=dict((a,(1.,(a%3-1)*.15,0.)) for a in scene.runtime.states)
   scene.frontier_log[:]=[];start=time.clock();states=[];reports=[]
   for frame in range(4):
@@ -244,18 +258,19 @@ for case in ['movement','wall','wreck','landing','fatal_landing','airborne_wall'
    reports.append(run_reference(scene,bot,commands,.2,scene.now,drive))
    states.append(copy.deepcopy(scene.runtime.states))
   elapsed=(time.clock()-start)*1000
-  if selected is backend:
-   assert native_math.snapshot()['world_failures']==0
-   assert native_math.snapshot()['world_run_native']>0
+  assert native_math.snapshot()['world_failures']==0
+  assert native_math.snapshot()['world_run_native']>0
   arms.append((states,reports,engine_queries(scene),scene.effect_log,elapsed))
  EngineQuery._ray=original_ray
  try:
-  for i in range(4):near(arms[1][i],arms[0][i],case+'/'+str(i))
-  for i in (0,1,3):near(arms[2][i],arms[1][i],case+'/reuse/'+str(i))
-  omitted=check_reused_queries(arms[2][2],arms[1][2],case+'/reuse/queries')
+  vectors.check(case,physical_signature(*arms[0][:4]),tolerance=2.e-7)
+  for i in (0,1,3):near(arms[1][i],arms[0][i],case+'/reuse/'+str(i))
+  omitted=check_reused_queries(arms[1][2],arms[0][2],case+'/reuse/queries')
  except AssertionError as e:
   print('DIFFERENCE',case,str(e)[:1500]);raise
- print('PASS',case,'legacy/native ms/4frames',round(arms[0][4],3),round(arms[1][4],3))
- results.append(dict(case=case,legacy_ms=arms[0][4],native_ms=arms[1][4],
-                     reused_ms=arms[2][4],reused_rays=omitted))
-print(json.dumps(dict(ok=True,cases=len(results),states_per_case=116,results=results),sort_keys=True))
+ print('PASS',case,'native/reused ms/4frames',round(arms[0][4],3),round(arms[1][4],3))
+ results.append(dict(case=case,native_ms=arms[0][4],
+                     reused_ms=arms[1][4],reused_rays=omitted))
+recorded=vectors.finish()
+print(json.dumps(dict(ok=True,cases=len(results),states_per_case=116,
+                      fixed_vectors=recorded,results=results),sort_keys=True))

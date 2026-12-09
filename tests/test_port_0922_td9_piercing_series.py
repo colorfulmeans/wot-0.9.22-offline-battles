@@ -267,7 +267,7 @@ class TD9ReceiptTests(unittest.TestCase):
             receipt = _latest_receipt(state, state.players[1].account_key)
             self.assertEqual(3, receipt['stats']['max_piercing_series'])
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='04_himmelsdorf', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            restarted = server.BattleState(map_name='04_himmelsdorf', receipt_state_path=path, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, state.players[1].account_key)
             self.assertEqual(receipt, replay)
             quest = definition('<results><key>inBattleMaxPiercingSeries</key>'

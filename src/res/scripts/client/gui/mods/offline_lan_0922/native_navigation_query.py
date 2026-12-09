@@ -28,29 +28,17 @@ def _report_failure(error):
 
 
 class Oracle(object):
-    @classmethod
-    def create(cls, owner):
-        try:
-            result = cls(owner)
-            return result if result._capabilities is not None else None
-        except Exception as error:
-            _report_failure(error)
-            return None
+    """The hidden worker's only navigation corridor proof."""
 
     def __init__(self, owner, backend=None):
         if backend is None:
             from . import native_math
-            backend = native_math._load()
+            backend = native_math.require()
         self.backend = backend
         self.owner = owner
         self._avatar = owner._avatar
         self._bots = owner._bots
         self.last_receipt = {}
-        self._capabilities = None
-        if (backend is None or not hasattr(backend, 'nav_query_run') or
-                not hasattr(backend, 'nav_query_filter')):
-            _report_failure('native nav_query_run/nav_query_filter are missing')
-            return
         from . import destructibles_sensor
         water = getattr(owner._runtime.bigworld, 'wg_collideWater', None)
         vector = owner._runtime.math.Vector3
@@ -78,8 +66,6 @@ class Oracle(object):
             slope_limit=None):
         global _reported_active
         self.last_receipt = dict(start=tuple(start), end=tuple(end), reason='unavailable')
-        if self._capabilities is None:
-            return None
         if (self.owner._avatar is not self._avatar or
                 self.owner._bots is not self._bots or
                 self.owner._avatar.spaceID != self._capabilities[5]):

@@ -64,7 +64,8 @@ from gui.mods.offline_lan_0922.worker_diagnostics import (
     WorkerCombatDiagnostics, timed, call as timed_call, observed_ray,
     observed_call, observed)
 from gui.mods.offline_lan_0922 import (
-    ballistics, burst_mechanics, combat_rules, critical_damage, descriptor_donation,
+    ballistics, burst_mechanics, combat_rules, credit_coefficients,
+    critical_damage, descriptor_donation,
     destructibles_compat, device_damage, effective_params,
     equipment_mechanics, gun_mechanics, hull_aiming,
     lan_client as lan_protocol,
@@ -95,12 +96,6 @@ DIAGNOSTIC_TOP_FRAMES = 3
 DIAGNOSTIC_PERCENTILE_SAMPLES = 4096
 _WORKER_DIAGNOSTIC_FIELDS = (
     'alive_bot_ticks', 'suspension_param_failures',
-    'visibility_queue_depth',
-    'visibility_queue_max_depth', 'visibility_oldest_stale_age_ms',
-    'visibility_oldest_stale_max_age_ms', 'visibility_admitted',
-    'visibility_completed', 'visibility_deferred',
-    'visibility_selected_services', 'visibility_fire_services',
-    'visibility_new_services', 'visibility_ordinary_services',
     'shot_lane_pending_pairs', 'shot_lane_pending_max_pairs',
     'shot_lane_oldest_due_age_ms', 'shot_lane_oldest_due_max_age_ms',
     'shot_lane_completed_pairs',
@@ -1022,8 +1017,6 @@ class _FrameDiagnostics(object):
              'control_debt_ms=%s max_control_step_ms=%s '
              'astar_pending=%s astar_credit=%s astar_budget_remaining=%s '
              'astar_budget_exhausted=%s astar_completed=%s astar_failed=%s '
-             'visibility_queue_depth_max=%s/%s '
-             'visibility_oldest_ms_max=%s/%s '
              'shot_lane_pending_max=%s/%s '
              'shot_lane_oldest_due_ms_max=%s/%s '
              'shot_lane_completed_deferred=%s/%s '
@@ -1039,11 +1032,6 @@ class _FrameDiagnostics(object):
                  control.get('astar_budget_exhausted_callbacks'),
                  control.get('astar_completed'),
                  control.get('astar_failed'),
-                 bot_diagnostics.get('visibility_queue_depth'),
-                 bot_diagnostics.get('visibility_queue_max_depth'),
-                 bot_diagnostics.get('visibility_oldest_stale_age_ms'),
-                 bot_diagnostics.get(
-                     'visibility_oldest_stale_max_age_ms'),
                  bot_diagnostics.get('shot_lane_pending_pairs'),
                  bot_diagnostics.get('shot_lane_pending_max_pairs'),
                  bot_diagnostics.get('shot_lane_oldest_due_age_ms'),
@@ -1348,93 +1336,29 @@ class _DestructibleSweepHitTester(object):
         self.bbox = bbox
 
 
-def _trig_interval_extrema(cosine_factor, sine_factor, start, end):
-    """Return exact extrema of ``a*cos(angle) + b*sin(angle)`` on an interval."""
-    start = float(start)
-    end = float(end)
-    if end < start:
-        start, end = end, start
-    values = [
-        cosine_factor * math.cos(start) + sine_factor * math.sin(start),
-        cosine_factor * math.cos(end) + sine_factor * math.sin(end),
-    ]
-    stationary = math.atan2(sine_factor, cosine_factor)
-    first = int(math.ceil((start - stationary) / math.pi))
-    last = int(math.floor((end - stationary) / math.pi))
-    for offset in range(first, last + 1):
-        angle = stationary + offset * math.pi
-        values.append(
-            cosine_factor * math.cos(angle) +
-            sine_factor * math.sin(angle))
-    return min(values), max(values)
-
-
 def _destructible_rotation_interval_bbox(bbox, half_angle, pivot_offset=0.0):
     """Enclose every rotation of ``bbox`` within ``[-half_angle,+half_angle]``.
 
     The returned box is expressed in the midpoint hull frame.  Its horizontal
-    bounds are analytical extrema over all four original corners, so the cover
-    cannot open a gap between sampled yaws.  This is a swept-volume broadphase,
-    not a finite ray approximation.
+    bounds are the native analytical extrema over all four original corners,
+    so the cover cannot open a gap between sampled yaws.  This is a
+    swept-volume broadphase, not a finite ray approximation.  Returns None
+    when native rejected the input: the caller blocks that unproved turn.
     """
-    operation = getattr(native_math._load(), 'rotation_envelope', None)
-    if callable(operation):
-        result = native_math.call('rotation_envelope', bbox, half_angle, pivot_offset)
-        if result is not None:
-            return result
-    return _reference_rotation_interval_bbox(bbox, half_angle, pivot_offset)
-
-
-def _reference_rotation_interval_bbox(bbox, half_angle, pivot_offset=0.0):
-    minimum, maximum = bbox[:2]
-    half_angle = abs(float(half_angle))
-    horizontal_x = []
-    horizontal_z = []
-    for local_x in (float(minimum[0]), float(maximum[0])):
-        for local_z in (float(minimum[2]), float(maximum[2])):
-            low, high = _trig_interval_extrema(
-                local_x - pivot_offset, local_z, -half_angle, half_angle)
-            horizontal_x.extend((low + pivot_offset, high + pivot_offset))
-            low, high = _trig_interval_extrema(
-                local_z, pivot_offset - local_x, -half_angle, half_angle)
-            horizontal_z.extend((low, high))
-    return (
-        (min(horizontal_x), float(minimum[1]), min(horizontal_z)),
-        (max(horizontal_x), float(maximum[1]), max(horizontal_z)),
-    )
-
-
-def _trig_linear_interval_minimum(a, b, start, end, drift):
-    """Exact min of a*cos(theta)+b*sin(theta)+drift*t on t in [0,1]."""
-    delta = end-start
-    values = [a*math.cos(start)+b*math.sin(start),
-              a*math.cos(end)+b*math.sin(end)+drift]
-    radius = math.hypot(a, b)
-    if abs(delta)*radius <= 1.0e-15:
-        return min(values)
-    rhs = -drift/(delta*radius)
-    if -1.0 <= rhs <= 1.0:
-        phase = math.atan2(-a, b)
-        alpha = math.acos(rhs)
-        lo, hi = min(start, end), max(start, end)
-        for root in (phase+alpha, phase-alpha):
-            first = int(math.ceil((lo-root)/(2.0*math.pi)))
-            last = int(math.floor((hi-root)/(2.0*math.pi)))
-            for cycle in range(first, last+1):
-                angle = root+cycle*2.0*math.pi
-                t = (angle-start)/delta
-                if 0.0 <= t <= 1.0:
-                    values.append(a*math.cos(angle)+b*math.sin(angle)+drift*t)
-    return min(values)
+    return native_math.call('rotation_envelope', bbox, half_angle, pivot_offset)
 
 
 def _rotation_departing_contact(position, bbox, start_yaw, end_yaw,
                                 pitch=0.0, roll=0.0, previous_contacts=None,
                                 translation=(0.0, 0.0), pivot_offset=0.0):
-    if not callable(getattr(native_math._load(), 'rotation_departure', None)):
-        return _reference_rotation_departing_contact(
-            position, bbox, start_yaw, end_yaw, pitch, roll,
-            previous_contacts, translation, pivot_offset)
+    """Permit only reduced penetration of a face already inside this body.
+
+    A replacement can appear inside an occupied hull. Probing its enclosing
+    yaw box then blocks both turn directions forever. The native corner sweep
+    proves that the end improves clearance and no intermediate corner goes
+    deeper than the start. A rejected proof keeps the hit blocking. The
+    caller recasts after this individual hit to retain every other wall.
+    """
     low, high = bbox[:2]
     pose_y = world_collision._hull_pose_y(pitch, roll)
     angles = (float(start_yaw), float(start_yaw) + _angle_delta(start_yaw, end_yaw))
@@ -1449,92 +1373,15 @@ def _rotation_departing_contact(position, bbox, start_yaw, end_yaw,
             (point.x, point.y, point.z), (normal.x, normal.y, normal.z),
             gradient)
         if result is None:
-            return _reference_rotation_departing_contact(
-                position, bbox, start_yaw, end_yaw, pitch, roll,
-                previous_contacts, translation, pivot_offset)(collision)
+            return False
         improves, inside = result
         if not improves or inside:
             return bool(improves)
-        # Preserve the lazy exact-footprint witness and its engine query order.
-        for old_point, old_normal in (previous_contacts()
-                if callable(previous_contacts) else ()):
-            alignment = (normal.x * old_normal.x + normal.y * old_normal.y +
-                         normal.z * old_normal.z)
-            difference = ((point.x - old_point.x) * normal.x +
-                          (point.y - old_point.y) * normal.y +
-                          (point.z - old_point.z) * normal.z)
-            if alignment >= 0.9999 and abs(difference) <= 0.001:
-                return True
-        return False
-    return departing
-
-
-def _reference_rotation_departing_contact(position, bbox, start_yaw, end_yaw,
-                                pitch=0.0, roll=0.0, previous_contacts=None,
-                                translation=(0.0, 0.0), pivot_offset=0.0):
-    """Permit only reduced penetration of a face already inside this body.
-
-    A replacement can appear inside an occupied hull. Probing its enclosing
-    yaw box then blocks both turn directions forever. Test the complete
-    analytical corner sweep against that contact plane: the end must improve
-    clearance, and no intermediate corner may go deeper than the start.
-    The caller recasts after this individual hit to retain every other wall.
-    """
-    low, high = bbox[:2]
-    pose_y = world_collision._hull_pose_y(pitch, roll)
-    end_yaw = float(start_yaw) + _angle_delta(start_yaw, end_yaw)
-    sine, cosine = math.sin(start_yaw), math.cos(start_yaw)
-    pivot_offset = float(pivot_offset or 0.0)
-
-    def departing(collision):
-        point, normal = collision[:2]
-        if normal.y < -0.2 or abs(pose_y[1]) < 0.1:
-            return False
-        dx, dy, dz = (point.x - position[0], point.y - position[1],
-                      point.z - position[2])
-        x, z = dx * cosine - dz * sine, dx * sine + dz * cosine
-        y = (dy - x * pose_y[0] - z * pose_y[2]) / pose_y[1]
-        inside = all(low[i] - 0.001 <= value <= high[i] + 0.001
-                     for i, value in enumerate((x, y, z)))
-        before, after, swept = [], [], []
-        plane_travel = translation[0]*normal.x + translation[1]*normal.z
-        # A non-centre track turn moves the chassis centre around the planted
-        # track.  Folding that exact arc into each corner's trigonometric
-        # coefficients lets an already occupied wall plane release when the
-        # track-pivot turn reduces penetration.  Previously pivot turns disabled
-        # this departing-contact proof entirely, so a hull that touched a wall
-        # could have both A/D directions vetoed forever.
-        pivot_constant = pivot_offset * (
-            normal.x * cosine - normal.z * sine)
-        for cx in (low[0], high[0]):
-            for cy in (low[1], high[1]):
-                for cz in (low[2], high[2]):
-                    # Rotating around local X=pivot_offset is equivalent to
-                    # rotating (cx-pivot_offset, cz) about the fixed pivot and
-                    # adding the pivot's world-plane constant.
-                    pivot_x = cx - pivot_offset
-                    a = normal.x * pivot_x + normal.z * cz
-                    b = normal.x * cz - normal.z * pivot_x
-                    height = normal.y * (cx * pose_y[0] +
-                                        cy * pose_y[1] + cz * pose_y[2])
-                    before.append(a * cosine + b * sine +
-                                  pivot_constant + height)
-                    after.append(a * math.cos(end_yaw) +
-                                 b * math.sin(end_yaw) + pivot_constant +
-                                 height + plane_travel)
-                    swept.append(_trig_linear_interval_minimum(
-                        a, b, start_yaw, end_yaw, plane_travel) +
-                        pivot_constant + height)
-        support_slide = (world_collision._drivable_surface(collision) and
-                         min(after) >= min(before) - 1.0e-8)
-        improves = ((min(after) > min(before) + 1.0e-8 or support_slide) and
-                    min(swept) >= min(before) - 1.0e-8)
-        if not improves or inside:
-            return improves
         # The enclosing interval lane can sit outside the old side while
         # still striking the same already-penetrated wall. Require another
         # native hit from the EXACT starting footprint to establish that
-        # contact plane. An outside point alone cannot grant passage.
+        # contact plane, preserving its lazy query order. An outside point
+        # alone cannot grant passage.
         for old_point, old_normal in (previous_contacts()
                 if callable(previous_contacts) else ()):
             alignment = (normal.x * old_normal.x + normal.y * old_normal.y +
@@ -2272,8 +2119,6 @@ class BattleRuntime(object):
         self._projectile_interface_capped_round = None
         self._decal_probe = None
         self._spotted_signature = None
-        self._local_spotting_cache = None
-        self._local_factors_cache = None
         self._remote_spotting_cache = {}
         self._local_still_since = None
         self._published_vision_radius = None
@@ -2445,6 +2290,9 @@ class BattleRuntime(object):
             return False
         if lan_client is None:
             raise ValueError('LAN client is required')
+        # A missing or older native module is an installation fault. Refuse
+        # the round before any state changes; nothing replaces native code.
+        native_math.require()
         self._runtime = self._runtime or _load_runtime()
         self._config = dict(config or {})
         self._worker_mode = bool(self._config.get('worker_mode', False))
@@ -2665,8 +2513,6 @@ class BattleRuntime(object):
         self._projectile_interface_budget = None
         self._projectile_interface_capped_round = None
         self._spotted_signature = None
-        self._local_spotting_cache = None
-        self._local_factors_cache = None
         self._remote_spotting_cache = {}
         self._remote_ram_profile_cache = {}
         self._local_still_since = None
@@ -3704,12 +3550,11 @@ class BattleRuntime(object):
             # Every unique destroyed-model prerequisite is submitted now in
             # this one startup callback; bot presentation staggering is a
             # separate later phase and never throttles this prewarm.
-            lineup_ready = self._prepare_bot_vehicle_assignments(descriptor)
-            if (self._start_message.get('bot_lineup') or
-                    self._start_message.get('bot_excluded_vehicles')) and \
-                    not lineup_ready:
+            # Every Bot slot needs its own vehicle; no slot borrows the
+            # player's vehicle when the roster cannot be prepared.
+            if not self._prepare_bot_vehicle_assignments(descriptor):
                 raise RuntimeError(
-                    'the configured Bot roster is not available in this client')
+                    'the Bot roster is not available in this client')
             self._prepare_spawn_assignments()
             position, yaw = self._state_world_pose(local)
             self._local_position = position
@@ -3943,9 +3788,6 @@ class BattleRuntime(object):
                 player_descriptor_resolver=self._resolve_player_descriptor,
                 direction_probe=self._direction_probe,
                 vehicle_selector=self._select_bot_vehicle,
-                visibility_probe=self._bot_visibility,
-                visibility_async_probe=(self._bot_visibility_async
-                                        if self._worker_mode else None),
                 firing_lane_probe=self._bot_firing_lane,
                 friendly_lane_probe=self._bot_friendly_firing_lane,
                 direct_launch_origin_probe=self._bot_direct_launch_origin,
@@ -3960,15 +3802,13 @@ class BattleRuntime(object):
                 spawn_resolver=self._formation_pose,
                 impact_contacts_resolver=self._bot_impact_module_contacts,
                 ground_probe=self._navigation_ground,
-                navigation_height_columns=(self._navigation_height_columns
-                    if self._worker_mode else None),
+                navigation_height_columns=self._navigation_height_columns,
                 # Use the player's near-body support layer for Bot height
                 # and attitude. The wider placement query can acquire an
                 # overhead bridge and turn every clear step into a rollback.
                 physics_ground_probe=self._support_column,
                 physics_ground_limit_probe=self._bot_support_column,
-                navigation_surface_probe=(self._navigation_surface_observation
-                    if self._worker_mode else None),
+                navigation_surface_probe=self._navigation_surface_observation,
                 obstacle_probe=self._navigation_obstacle,
                 arena_bounds=self._arena_bounds,
                 cover_probe=self._sample_bot_cover,
@@ -3984,9 +3824,7 @@ class BattleRuntime(object):
                 ram_contact_probe=self._bot_ram_contact_armor,
                 bot_equipment_resolver=(
                     self._default_bot_equipment_contracts),
-                destructible_body_scan=(
-                    self._scan_bot_destructible_body
-                    if self._worker_mode else None),
+                destructible_body_scan=self._scan_bot_destructible_body,
                 baked_graph=self._navigation_graph,
                 # Keep logical probe counts for frame correlation, but do not
                 # read a high-resolution clock around every native query. The
@@ -3998,10 +3836,12 @@ class BattleRuntime(object):
                 probe_clock=(_PROFILE_CLOCK if self._worker_mode else None),
                 probe_timing_seconds=(
                     WORKER_NATIVE_PROBE_SECONDS if self._worker_mode else 0.0),
-                control_seconds=(
-                    WORKER_CONTROL_SECONDS if self._worker_mode else None),
-                control_clock=(_PROFILE_CLOCK if self._worker_mode else None),
+                control_seconds=WORKER_CONTROL_SECONDS,
+                control_clock=_PROFILE_CLOCK,
                 combat_diagnostics=self._combat_diagnostics)
+            # Bot sight is this runtime's native sight frontier only; a
+            # visible client never owns Bots, so it never asks.
+            self._bots.sight_owner = self
             self._bots.support_context = self._stack_support_context
             self._bots.stack_impact = self._bot_stack_impact
             self._bots.stack_impact_contact = self._bot_stack_impact_contact
@@ -4010,7 +3850,7 @@ class BattleRuntime(object):
             self._bots.stack_publication = self._stack_publication
             if self._worker_mode:
                 from .native_navigation_query import Oracle
-                self._bots.native_query_oracle = Oracle.create(self)
+                self._bots.native_query_oracle = Oracle(self)
             reset_pose_animation_writes()
             track_damage.reset_diagnostics()
             provider = getattr(self._avatar, 'guiSessionProvider', None)
@@ -5175,6 +5015,14 @@ class BattleRuntime(object):
                     return critical
         return {'crew_ko': []}
 
+    def _required_local_effective_params(self):
+        """Return the accepted row of the player's own tank; it is required."""
+        snapshot = self._accepted_local_effective_params()
+        if snapshot is None:
+            raise RuntimeError(
+                'player effective vehicle parameters are unavailable')
+        return snapshot
+
     def _accepted_local_effective_params(self):
         """Return the immutable server-published row, resolving it once."""
         if self._worker_mode:
@@ -5240,9 +5088,8 @@ class BattleRuntime(object):
             '%s\n' % (vehicle_name, error))
 
     def _select_bot_vehicle(self, raw):
-        return self._bot_vehicle_assignments.get(
-            (int(raw.get('team', 1)), int(raw.get('slot', 0))),
-            self._config['vehicle'])
+        return self._bot_vehicle_assignments[
+            (int(raw.get('team', 1)), int(raw.get('slot', 0)))]
 
     @staticmethod
     def _vehicle_excluded(entry):
@@ -5263,10 +5110,14 @@ class BattleRuntime(object):
 
     @staticmethod
     def _vehicle_profile(entry):
-        """Convert a #1513 vehicle item or descriptor type to AI data."""
+        """Convert a #1513 vehicle item or descriptor type to AI data.
+
+        The tier comes from the pinned #1513 table, as every server tier does.
+        """
+        name = str(_field(entry, 'name', ''))
         return {
-            'name': str(_field(entry, 'name', '')),
-            'level': int(_field(entry, 'level', 1) or 1),
+            'name': name,
+            'level': credit_coefficients.VEHICLE_TIERS[name],
             'tags': _field(entry, 'tags', ()) or (),
         }
 
@@ -5384,17 +5235,14 @@ class BattleRuntime(object):
                 team = int(raw.get('team', 0) or 0)
                 if team not in humans_by_team:
                     continue
-                try:
-                    if (not self._worker_mode and raw.get('id') == getattr(
-                            self.client, 'player_id', None)):
-                        descriptor = player_descriptor
-                    else:
-                        descriptor = self._resolve_descriptor(
-                            raw.get('vehicle'))
-                    humans_by_team[team].append(
-                        self._vehicle_profile(descriptor.type))
-                except Exception:
-                    pass
+                if (not self._worker_mode and raw.get('id') == getattr(
+                        self.client, 'player_id', None)):
+                    descriptor = player_descriptor
+                else:
+                    descriptor = self._resolve_descriptor(
+                        raw.get('vehicle'))
+                humans_by_team[team].append(
+                    self._vehicle_profile(descriptor.type))
             if not humans_by_team[1] and not humans_by_team[2]:
                 team = int(getattr(self.client, 'team', 1) or 1)
                 humans_by_team[1 if team != 2 else 2].append(player_profile)
@@ -7822,13 +7670,11 @@ class BattleRuntime(object):
         # copied-physics frame already has one earlier sample to difference.
         self._local_motion_history.append(
             (0.0, tuple(float(value) for value in self._local_position)))
-        self._local_physics = vehicle_physics.derive_params(
-            entity.typeDescriptor,
-            self._local_factors(entity.typeDescriptor))
-        if self._replay_mode:
-            snapshot = self._accepted_local_effective_params()
-            if snapshot is not None:
-                self._local_physics = dict(snapshot['physics'])
+        if not self._worker_mode:
+            # The hidden worker never drives its own tank and has no
+            # player row.
+            self._local_physics = dict(
+                self._required_local_effective_params()['physics'])
         # The ten-spring trial is derived lazily on the first copied-physics
         # tick. A malformed detailed chassis descriptor can then fall back to
         # the existing support path without aborting local-vehicle startup.
@@ -8904,7 +8750,7 @@ class BattleRuntime(object):
     def _garage_item(self):
         """Return the visible client's mounted item, never the worker's item.
 
-        The mounted consumables and the crew live on the garage item, not on
+        The mounted ammunition and the crew live on the garage item, not on
         the battle descriptor, exactly as in the 0.8.2 law.  A hidden worker
         has its own unrelated garage Account, though: reading that item would
         combine one vehicle's crew, ammunition and equipment with the room's
@@ -8930,9 +8776,7 @@ class BattleRuntime(object):
         ``retire_current_player`` destroys the lobby Account, so
         ``g_currentVehicle`` stops answering once the battle Avatar exists.
         #1513 ``gui_items.Vehicle`` carries ``Shell`` items with ``intCD`` and
-        ``count``, and a ``VehicleEquipment`` whose regular consumables list
-        their installed items.  The fourth-slot battle booster is a separate
-        collection; freeze it here too, while the garage Account still exists.
+        ``count``.
         """
         if self._garage_loadout is not None:
             return self._garage_loadout
@@ -8946,7 +8790,6 @@ class BattleRuntime(object):
             self._garage_loadout = {
                 'shells': dict((int(k), int(n)) for k, n in recorded.get('ammo', ())),
                 'shell_order': tuple(int(x['compact_descr']) for x in recorded['gun']['shots']),
-                'equipments': (), 'battle_boosters': (), 'crew': (),
                 'crew_group': int(self.client.reader.header.get('local_crew_group', 0)),
                 'camouflage_id': (recorded.get('camouflage') or {}).get('camouflage_id'),
                 'outfit': self._remote_outfit(row, 'player'),
@@ -8955,11 +8798,6 @@ class BattleRuntime(object):
             }
             return self._garage_loadout
         item = self._garage_item()
-        vehicle_equipment = getattr(item, 'equipment', None)
-        consumables = getattr(
-            vehicle_equipment, 'regularConsumables', None)
-        booster_slots = getattr(
-            vehicle_equipment, 'battleBoosterConsumables', None)
         shells = None if item is None else {}
         shell_order = []
         if shells is not None:
@@ -8975,11 +8813,6 @@ class BattleRuntime(object):
         self._garage_loadout = {
             'shells': shells,
             'shell_order': tuple(shell_order),
-            'equipments': (() if consumables is None else
-                           tuple(consumables.getInstalledItems())),
-            'battle_boosters': (() if booster_slots is None else
-                                tuple(booster_slots.getInstalledItems())),
-            'crew': crew,
             'crew_group': commander_group(crew),
             'camouflage_id': self._garage_camouflage_id(item),
             'outfit': self._garage_outfit(item),
@@ -9142,8 +8975,7 @@ class BattleRuntime(object):
         profile = self._spotting_profile(descriptor, local=True)
         loadout = self._local_loadout(descriptor)
         snapshot = self._garage_loadout_snapshot()
-        native_factors = self._local_factors(descriptor)
-        native_factor_values = native_factors or {}
+        factors = self._required_local_effective_params()['factors']
         effective_skills = (
             {} if self._local_effective_params is None else
             self._local_effective_params['skills'])
@@ -9153,30 +8985,17 @@ class BattleRuntime(object):
         moving_add, moving_mult = profile['invisibility_moving']
         still_add, still_mult = profile['invisibility_still']
         shot_factor = self._shot_invisibility_factor(descriptor)
-        physics = vehicle_physics.derive_params(descriptor, native_factors)
+        physics = vehicle_physics.derive_params(descriptor, factors)
         gun_factors = _field(_field(descriptor, 'gun', {}),
                              'shotDispersionFactors', {}) or {}
         chassis_factors = _field(_field(descriptor, 'chassis', {}),
                                  'shotDispersionFactors', (0.0, 0.0)) or (
                                      0.0, 0.0)
-        snapshot_crew_increase = 0.0
-        factor_equipments = (
-            tuple(snapshot['equipments']) +
-            tuple(snapshot.get('battle_boosters', ())))
-        for equipment in factor_equipments:
-            increase = _field(equipment, 'crewLevelIncrease', None)
-            if increase is None:
-                increase = _field(
-                    _field(equipment, 'descriptor', {}),
-                    'crewLevelIncrease', 0.0)
-            snapshot_crew_increase += _number(increase)
         misc = _field(descriptor, 'miscAttrs', {}) or {}
         device_rammer_factor = loadout_law._misc_factor(
-            misc, 'gunReloadTimeFactor',
-            (loadout_law.RAMMER_RELOAD_FACTOR
-             if native_factors is None and loadout['has_rammer'] else 1.0))
+            misc, 'gunReloadTimeFactor')
         sys.stdout.write(
-            '[Offline LAN 0.9.22] PARAMS source=%s view=%.1f '
+            '[Offline LAN 0.9.22] PARAMS view=%.1f '
             'view_still=%.1f binoc=%.3f binoc_delay=%.1fs '
             'conceal_move=%.2f%% conceal_still=%.2f%% at_shot=%.3f '
             'reload=%.2fs aim=%.2fs disp=%.4f disp_move=%.3f '
@@ -9184,8 +9003,6 @@ class BattleRuntime(object):
             'turret_deg=%.2f gun_deg=%.2f hull_deg=%.2f '
             'terrain=%s power_hp=%.0f speed=%.1f/%.1f repair=%.3f '
             'big_kit=%s radio=%.0f\n' % (
-                'client-factors' if loadout['from_client_factors']
-                else 'fallback',
                 self._vision_radius(descriptor, local=True),
                 self._vision_radius(
                     descriptor, local=True,
@@ -9214,12 +9031,9 @@ class BattleRuntime(object):
                 _number(_field(_field(descriptor, 'radio', {}),
                                'distance', 0.0)) * loadout['radio_factor']))
         sys.stdout.write(
-            '[Offline LAN 0.9.22] PARAMS crew=%.1f/%.1f recon=%.1f '
-            'camo_crew=%.1f camo_factor=%.4f vision_factor=%.4f '
+            '[Offline LAN 0.9.22] PARAMS camo_factor=%.4f vision_factor=%.4f '
             'net=%.3f paint=%s rammer=%s vents=%s brothers=%s '
             'rations=%s intuition=%d deadeye=%s sixth=%s expert=%s\n' % (
-                loadout['crew_level'], loadout['effective_crew_level'],
-                profile['recon_level'], profile['camouflage_level'],
                 profile['camouflage_factor'], profile['vision_factor'],
                 still_add, snapshot['camouflage_id'],
                 loadout['has_rammer'], loadout['has_ventilation'],
@@ -9231,17 +9045,13 @@ class BattleRuntime(object):
             '[Offline LAN 0.9.22] PARAMS reload_chain '
             'base_reload=%.3fs device_rammer_factor=%.6f '
             'native_crew_level_increase=%.2f '
-            'snapshot_crew_level_increase=%.2f '
             'native_gun_reload_factor=%.6f '
             'final_reload_factor=%.6f final_reload=%.3fs\n' % (
                 _number(_field(_field(descriptor, 'gun', {}),
                                'reloadTime', 0.0)),
                 device_rammer_factor,
-                _number(_field(
-                    native_factor_values, 'crewLevelIncrease', 0.0)),
-                snapshot_crew_increase,
-                _number(_field(
-                    native_factor_values, 'gun/reloadTime', 1.0), 1.0),
+                factors['crewLevelIncrease'],
+                factors['gun/reloadTime'],
                 _number(loadout.get('reload_factor'), 1.0),
                 _number(state.reload)))
         return True
@@ -9266,28 +9076,24 @@ class BattleRuntime(object):
                          for key in sorted(layout)),
                 ','.join(counts), loaded))
 
-    def _local_loadout(self, descriptor):
-        """Build the passive modifier bundle for the player's own vehicle.
+    def _local_loadout(self, unused_descriptor):
+        """Return the passive modifier bundle of the player's own vehicle.
 
-        The garage client already donated this final bundle and the server
-        accepted it before the round started.  Prefer that immutable row so
-        the visible gun clock consumes exactly the same directive-adjusted
-        value as the hidden authority worker.  The captured garage snapshot
-        remains a startup/test fallback and supplies native factors used by
-        local physics and diagnostics.
+        The garage client donated this final bundle and the server accepted
+        it before the round started, so the visible gun clock consumes
+        exactly the same directive-adjusted value as the hidden authority
+        worker.  The visible client requires that accepted row.  The hidden
+        worker has no local vehicle and therefore no local loadout.
         """
-        if self._local_loadout_cache is not None:
-            return self._local_loadout_cache
-        if self._local_effective_params is not None:
-            self._local_loadout_cache = dict(
-                self._local_effective_params['loadout'])
-            return self._local_loadout_cache
-        snapshot = self._garage_loadout_snapshot()
-        crew = snapshot['crew']
-        self._local_loadout_cache = loadout_law.modifiers(
-            descriptor, snapshot['equipments'],
-            loadout_law.crew_skill_names(crew) if crew else None,
-            factors=self._local_factors(descriptor))
+        if self._local_loadout_cache is None:
+            if self._worker_mode:
+                raise RuntimeError(
+                    'the hidden worker has no local vehicle loadout')
+            snapshot = self._accepted_local_effective_params()
+            if snapshot is None:
+                raise RuntimeError(
+                    'player effective vehicle parameters are unavailable')
+            self._local_loadout_cache = dict(snapshot['loadout'])
         return self._local_loadout_cache
 
     def _equipment_stages(self):
@@ -11358,11 +11164,8 @@ class BattleRuntime(object):
         if name is None or not isinstance(identity, (tuple, list)) or \
                 len(identity) < 1:
             return False
-        names = getattr(self._runtime.nations, 'NAMES', None)
-        if not names:
-            return False
         try:
-            nation = names[int(identity[0])]
+            nation = self._runtime.nations.NAMES[int(identity[0])]
         except (IndexError, KeyError, TypeError, ValueError):
             return False
         return is_gold_shell(nation, name)
@@ -15958,15 +15761,15 @@ class BattleRuntime(object):
             unsupported_boundary = None
             if self._projectile_pitch_hull_aiming(descriptor):
                 unsupported_boundary = \
-                    'pitch_hull_body_ground_unavailable_live_fallback'
+                    'pitch_hull_body_ground_unavailable_live_pose'
             elif bool(getattr(target, 'isTurretDetached', False)):
                 unsupported_boundary = \
-                    'turret_attachment_history_unavailable_live_fallback'
+                    'turret_attachment_history_unavailable_live_pose'
             if unsupported_boundary is not None:
-                # Preserve the pre-history-pose gameplay path for unsupported
-                # #1513 contracts. Its live orientation is imperfect, but it
-                # keeps these vehicles hittable while explicitly recording
-                # the body/ground or attachment evidence boundary.
+                # The rule for these vehicles: the LAN pose carries no
+                # body/ground matrices or turret attachment history, so the
+                # chord is tested against the live pose, which keeps them
+                # hittable. The record names which evidence is absent.
                 record['projectile_collision_pose_boundary'] = \
                     unsupported_boundary
                 current_position = self._projectile_current_positions.get(key)
@@ -16526,6 +16329,30 @@ class BattleRuntime(object):
                 float((hit[0] - scene_start).length) +
                 _SHOT_OCCLUSION_EPSILON >= distance)
 
+    @staticmethod
+    def _layer_device(layer):
+        """Name of the device a collision layer's material belongs to."""
+        return str(getattr(getattr(layer[2], 'extra', None), 'name', '') or '')
+
+    def _he_direct_layers(self, layers, blast_collisions, contact):
+        """Module layers of a non-penetrating HE direct hit.
+
+        The strongest blast ray scores the exposed modules. A track the shell
+        itself struck takes the direct-hit zone rule even where that ray does
+        not cross it, and the blast never reaches that same track twice.
+        """
+        stop_distance = (contact.get('distance')
+                         if contact is not None else None)
+        if stop_distance is None:
+            stop_distance = min(layer[0] for layer in layers)
+        struck = [layer for layer in layers
+                  if layer[0] <= stop_distance + 0.000001 and
+                  self._layer_device(layer) in track_damage.TRACK_DEVICE_NAMES]
+        names = set(self._layer_device(layer) for layer in struck)
+        return struck + [
+            layer for layer in combat_rules.collision_layers(blast_collisions)
+            if self._layer_device(layer) not in names]
+
     def _projectile_he_blast_contact(
             self, meta, record, target, shot, impact, rolled_damage,
             state=None, pose=None, seed=None):
@@ -16742,8 +16569,8 @@ class BattleRuntime(object):
         layers = combat_rules.collision_layers(collisions)
         explosion_direction = trace_end - trace_start
         if blast_contact is not None:
-            layers = combat_rules.collision_layers(
-                blast_contact['collisions'])
+            layers = self._he_direct_layers(
+                layers, blast_contact['collisions'], contact)
             # The internal cone starts where the blast reached the hull.
             # Its ten-calibre depth must not be spent crossing the outside
             # gap from a screen or the original, thicker impact plate.
@@ -16773,7 +16600,9 @@ class BattleRuntime(object):
                     explosion_direction, damage, legacy_shell,
                     attacker_id, deadeye=deadeye, with_delta=True,
                     allow_interior=(int(result) == 2 or
-                                    blast_contact is not None)))
+                                    blast_contact is not None),
+                    collision_contacts=self._collision_contacts(
+                        collision_evidence)))
         elif int(result) != 0:
             damage, critical, critical_delta = timed_call(
                 diagnostic, 'projectile.critical_direct',
@@ -17172,9 +17001,9 @@ class BattleRuntime(object):
                         # Match the existing chord boundary for vehicles whose
                         # separate body/ground or attachment history is absent.
                         record['projectile_collision_pose_boundary'] = (
-                            'pitch_hull_body_ground_unavailable_live_fallback'
+                            'pitch_hull_body_ground_unavailable_live_pose'
                             if self._projectile_pitch_hull_aiming(descriptor)
-                            else 'turret_attachment_history_unavailable_live_fallback')
+                            else 'turret_attachment_history_unavailable_live_pose')
                         pose = None
                     else:
                         critical_target = self._projectile_frozen_target(
@@ -18340,20 +18169,13 @@ class BattleRuntime(object):
         return advanced > 0
 
     def _worker_diagnostic_totals(self):
-        """Project only bounded non-negative Bot diagnostic integers."""
+        """Project the Bot runtime's own diagnostic integers."""
         try:
             raw = {} if self._bots is None else self._bots.diagnostic_totals()
         except Exception:
             raw = {}
-        result = {}
-        if isinstance(raw, dict):
-            for name in _WORKER_DIAGNOSTIC_FIELDS:
-                value = raw.get(name)
-                if (isinstance(value, bool) or
-                        not isinstance(value, _INTEGER_TYPES) or value < 0):
-                    continue
-                result[name] = int(value)
-        return result
+        return dict((name, raw[name])
+                    for name in _WORKER_DIAGNOSTIC_FIELDS if name in raw)
 
     def _worker_control_snapshot(self):
         # The worker samples this before its Bot runtime exists and after
@@ -19896,13 +19718,14 @@ class BattleRuntime(object):
                     bool(contact.get('visible')) != (time_left > 0.0)):
                 raise ValueError('team spot memory time is invalid')
             if not spectating:
-                if 'radio_recipients' in contact:
-                    time_left = max([float(row.get('time_left', 0.0))
-                        for row in contact['radio_recipients']
-                        if row.get('kind') == 'human' and
-                        int(row.get('id', 0)) == local_id] or [0.0])
-                elif local_id not in contact.get('visible_by_player_ids', ()):
-                    time_left = 0.0
+                recipients = contact.get('radio_recipients')
+                if not isinstance(recipients, list):
+                    # The server relays every contact with its recipients.
+                    continue
+                time_left = max([float(row.get('time_left', 0.0))
+                    for row in recipients
+                    if row.get('kind') == 'human' and
+                    int(row.get('id', 0)) == local_id] or [0.0])
             deadlines[(record_kind, target_id)] = now + time_left
 
         # This is a complete worker-owned relative snapshot.  Replace its
@@ -20534,6 +20357,10 @@ class BattleRuntime(object):
             slice_yaw = float(start_yaw) + yaw_delta * middle
             interval_bbox = _destructible_rotation_interval_bbox(
                 posed_bbox, abs(yaw_delta) * 0.5 / float(steps), pivot_offset)
+            if interval_bbox is None:
+                # An unproved swept envelope blocks this pose like a hard body.
+                saw_hard = True
+                break
             if pivot_offset:
                 # The interval box encloses the whole arc around the held
                 # track, in the exact midpoint chassis frame.
@@ -20952,12 +20779,16 @@ class BattleRuntime(object):
         occupied front and rear halves.  ``commit_enabled=False`` makes this a
         read-only recast through the ordinary broken-skin filter, preserving
         both backing walls and damaged-model materials.
+
+        With destructible interactions disabled for the round there is no
+        replacement BSP, but a static recast (wreck turn, pivot or travel)
+        still runs; every destructible then stays solid.
         """
-        if self._destructibles is None:
-            return True
+        from gui.mods.offline_lan_0922 import destructibles_sensor
         if (not include_static and not pivot_offset and
                 math.hypot(*translation) <= 1.0e-9 and
-                not self._destructibles.native_replacement_bsp_active()):
+                (self._destructibles is None or
+                 not self._destructibles.native_replacement_bsp_active())):
             # Before the first accepted retained replacement there is no
             # damaged BSP to find.  The ordinary catalog/baked guards own live
             # objects without paying for two native sweeps per slice.
@@ -20966,9 +20797,16 @@ class BattleRuntime(object):
             pitch = self._local_pitch
         if roll is None:
             roll = self._local_roll
-        bbox = self._destructibles._vehicle_body_bbox(descriptor)
+        sensor = (destructibles_sensor if self._destructibles is None
+                  else self._destructibles)
+        bbox = sensor._vehicle_body_bbox(descriptor)
         if bbox is None:
-            return True
+            # A body without a measured box cannot prove the turn clear.
+            if record_local:
+                self._local_world_collision_trace = {}
+                self._local_motion_kinds = 'world'
+                self._local_motion_status = 'hard'
+            return False
         yaw_delta = _angle_delta(float(start_yaw), float(end_yaw))
         if abs(yaw_delta) <= 1.0e-8:
             return True
@@ -20987,6 +20825,13 @@ class BattleRuntime(object):
         # world pose changes; never retain a native collision answer here.
         interval_bbox = _destructible_rotation_interval_bbox(
             bbox, abs(yaw_delta) * 0.5 / float(steps), pivot_offset)
+        if interval_bbox is None:
+            # An unproved swept envelope blocks this turn; no contact trace.
+            if record_local:
+                self._local_world_collision_trace = {}
+                self._local_motion_kinds = 'world'
+                self._local_motion_status = 'hard'
+            return False
         sweep_descriptor = _destructible_world_sweep_descriptor(
             descriptor, interval_bbox)
         slice_travel = (translation[0]/steps, translation[1]/steps)
@@ -21339,7 +21184,7 @@ class BattleRuntime(object):
                 source='authoritative_body_sweep')
         from . import arena_boundary
         bounds = self._arena_bounds
-        length, width = state.get('half_length',3.5),state.get('half_width',1.7)
+        length, width = state['half_length'], state['half_width']
         end = position if distance is None else (position[0]+math.sin(travel_yaw)*distance,
             position[1],position[2]+math.cos(travel_yaw)*distance)
         boundary_clear = (arena_boundary.rotation_clear(bounds,position,body_yaw,travel_yaw,length,width)
@@ -21556,8 +21401,6 @@ class BattleRuntime(object):
         if self._destructibles is not None and not airborne:
             tree = self._tree_motion_proposal(
                 position, yaw, contact_end, yaw, speed, descriptor, now, dt)
-            if tree.get('status') in ('pending', 'hard'):
-                tree = {'status': 'clear', 'requires_commit': False}
         if (commit_enabled and self._destructibles is not None and not airborne and
                 movement_dir * float(speed) > 0.0 and rotation_dir == 0 and
                 abs(turn_speed) <= 0.01 and
@@ -24483,6 +24326,22 @@ class BattleRuntime(object):
         if timings is not None:
             timings['local_solver'] = timings.get('local_solver', 0.0) + max(
                 0.0, _PROFILE_CLOCK() - solver_started)
+        if solved is None:
+            # The native solver rejected this sample. Hold the tick pose with
+            # zero vertical and angular speed; the next tick solves again.
+            # Contacts and the support gradient were sampled at the final X/Z
+            # pose this hold abandons.
+            if tick_pose is not None:
+                position = tuple(tick_pose)
+            self._local_spring_ground_memory = None
+            self._local_pseudo_ground_memory = None
+            self._local_vertical_speed = 0.0
+            self._local_suspension_pitch_velocity = 0.0
+            self._local_suspension_roll_velocity = 0.0
+            self._local_suspension_support_vertical_speed = 0.0
+            self._local_suspension_support_gradient = None
+            self._local_support_rise_blocked = True
+            return position
         now = self._clock()
         abnormal = vehicle_physics.suspension_abnormal_step(physics_state, solved)
         if ((any(value is None or getattr(value, 'offset', None) is not None
@@ -24494,9 +24353,6 @@ class BattleRuntime(object):
             from .native_input_diagnostics import write_json_record
             write_json_record('LOCAL EDGE SUPPORT', dict(position=position,
                 before=physics_state, solved=solved,
-                replay=vehicle_physics.suspension_replay_receipt(
-                    params, physics_state, ground, dt, pseudo_ground,
-                    support_vertical_speed, solved),
                 motion_pose=motion_pose, tick_pose=tick_pose,
                 yaw=yaw, previous_plane=previous_plane,
                 abnormal=abnormal,
@@ -26045,73 +25901,6 @@ class BattleRuntime(object):
         return {'line_of_sight': best_cover is not None,
                 'foliage_bonus': best_cover or 0.0}
 
-    def _bot_visibility(self, source, target, fired_recently=False):
-        descriptors = []
-        for state in (source, target):
-            kind = 'player' if state.get('kind') == 'human' else 'bot'
-            actor = state.get('network_id', state.get('id', 0))
-            record = self._records.get('%s:%s' % (kind, actor))
-            entity = self._server_entity(record['engine_id']) if record else None
-            descriptors.append(getattr(entity, 'typeDescriptor', None))
-        return self._spot_geometry(source, target, descriptors[0], descriptors[1],
-                                   fired_recently)
-
-    def _bot_visibility_async(self, source, target, fired_recently, now,
-                              fire_sequence, detection):
-        from gui.mods.offline_lan_0922.native_visibility import NativeVisibility
-        enabled = bool(self._foliage is not None and
-                       self._optional_feature_enabled('foliage camouflage'))
-        owner = (self._generation, self._bots.round_id, self._avatar.spaceID)
-        service = self._native_visibility
-        if service is not None and (service.foliage is not self._foliage or
-                service.enabled != enabled or
-                self._native_visibility_owner != owner):
-            service.close()
-            self._native_visibility = None
-            service = None
-        if service is None:
-            service = NativeVisibility.create(self._foliage, enabled)
-            self._native_visibility = service
-            self._native_visibility_owner = owner
-        if service is None:
-            return self._bot_visibility(source, target, fired_recently)
-        descriptors = []
-        identity = [self._avatar]
-        actors = []
-        for state in (source, target):
-            kind = 'player' if state.get('kind') == 'human' else 'bot'
-            actor = state.get('network_id', state.get('id', 0))
-            record = self._records.get('%s:%s' % (kind, actor))
-            entity = self._server_entity(record['engine_id']) if record else None
-            descriptor = getattr(entity, 'typeDescriptor', None)
-            descriptors.append(descriptor)
-            identity.extend((record, entity, descriptor))
-            actors.extend((kind, int(actor)))
-        broken_filter = self._sight_collision_filter()
-        collide_sight = (None if self._destructibles is None else self._destructibles.collide_sight_segment)
-        report = (None if self._destructibles is None else self._destructibles.report_sight_contact)
-
-        def query_ray(start_point, end_point):
-            start, end = self._vector(start_point), self._vector(end_point)
-            if collide_sight is not None:
-                hit = collide_sight(self._avatar.spaceID, start, end,
-                    broken_filter, self._runtime.bigworld.wg_collideSegment)
-            else:
-                args = (self._avatar.spaceID, start, end, 128)
-                if broken_filter is not None:
-                    args += (broken_filter,)
-                hit = self._runtime.bigworld.wg_collideSegment(*args)
-            clear = bool(hit is None or
-                (hit[0] - start).length + spotting.SIGHT_END_TOLERANCE >=
-                (end - start).length)
-            if not clear and report is not None:
-                report(self._avatar.spaceID, start, end, hit)
-            return clear
-
-        return service.request(tuple(actors), tuple(identity), source, target,
-            descriptors, int(max(0, self._turret_server_time_ms()) / 2000),
-            detection, now, fire_sequence, query_ray)
-
     def _bot_aim_context(self, source, target):
         """Keep candidate ownership on the current source/target records."""
         if not isinstance(source, dict):
@@ -26565,10 +26354,10 @@ class BattleRuntime(object):
         try:
             shape = tank_collision.chassis_shape(
                 vehicle.typeDescriptor)
-            blocker_radius = math.hypot(shape[0], shape[1])
         except Exception:
-            fallback = tank_collision.DEFAULT_SHAPE
-            blocker_radius = math.hypot(fallback[0], fallback[1])
+            # Without the blocker's body the lane proves nothing about it.
+            return {'clear': False}
+        blocker_radius = math.hypot(shape[0], shape[1])
         return {
             'clear': False,
             'blocker_kind': record.get('kind'),
@@ -26758,7 +26547,7 @@ class BattleRuntime(object):
                     source.get('_artillery_planned_target'), now)
                 return dict(failure, launch_failed=True,
                             fire_seq=int(fire_seq), shell_index=int(shell_index))
-        return receipt if ready and isinstance(receipt, dict) else None
+        return receipt if ready else None
 
     def _bot_artillery_friendly_lane(
             self, source, unused_target, descriptor, shell_index, receipt):
@@ -27755,7 +27544,7 @@ class BattleRuntime(object):
         if record.get('local') and self._local_physics is not None:
             self._local_physics = vehicle_physics.derive_params(
                 entity.typeDescriptor,
-                self._local_factors(entity.typeDescriptor))
+                self._required_local_effective_params()['factors'])
             self._local_suspension_params = None
             self._local_suspension_probe_trace = ()
             self._local_suspension_disabled = False
@@ -28280,59 +28069,23 @@ class BattleRuntime(object):
     def _spotting_profile(self, descriptor, local=False):
         """Return the device and crew spotting inputs for one descriptor.
 
-        Both sides read the same ``factors`` dictionary the garage panel
-        reads; only the crew behind it differs, because a bot has the default
-        crew instead of the player's own.
+        The player's own tank uses its accepted row. Every other vehicle
+        reads the factors of its descriptor with the default crew.
         """
-        if local and self._replay_mode:
-            snapshot = self._accepted_local_effective_params()
-            if snapshot is not None:
-                return snapshot['spotting']
         if local:
-            if self._local_spotting_cache is None:
-                snapshot = self._garage_loadout_snapshot()
-                crew = snapshot['crew'] or None
-                self._local_spotting_cache = loadout_law.spotting_profile(
-                    descriptor, crew,
-                    level_increase=loadout_law.crew_level_increase(
-                        descriptor, snapshot['equipments'],
-                        loadout_law.crew_skill_names(crew) if crew else None),
-                    factors=self._local_factors(descriptor))
-            return self._local_spotting_cache
+            return self._required_local_effective_params()['spotting']
         # Every non-local vehicle carries the default crew, so its profile
         # depends only on the vehicle type and what is mounted on it.
         key = (_field(descriptor, 'name', ''),
                loadout_law.device_names(descriptor))
         profile = self._remote_spotting_cache.get(key)
         if profile is None:
-            profile = loadout_law.spotting_profile(
-                descriptor, None,
-                level_increase=loadout_law.crew_level_increase(descriptor),
-                factors=loadout_law.attribute_factors(descriptor))
+            factors = loadout_law.attribute_factors(descriptor)
+            if factors is None:
+                loadout_law.note_bare_factors(descriptor)
+            profile = loadout_law.spotting_profile(descriptor, factors=factors)
             self._remote_spotting_cache[key] = profile
         return profile
-
-    def _local_factors(self, descriptor):
-        """Cache the player's own #1513 attribute factors for this round."""
-        if self._local_factors_cache is None:
-            snapshot = self._garage_loadout_snapshot()
-            # updateAttrFactorsWithSplit treats every supplied equipment as
-            # active.  That is correct for passive fuel and food, but would
-            # leave the trigger-only Removed RPM Limiter permanently on.
-            # Until its activation and engine-damage lifecycle is modelled,
-            # omit that one item rather than granting a silent 10% power buff.
-            factor_equipments = (
-                tuple(snapshot['equipments']) +
-                tuple(snapshot.get('battle_boosters', ())))
-            equipments = tuple(
-                equipment for equipment in factor_equipments
-                if not any(
-                    'removedrpmlimiter' in name for name in
-                    loadout_law.equipment_names((equipment,))))
-            self._local_factors_cache = loadout_law.attribute_factors(
-                descriptor, snapshot['crew'] or None,
-                equipments) or False
-        return self._local_factors_cache or None
 
     @staticmethod
     def _player_ram_profile(snapshot, critical=None):
@@ -28387,23 +28140,9 @@ class BattleRuntime(object):
     @staticmethod
     def _base_invisibility(descriptor, profile, camouflage_id=None):
         """#1513 ``computeBaseInvisibility``, returned as ``(moving, still)``."""
-        crew_factor = profile['camouflage_factor']
-        calculator = getattr(descriptor, 'computeBaseInvisibility', None)
-        if callable(calculator):
-            try:
-                values = calculator(crew_factor, camouflage_id)
-                if isinstance(values, (list, tuple)) and len(values) >= 2:
-                    return (_number(values[0]), _number(values[1]))
-            except Exception:
-                pass
-        vehicle_type = _field(descriptor, 'type', {})
-        values = _field(vehicle_type, 'invisibility', (0.0, 0.0))
-        if not isinstance(values, (list, tuple)) or len(values) < 2:
-            values = (0.0, 0.0)
-        misc = _field(descriptor, 'miscAttrs', {})
-        return spotting.base_camouflage(
-            values[0], values[1], crew_factor=crew_factor,
-            invisibility_factor=_field(misc, 'invisibilityFactor', 1.0))
+        values = descriptor.computeBaseInvisibility(
+            profile['camouflage_factor'], camouflage_id)
+        return (_number(values[0]), _number(values[1]))
 
     @staticmethod
     def _invisibility_aspect(profile, moving, still_device_ready):
@@ -30991,8 +30730,6 @@ class BattleRuntime(object):
         self._projectile_interface_budget = None
         self._projectile_interface_capped_round = None
         self._spotted_signature = None
-        self._local_spotting_cache = None
-        self._local_factors_cache = None
         self._remote_spotting_cache = {}
         self._local_still_since = None
         self._published_vision_radius = None

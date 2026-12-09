@@ -14,6 +14,7 @@ from gui.mods.offline_lan_0922 import spg_positions
 import bake_navigation_0922 as bake
 import test_port_0922_battle_runtime as native
 from runtime_bundle_fixture import with_runtime
+import native_host
 
 
 def tiny_graph(width=8, height=8):
@@ -38,6 +39,7 @@ class RouteAdmissionTests(unittest.TestCase):
             g['links'][i] &= 0b10101010
         grid=spg_positions._Graph(g,g['bounds'])
         saved=copy.deepcopy(g)
+        native_host.install(self,module=spg_positions.native_math)
         for start in range(grid.size):
             position=(start%grid.width*grid.cell,0,start//grid.width*grid.cell)
             distances=grid.distances(position)

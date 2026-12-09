@@ -10,6 +10,11 @@ from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from test_port_0922_server_bot_ai import BotPlanner
 import test_port_0922_rear_limited_aim as rear_fixtures
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class CombatProgressOwnershipTests(unittest.TestCase):
@@ -76,7 +81,8 @@ class CombatProgressOwnershipTests(unittest.TestCase):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         adapter = BotAdapter('01_karelia', 7)
         state = dict(id=19, slot=0, position=(0., 0., 0.), yaw=0., speed=0.,
-                     dt=.1, now=1., neighbours=())
+                     dt=.1, now=1., neighbours=(), half_length=3.5, half_width=1.7,
+                     collision_shape=bot_descriptor_resolvers.SHAPE)
         travel = dict(target_id=5, target_kind='bot', combat_mode='advance_contact',
                       move_position=(0., 0., 100.), aim_position=(0., 0., 100.))
         adapter.decide_with_order(dict(state), travel, lambda *args: True)
@@ -206,12 +212,12 @@ class RearApproachOwnershipTests(unittest.TestCase):
         import io
         import test_port_0922_bot_runtime as harness
         descriptor = harness._combat_descriptor(turret_yaw_limits=(-.1, .1), turret_speed=1.)
-        runtime = self.fixture.module.BotRuntime(1,
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1,
             **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),
-            visibility_probe=lambda *unused: True, firing_lane_probe=lambda *unused: False,
+            firing_lane_probe=lambda *unused: False,
             baked_graph=harness._flat_open_graph())
         runtime.battle_start(self.fixture.start)
         runtime._apply_orders(dict(bot_order_revision=1, bot_orders=[dict(
@@ -256,12 +262,12 @@ class RearApproachOwnershipTests(unittest.TestCase):
         import io
         import test_port_0922_bot_runtime as harness
         descriptor = harness._combat_descriptor(turret_yaw_limits=(-.1, .1), turret_speed=1.)
-        runtime = self.fixture.module.BotRuntime(1,
+        runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1,
             **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *unused: dict(clear=True, slope=0.),
             ground_probe=lambda *unused: 0., physics_ground_probe=lambda *unused: 0.,
             spawn_resolver=lambda *unused: ((0., 0., 0.), 0.),
-            visibility_probe=lambda *unused: True, firing_lane_probe=lambda *unused: False,
+            firing_lane_probe=lambda *unused: False,
             baked_graph=harness._flat_open_graph())
         runtime.battle_start(self.fixture.start)
         runtime._apply_orders(dict(bot_order_revision=1, bot_orders=[dict(

@@ -14,9 +14,13 @@ from gui.mods.offline_lan_0922 import critical_damage
 from gui.mods.offline_lan_0922 import device_damage
 from gui.mods.offline_lan_0922 import equipment_mechanics
 from gui.mods.offline_lan_0922 import internal_hit_layouts
-from gui.mods.offline_lan_0922 import internal_layout_profiles
 from gui.mods.offline_lan_0922 import player_critical_mechanics
 from gui.mods.offline_lan_0922 import track_damage
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class _Extra(object):
@@ -38,6 +42,56 @@ class _Material(object):
             # for a nonzero-armour material. Leaving the attribute off keeps
             # the pre-fix behaviour a legacy caller still sees.
             self.damageKind = damage_kind
+
+
+# The extra-bearing materials of #1513 common/vehicle.xml, which
+# items.vehicles.g_cache.commonConfig['materials'] carries:
+# (material kind, extra, chanceToHitByProjectile, chanceToHitByExplosion).
+_COMMON_CONFIG_MATERIALS = (
+    ('engine', 'engineHealth', 0.45, 0.45),
+    ('transmission', 'engineHealth', 0.45, 0.45),
+    ('ammoBay', 'ammoBayHealth', 0.27, 0.27),
+    ('fuelTank', 'fuelTankHealth', 0.45, 0.45),
+    ('radio', 'radioHealth', 0.45, 0.45),
+    ('leftTrack', 'leftTrackHealth', 1.0, 1.0),
+    ('rightTrack', 'rightTrackHealth', 1.0, 1.0),
+    ('gun', 'gunHealth', 0.33, 0.33),
+    ('gunBreech', 'gunHealth', 1.0, 1.0),
+    ('turretRotator', 'turretRotatorHealth', 0.45, 0.45),
+    ('surveyingDevice', 'surveyingDeviceHealth', 0.45, 0.45),
+    ('commander', 'commanderHealth', 0.33, 0.15),
+    ('driver', 'driverHealth', 0.33, 0.15),
+    ('radioman_1', 'radioman1Health', 0.33, 0.15),
+    ('radioman_2', 'radioman2Health', 0.33, 0.15),
+    ('gunner_1', 'gunner1Health', 0.33, 0.15),
+    ('gunner_2', 'gunner2Health', 0.33, 0.15),
+    ('loader_1', 'loader1Health', 0.33, 0.15),
+    ('loader_2', 'loader2Health', 0.33, 0.15),
+)
+
+
+def common_config_modules(overrides=None):
+    """sys.modules entries for a fake #1513 items.vehicles commonConfig.
+
+    ``overrides`` maps a material kind to (projectile, explosion) chances, or
+    to None to leave that material out.
+    """
+    overrides = dict(overrides or {})
+    materials = {}
+    for kind_id, (kind, extra, projectile, explosion) in enumerate(
+            _COMMON_CONFIG_MATERIALS):
+        chances = overrides.get(kind, (projectile, explosion))
+        if chances is None:
+            continue
+        materials[kind_id] = types.SimpleNamespace(
+            extra=_Extra(extra), chanceToHitByProjectile=chances[0],
+            chanceToHitByExplosion=chances[1])
+    vehicles = types.ModuleType('items.vehicles')
+    vehicles.g_cache = types.SimpleNamespace(
+        commonConfig={'materials': materials})
+    items = types.ModuleType('items')
+    items.vehicles = vehicles
+    return {'items': items, 'items.vehicles': vehicles}
 
 
 class _Strict1513Component(object):
@@ -336,39 +390,14 @@ class CriticalDamageTests(unittest.TestCase):
     def test_internal_layout_build_never_probes_native_mapping_api(self):
         from gui.mods.offline_lan_0922 import internal_geometry
 
-        components = []
-
-        def component(name, **values):
-            defaults = {
-                'name': name,
-                'id': 1,
-                'compactDescr': 1,
-                'models': None,
-                'materials': {},
-                'hitTester': types.SimpleNamespace(bbox=(
-                    (-1.5, -0.5, -2.5),
-                    (1.5, 1.5, 2.5), None)),
-                'weight': 100.0,
-            }
-            defaults.update(values)
-            value = _Strict1513Component(**defaults)
-            components.append(value)
-            return value
-
-        descriptor = _Strict1513Component(
-            type=types.SimpleNamespace(
-                name='ussr:MS-1',
-                crewRoles=(
-                    ('commander', 'gunner', 'radioman', 'loader'),
-                    ('driver',))),
-            chassis=component('chassis'),
-            hull=component('hull'),
-            turret=component('turret', yawLimits=(-3.14, 3.14)),
-            gun=component('gun', maxAmmo=30, shots=()),
-            engine=component('engine', weight=120.0),
-            fuelTank=component('fuelTank', weight=40.0),
-            radio=component('radio', weight=15.0))
-        components.append(descriptor)
+        vehicle = 'ussr:R45_IS-7'
+        record = internal_hit_layouts._layout_console.CONSOLE_LAYOUTS_0922[
+            internal_hit_layouts._profile_key(vehicle)]
+        descriptor = _layout_descriptor(vehicle, record[2])
+        components = [descriptor] + [
+            getattr(descriptor, name) for name in (
+                'chassis', 'hull', 'turret', 'gun', 'engine', 'fuelTank',
+                'radio')]
 
         internal_hit_layouts._LAYOUT_CACHE.clear()
         internal_geometry._PROBE_CACHE.clear()
@@ -377,72 +406,88 @@ class CriticalDamageTests(unittest.TestCase):
         layout = critical_damage._offh_internal_layout(descriptor)
 
         self.assertIsNotNone(layout)
-        self.assertEqual(('ussr', 'ms1'), layout['profile_key'])
+        self.assertEqual(('ussr', 'r45is7'), layout['profile_key'])
         self.assertGreater(len(layout['targets']), 0)
         self.assertEqual(0, sum(value.mapping_calls for value in components))
 
-    def test_internal_layout_exact_0922_alias_inventory(self):
-        aliases = internal_layout_profiles.PROFILE_ALIASES_0922
-        profiles = internal_layout_profiles.PROFILES
-        absent = {
-            ('germany', 'pziiia'),
-            ('usa', 'm48a1'),
-            ('usa', 't71'),
-        }
+    def _forget_layout_reports(self):
+        critical_damage.__dict__.pop('_unavailable_layout_reports', None)
+        self.addCleanup(critical_damage.__dict__.pop,
+                        '_unavailable_layout_reports', None)
+        internal_hit_layouts.clear_cache()
+        self.addCleanup(internal_hit_layouts.clear_cache)
 
-        self.assertEqual(218, len(aliases))
-        self.assertEqual(218, len(set(aliases.values())))
-        self.assertTrue(set(aliases).isdisjoint(profiles))
-        self.assertTrue(all(target in profiles for target in aliases.values()))
-        self.assertTrue(all(source[0] == target[0]
-                            for source, target in aliases.items()))
-        self.assertTrue(absent.isdisjoint(set(aliases.values())))
-        direct = set(profiles) - set(aliases.values()) - absent
-        self.assertEqual(30, len(direct))
-        self.assertEqual(248, len(direct) + len(aliases))
+    def test_vehicle_without_decoded_interior_has_none_and_logs_once(self):
+        # The two fielded vehicles that only had a retained 0.8.2 archetype
+        # now get no interior targets, like every other undecoded vehicle.
+        self._forget_layout_reports()
+        roles = (('commander',), ('gunner',), ('driver',), ('loader',))
+        for vehicle in ('france:F23_AMX_13F3AM', 'usa:A39_T28'):
+            with self.subTest(vehicle=vehicle):
+                descriptor = _layout_descriptor(vehicle, roles)
+                with mock.patch('builtins.print') as output:
+                    first = critical_damage._offh_internal_layout(descriptor)
+                    second = critical_damage._offh_internal_layout(descriptor)
+                self.assertIsNone(first)
+                self.assertIsNone(second)
+                lines = [str(call.args[0]) for call in output.call_args_list]
+                self.assertEqual(1, len(lines))
+                self.assertIn('MODULE layout unavailable', lines[0])
+                self.assertIn('compiled_vehicle_profile_missing', lines[0])
 
-    def test_internal_layout_uses_exact_aliases_not_suffix_guesses(self):
-        expected = {
-            'germany:G10_PzIII_AusfJ': ('germany', 'pziii'),
-            'germany:G05_StuG_40_AusfG': ('germany', 'stugiii'),
-            'usa:A58_T67': ('usa', 't49'),
-            'france:F38_Bat_Chatillon155_58': (
-                'france', 'batchatillon155'),
-            'germany:G79_Pz_IV_AusfGH': ('germany', 'pziv'),
-            'germany:G03_PzV_Panther': ('germany', 'pzv'),
-            'germany:G04_PzVI_Tiger_I': ('germany', 'pzvi'),
-            'usa:A69_T110E5': ('usa', 't110'),
-            'ussr:R90_IS_4M': ('ussr', 'is4'),
-            'ussr:R38_KV-220_beta': ('ussr', 'kv220action'),
-            'ussr:R67_M3_LL': ('ussr', 'm3stuartll'),
-        }
-        # Decoded geometry now resolves ahead of the retained archetypes, so
-        # this asserts on the authored-plus-alias table itself: that is what
-        # the suffix-guess guard is about, and it is unchanged.
-        for vehicle_name, profile_key in expected.items():
-            with self.subTest(vehicle=vehicle_name):
-                actual_key, profile = internal_hit_layouts._profile_for_key(
-                    internal_hit_layouts._profile_key(vehicle_name))
-                self.assertEqual(profile_key, actual_key)
-                self.assertIs(
-                    internal_layout_profiles.PROFILES[profile_key], profile)
+    def test_missing_geometry_runtime_builds_no_interior_target(self):
+        self._forget_layout_reports()
+        vehicle = 'ussr:R45_IS-7'
+        record = internal_hit_layouts._layout_console.CONSOLE_LAYOUTS_0922[
+            internal_hit_layouts._profile_key(vehicle)]
+        descriptor = _layout_descriptor(vehicle, record[2])
 
-        # These reused an old display name and must never pick the legacy
-        # interior up through the authored or alias table.  Whether they end
-        # up with decoded geometry is a separate question, answered by the
-        # decoded-interior tests.
-        for vehicle_name in (
-                'germany:G102_Pz_III',
-                'germany:G101_StuG_III',
-                'usa:A100_T49',
-                'germany:G14_PzIII_A',
-                'usa:A84_M48A1',
-                'usa:A91_T71',
-                'ussr:R999_MS-1'):
-            with self.subTest(unmapped=vehicle_name):
-                unused_key, profile = internal_hit_layouts._profile_for_key(
-                    internal_hit_layouts._profile_key(vehicle_name))
-                self.assertIsNone(profile)
+        with mock.patch.object(internal_hit_layouts, '_internal_geometry',
+                               None), \
+                mock.patch('builtins.print') as output:
+            layout = internal_hit_layouts.build_layout(descriptor)
+            first = critical_damage._offh_internal_layout(descriptor)
+            second = critical_damage._offh_internal_layout(descriptor)
+
+        self.assertFalse(layout['valid'])
+        self.assertIn('internal_geometry_module_unavailable',
+                      layout['errors'])
+        self.assertEqual((), layout['targets'])
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        self.assertEqual(1, len(output.call_args_list))
+        self.assertIn('internal_geometry_module_unavailable',
+                      str(output.call_args_list[0].args[0]))
+
+    def test_interior_chances_read_live_materials_only(self):
+        # A missing material leaves its device without a chance and never
+        # invalidates the geometry: the critical roll applies the per-device
+        # rule.
+        vehicle = 'ussr:R45_IS-7'
+        record = internal_hit_layouts._layout_console.CONSOLE_LAYOUTS_0922[
+            internal_hit_layouts._profile_key(vehicle)]
+        descriptor = _layout_descriptor(vehicle, record[2])
+        internal_hit_layouts.clear_cache()
+        self.addCleanup(internal_hit_layouts.clear_cache)
+
+        without = internal_hit_layouts.build_layout(descriptor)
+        self.assertIsNone(internal_hit_layouts.interior_hit_chance(
+            descriptor, 'ammoBayHealth'))
+        self.assertIsNone(internal_hit_layouts.interior_hit_chance(
+            descriptor, 'commanderHealth'))
+        internal_hit_layouts.clear_cache()
+        with mock.patch.dict(sys.modules, common_config_modules(
+                {'ammoBay': (0.2, 0.2)})):
+            live = internal_hit_layouts.build_layout(descriptor)
+            self.assertEqual(0.2, internal_hit_layouts.interior_hit_chance(
+                descriptor, 'ammoBayHealth'))
+            self.assertEqual(0.33, internal_hit_layouts.interior_hit_chance(
+                descriptor, 'commanderHealth'))
+
+        self.assertTrue(without['valid'], without['errors'])
+        self.assertTrue(without['targets'])
+        self.assertTrue(live['valid'], live['errors'])
+        self.assertEqual(len(without['targets']), len(live['targets']))
 
     def test_internal_layout_0922_crew_drift_bindings(self):
         cases = (
@@ -483,8 +528,7 @@ class CriticalDamageTests(unittest.TestCase):
         for vehicle_name, crew_roles, expected in cases:
             with self.subTest(vehicle=vehicle_name):
                 layout = internal_hit_layouts.build_layout(
-                    _layout_descriptor(vehicle_name, crew_roles),
-                    log_build=False)
+                    _layout_descriptor(vehicle_name, crew_roles))
                 self.assertTrue(layout['valid'], layout['errors'])
                 actual = tuple(
                     (target['entity'], target['roles'],
@@ -495,10 +539,11 @@ class CriticalDamageTests(unittest.TestCase):
                     vehicle_name)
                 zones = internal_hit_layouts._profile_record(
                     profile)['crew_zones']
+                self.assertTrue(
+                    profile[0].startswith('decoded_collision_surfaces'))
                 self.assertEqual(
-                    tuple(row[:3] + ((zones[row[2]][0][1] if
-                        profile[0].startswith('decoded_collision_surfaces') else
-                        zones[row[2]][1]),) for row in expected if zones[row[2]] is not None),
+                    tuple(row[:3] + (zones[row[2]][0][1],)
+                          for row in expected if zones[row[2]] is not None),
                     actual)
 
     def test_layout_prewarm_waits_for_complete_native_bounds(self):
@@ -530,7 +575,7 @@ class CriticalDamageTests(unittest.TestCase):
         self.addCleanup(internal_hit_layouts._LAYOUT_CACHE.clear)
 
         layout = internal_hit_layouts.build_layout(
-            _layout_descriptor(vehicle_name, stale_roles), log_build=False)
+            _layout_descriptor(vehicle_name, stale_roles))
 
         self.assertFalse(layout['valid'])
         self.assertTrue(any(
@@ -860,7 +905,8 @@ class CriticalDamageTests(unittest.TestCase):
             position=object(), matrix=object(), getComponents=lambda: ())
 
         with mock.patch.dict(
-                sys.modules, {'BigWorld': self.bigworld, 'Math': self.math}), \
+                sys.modules, dict(common_config_modules(),
+                                  BigWorld=self.bigworld, Math=self.math)), \
                 mock.patch.object(
                     critical_damage, '_offh_internal_cone_hits',
                     return_value=[(0.5, 'gunHealth')]) as cone_hits, \
@@ -887,7 +933,8 @@ class CriticalDamageTests(unittest.TestCase):
         chance = mock.Mock(return_value=0.0)
 
         with mock.patch.dict(
-                sys.modules, {'BigWorld': self.bigworld, 'Math': self.math}), \
+                sys.modules, dict(common_config_modules(),
+                                  BigWorld=self.bigworld, Math=self.math)), \
                 mock.patch.object(
                     critical_damage, '_offh_internal_cone_hits',
                     return_value=[
@@ -938,19 +985,111 @@ class CriticalDamageTests(unittest.TestCase):
         self.assertEqual({}, he_vehicle.devices_hp)
         self.assertIsNone(he_payload)
 
-    def test_missing_explosion_material_uses_the_crew_blast_fallback(self):
+    def test_a_material_without_a_live_chance_has_no_saving_throw(self):
         material = types.SimpleNamespace(chanceToHitByProjectile=0.33)
         invalid = types.SimpleNamespace(
             chanceToHitByExplosion=object())
 
-        self.assertEqual(
-            0.15, device_damage.saving_throw(
-                material, 'commanderHealth', by_explosion=True))
-        self.assertEqual(
-            0.15, device_damage.saving_throw(
-                invalid, 'commanderHealth', by_explosion=True))
+        self.assertEqual(0.33, device_damage.saving_throw(material))
+        self.assertIsNone(device_damage.saving_throw(
+            material, by_explosion=True))
+        self.assertIsNone(device_damage.saving_throw(
+            invalid, by_explosion=True))
+        self.assertIsNone(device_damage.saving_throw(None))
 
-    def test_synthetic_distance_obeys_native_exit_plate_filter(self):
+    def _strike_without_chance(self, collisions, interior, shell):
+        vehicle = types.SimpleNamespace(
+            id=1, health=500, typeDescriptor=_descriptor())
+        roll = mock.Mock(return_value=0.0)
+        with mock.patch.dict(
+                sys.modules, dict(common_config_modules(
+                    {'engine': None, 'transmission': None}),
+                    BigWorld=self.bigworld, Math=self.math)), \
+                mock.patch.object(
+                    critical_damage, '_offh_internal_ray_hits',
+                    return_value=interior), \
+                mock.patch('random.uniform', return_value=60.0), \
+                mock.patch('random.random', roll), \
+                mock.patch('builtins.print') as output:
+            unused_damage, payload = critical_damage.apply_direct(
+                vehicle, collisions, object(), object(), 0, shell,
+                attacker_id=2, penetrated=True)
+        lines = [str(call.args[0]) for call in output.call_args_list]
+        return vehicle, payload, roll, lines
+
+    def test_a_hit_without_a_live_chance_is_skipped_counted_and_logged_once(self):
+        # Interior engine hit on a common config without engine materials,
+        # and an exterior radio contact whose material has no chance.
+        critical_damage._unavailable_chances.clear()
+        self.addCleanup(critical_damage._unavailable_chances.clear)
+        radio = types.SimpleNamespace(
+            extra=_Extra('radioHealth'), armor=0.0, vehicleDamageFactor=0.0)
+        shell = {'kind': 'ARMOR_PIERCING', 'damage': (100.0, 60.0)}
+        logged = []
+        for unused in range(2):
+            vehicle, payload, roll, lines = self._strike_without_chance(
+                ((0.2, 1.0, radio, None),), [(0.5, 'engineHealth')], shell)
+            self.assertEqual({}, vehicle.devices_hp)
+            self.assertIsNone(payload)
+            roll.assert_not_called()
+            logged.extend(lines)
+
+        self.assertEqual(2, len(logged))
+        self.assertTrue(all('MODULE chance unavailable' in line
+                            for line in logged))
+        self.assertTrue(any('device=engineHealth' in line for line in logged))
+        self.assertTrue(any('device=radioHealth' in line for line in logged))
+        self.assertEqual(
+            [2, 2], sorted(critical_damage._unavailable_chances.values()))
+        self.assertTrue(all(key[2] == 'chanceToHitByProjectile'
+                            for key in critical_damage._unavailable_chances))
+
+    def test_interior_hit_rolls_the_live_common_config_chance(self):
+        shell = {'kind': 'ARMOR_PIERCING', 'damage': (100.0, 60.0)}
+        for draw, expected in ((0.19, 40.0), (0.2, None)):
+            with self.subTest(draw=draw):
+                vehicle = types.SimpleNamespace(
+                    id=1, health=500, typeDescriptor=_descriptor())
+                with mock.patch.dict(
+                        sys.modules, dict(common_config_modules(
+                            {'engine': (0.2, 0.9),
+                             'transmission': (0.2, 0.9)}),
+                            BigWorld=self.bigworld, Math=self.math)), \
+                        mock.patch.object(
+                            critical_damage, '_offh_internal_ray_hits',
+                            return_value=[(0.5, 'engineHealth')]), \
+                        mock.patch('random.uniform', return_value=60.0), \
+                        mock.patch('random.random', return_value=draw):
+                    critical_damage.apply_direct(
+                        vehicle, (), object(), object(), 0, shell,
+                        attacker_id=2, penetrated=True)
+                self.assertEqual(
+                    expected, vehicle.devices_hp.get('engineHealth'))
+
+    def test_he_interior_crew_hit_rolls_the_explosion_chance(self):
+        # #1513 crew materials: 0.33 by projectile, 0.15 by explosion.
+        shell = {'kind': 'HIGH_EXPLOSIVE', 'caliber': 100.0,
+                 'damage': (100.0, 60.0)}
+        for draw, knocked_out in ((0.149, True), (0.15, False)):
+            with self.subTest(draw=draw):
+                vehicle = types.SimpleNamespace(
+                    id=1, health=500, typeDescriptor=_descriptor())
+                with mock.patch.dict(
+                        sys.modules, dict(common_config_modules(),
+                                          BigWorld=self.bigworld,
+                                          Math=self.math)), \
+                        mock.patch.object(
+                            critical_damage, '_offh_internal_cone_hits',
+                            return_value=[(0.5, 'commanderHealth')]), \
+                        mock.patch('random.uniform', return_value=60.0), \
+                        mock.patch('random.random', return_value=draw):
+                    critical_damage.apply_explosion(
+                        vehicle, (), object(), object(), 0, shell,
+                        attacker_id=2)
+                self.assertEqual(
+                    knocked_out, 'commander' in vehicle._crew_ko)
+
+    def test_interior_distance_obeys_native_exit_plate_filter(self):
         armor = types.SimpleNamespace(
             extra=None, armor=20.0, vehicleDamageFactor=1.0)
         collisions = (
@@ -962,7 +1101,8 @@ class CriticalDamageTests(unittest.TestCase):
                 id=1, health=500, typeDescriptor=_descriptor())
             with mock.patch.dict(
                     sys.modules,
-                    {'BigWorld': self.bigworld, 'Math': self.math}), \
+                    dict(common_config_modules(),
+                         BigWorld=self.bigworld, Math=self.math)), \
                     mock.patch.object(
                         critical_damage, '_offh_internal_ray_hits',
                         return_value=[(distance, 'engineHealth')]), \
@@ -1790,7 +1930,7 @@ class TrackWheelDamageTests(unittest.TestCase):
         track_damage.reset_diagnostics()
 
     def _apply(self, vehicle, hits, shell=None, uniform=_low_bound,
-               by_explosion=False):
+               by_explosion=False, splash=False):
         collisions = tuple(hit[0] for hit in hits)
         contacts = tuple(hit[1] for hit in hits if hit[1] is not None)
         with mock.patch.dict(
@@ -1798,9 +1938,12 @@ class TrackWheelDamageTests(unittest.TestCase):
                 mock.patch('random.uniform', side_effect=uniform), \
                 mock.patch('random.random', return_value=0.0):
             if by_explosion:
+                # A direct HE hit carries the shell's own contacts; a splash
+                # victim has none.
                 return critical_damage.apply_explosion(
                     vehicle, collisions, object(), object(), 0,
-                    shell or _T110E4_SHELL, attacker_id=2)
+                    shell or _T110E4_SHELL, attacker_id=2,
+                    collision_contacts=None if splash else contacts)
             return critical_damage.apply_direct(
                 vehicle, collisions, object(), object(), 0,
                 shell or _T110E4_SHELL, attacker_id=2, penetrated=False,
@@ -2028,21 +2171,37 @@ class TrackWheelDamageTests(unittest.TestCase):
                 vehicle, [_track_hit('leftTrackHealth', 1.5)], shell=shell)
             self.assertEqual(0, vehicle.devices_hp['leftTrackHealth'])
 
-    def test_he_direct_and_splash_stay_on_the_previous_device_law(self):
-        # The demonstrated regression is the solid direct hit. Routing HE
-        # through the armour channel and the wheel zones would turn every
-        # splash into a guaranteed detrack, which no evidence supports.
+    def test_he_direct_hit_on_a_track_takes_the_zone_rule(self):
+        # The T110E4's 155 mm M101 HE deals 950 armour / 210 device damage.
+        # With the low-bound samplers its armour roll is 712.5: a wheel hit
+        # breaks the 250 HP track, the middle run takes 712.5 / 3.0.
+        he = {'damage': (950.0, 210.0), 'kind': 'HIGH_EXPLOSIVE',
+              'caliber': 155.0, 'explosionRadius': 3.0}
+        wheel = self._vehicle()
+        self._apply(wheel, [_track_hit('leftTrackHealth', 1.5)], shell=he,
+                    by_explosion=True)
+        self.assertEqual(0, wheel.devices_hp['leftTrackHealth'])
+
+        middle = self._vehicle()
+        self._apply(middle, [_track_hit('leftTrackHealth', 0.0)], shell=he,
+                    by_explosion=True)
+        self.assertAlmostEqual(
+            250.0 - 950.0 * 0.75 / 3.0, middle.devices_hp['leftTrackHealth'])
+
+    def test_he_splash_on_a_track_takes_the_device_roll(self):
+        # A track only the blast reaches has no shell contact: the device
+        # channel, damage[1] +/-25%, at its low bound 157.5.
         vehicle = self._vehicle()
-        shell = {'damage': (750.0, 210.0), 'kind': 'HIGH_EXPLOSIVE',
-                 'caliber': 155.0, 'explosionRadius': 3.0}
+        he = {'damage': (950.0, 210.0), 'kind': 'HIGH_EXPLOSIVE',
+              'caliber': 155.0, 'explosionRadius': 3.0}
         self._apply(
-            vehicle, [_track_hit('leftTrackHealth', 1.5)], shell=shell,
-            by_explosion=True)
+            vehicle, [_track_hit('leftTrackHealth', 1.5)], shell=he,
+            by_explosion=True, splash=True)
 
         self.assertAlmostEqual(
             250.0 - _DEVICE_ROLL, vehicle.devices_hp['leftTrackHealth'])
 
-    def test_a_missing_local_contact_keeps_the_previous_device_result(self):
+    def test_a_missing_local_contact_takes_the_full_material_roll(self):
         vehicle = self._vehicle()
         collision = _track_hit('leftTrackHealth', 1.5)[0]
         with mock.patch.dict(
@@ -2053,23 +2212,28 @@ class TrackWheelDamageTests(unittest.TestCase):
                 vehicle, (collision,), object(), object(), 0, _T110E4_SHELL,
                 attacker_id=2, penetrated=False, collision_contacts=())
 
-        self.assertAlmostEqual(
-            250.0 - _DEVICE_ROLL, vehicle.devices_hp['leftTrackHealth'])
+        # No zone: the full 562.5 armour roll breaks the 250 HP track.
+        self.assertEqual(0, vehicle.devices_hp['leftTrackHealth'])
 
-    def test_every_malformed_input_falls_back_without_raising(self):
+    def test_every_malformed_input_is_contained_without_raising(self):
+        # An unresolved zone takes the full material roll (the track breaks);
+        # only an unresolved material channel takes the device roll.
+        broken = 0.0
+        device = 250.0 - _DEVICE_ROLL
         cases = (
-            ('missing damageKind', {}, {'damage_kind': None}, None),
-            ('malformed damageKind', {}, {'damage_kind': 9}, None),
-            ('missing wheel sizes', {'drivingWheelsSizes': None}, {}, None),
+            ('missing damageKind', {}, {'damage_kind': None}, None, device),
+            ('malformed damageKind', {}, {'damage_kind': 9}, None, device),
+            ('missing wheel sizes', {'drivingWheelsSizes': None}, {}, None,
+             broken),
             ('malformed wheel sizes',
-             {'drivingWheelsSizes': (float('nan'), 0.7)}, {}, None),
+             {'drivingWheelsSizes': (float('nan'), 0.7)}, {}, None, broken),
             ('missing carrying extent',
-             {'topRightCarryingPoint': None}, {}, None),
+             {'topRightCarryingPoint': None}, {}, None, broken),
             ('inverted carrying extent',
-             {'topRightCarryingPoint': (1.5, -2.0)}, {}, None),
-            ('wrong component', {}, {}, 'vehicleHull'),
+             {'topRightCarryingPoint': (1.5, -2.0)}, {}, None, broken),
+            ('wrong component', {}, {}, 'vehicleHull', broken),
         )
-        for label, chassis_overrides, hit_overrides, component in cases:
+        for label, chassis_overrides, hit_overrides, component, expected in cases:
             vehicle = self._vehicle(**chassis_overrides)
             collision, contact = _track_hit(
                 'leftTrackHealth', 0.0, **hit_overrides)
@@ -2086,16 +2250,14 @@ class TrackWheelDamageTests(unittest.TestCase):
                     _T110E4_SHELL, attacker_id=2, penetrated=False,
                     collision_contacts=(contact,))
             self.assertAlmostEqual(
-                250.0 - _DEVICE_ROLL,
-                vehicle.devices_hp['leftTrackHealth'], msg=label)
+                expected, vehicle.devices_hp['leftTrackHealth'], msg=label)
 
-    def test_a_middle_hit_without_a_resolvable_bulk_factor_falls_back(self):
-        # No descriptor value and no client resources: the one middle hit
-        # keeps the former device-damage result instead of a guessed divisor.
+    def test_a_middle_hit_without_a_resolvable_bulk_factor_takes_the_full_roll(self):
+        # No descriptor value and no client resources: the middle hit takes
+        # the full armour roll instead of a guessed divisor.
         vehicle = self._vehicle(bulk=None)
         self._apply(vehicle, [_track_hit('leftTrackHealth', 0.0)])
-        self.assertAlmostEqual(
-            250.0 - _DEVICE_ROLL, vehicle.devices_hp['leftTrackHealth'])
+        self.assertEqual(0, vehicle.devices_hp['leftTrackHealth'])
 
     def test_an_end_wheel_hit_needs_no_bulk_factor_at_all(self):
         vehicle = self._vehicle(bulk=None)
@@ -2356,6 +2518,114 @@ class ModuleRepairSpeedTests(unittest.TestCase):
             player, 100.0, 100.0)
 
         self.assertIsNone(payload)
+
+
+class DeviceDamageRuleTests(unittest.TestCase):
+    """The checks of device_damage's former desktop self-test that no other
+    test makes. The descriptor carries an IS heavy tank's sample module
+    health."""
+
+    class _Descriptor(object):
+        engine = {'maxHealth': 105, 'maxRegenHealth': 52}
+        hull = {'ammoBayHealth': {'maxHealth': 180, 'maxRegenHealth': 120}}
+        fuelTank = {'maxHealth': 100, 'maxRegenHealth': 40}
+        radio = {'maxHealth': 60, 'maxRegenHealth': 30}
+        chassis = {'maxHealth': 170, 'maxRegenHealth': 130}
+        gun = {'maxHealth': 54, 'maxRegenHealth': 27}
+        turret = {
+            'turretRotatorHealth': {'maxHealth': 140, 'maxRegenHealth': 70},
+            'surveyingDeviceHealth': {'maxHealth': 90, 'maxRegenHealth': 45}}
+
+        def __init__(self):
+            self.miscAttrs = {
+                'repairSpeedFactor': 1.0, 'ammoBayHealthFactor': 1.0,
+                'engineHealthFactor': 1.0, 'fuelTankHealthFactor': 1.0,
+                'chassisHealthFactor': 1.0}
+
+    class _Material(object):
+        def __init__(self, projectile, explosion):
+            self.chanceToHitByProjectile = projectile
+            self.chanceToHitByExplosion = explosion
+
+    def test_a_health_factor_scales_the_module_health(self):
+        descriptor = self._Descriptor()
+        descriptor.miscAttrs['ammoBayHealthFactor'] = 1.5
+        self.assertEqual(
+            270, device_damage.device_max_hp(descriptor, 'ammoBayHealth'))
+
+    def test_module_damage_rolls_the_device_field_within_a_quarter(self):
+        shell = {'damage': (390, 165), 'name': '_122mm_UBR-471'}
+        rolls = [device_damage.module_damage_roll(shell)
+                 for unused in range(2000)]
+        self.assertLess(abs(sum(rolls) / len(rolls) - 165.0), 8.0)
+        self.assertGreaterEqual(min(rolls), 165 * 0.75 - 0.01)
+        self.assertLessEqual(max(rolls), 165 * 1.25 + 0.01)
+
+    def test_a_blast_uses_the_explosion_chance(self):
+        self.assertAlmostEqual(0.15, device_damage.saving_throw(
+            self._Material(0.33, 0.15), by_explosion=True))
+
+    def test_repair_stops_at_the_regeneration_cap(self):
+        descriptor = self._Descriptor()
+        health = 0.0
+        for unused in range(600):
+            health = device_damage.repair_step_hp(
+                health, 'leftTrackHealth', descriptor, 0.02)
+        self.assertLess(abs(health - 130), 1.0)
+        self.assertEqual(130, device_damage.repair_step_hp(
+            130, 'leftTrackHealth', descriptor, 5.0))
+
+    def test_device_states(self):
+        self.assertEqual('destroyed', device_damage.device_state(0, 180))
+        self.assertEqual('critical', device_damage.device_state(50, 180))
+        self.assertEqual('normal', device_damage.device_state(100, 180))
+        self.assertEqual('normal', device_damage.device_state(180, 180))
+
+    def test_crew_role_names(self):
+        self.assertEqual('gunner', device_damage.crew_role_base('gunner1'))
+        self.assertEqual(
+            'commander', device_damage.crew_role_base('commander'))
+        self.assertEqual({'gunner', 'commander'},
+                         device_damage.crew_impaired_roles(
+                             ['gunner1', 'commander']))
+        self.assertIn('gunner1Health', device_damage.CREW_HEALTH_NAMES)
+        self.assertNotIn('engineHealth', device_damage.CREW_HEALTH_NAMES)
+
+    def test_damaged_module_penalties(self):
+        descriptor = self._Descriptor()
+        healthy = {'engineHealth': 105, 'gunHealth': 54,
+                   'leftTrackHealth': 170, 'turretRotatorHealth': 140,
+                   'surveyingDeviceHealth': 90, 'radioHealth': 60,
+                   'ammoBayHealth': 180}
+
+        def factor(changes, destroyed, stat):
+            health = dict(healthy, **changes)
+            return device_damage.module_stat_factor(
+                health, set(destroyed), descriptor, stat)
+
+        self.assertEqual(0.0, factor(
+            {'engineHealth': 50}, ['engineHealth'], 'mobility'))
+        self.assertAlmostEqual(2.0, factor({'ammoBayHealth': 90}, [], 'reload'))
+        for stat in ('dispersion', 'aim_time'):
+            self.assertAlmostEqual(2.0, factor({'gunHealth': 20}, [], stat))
+        self.assertEqual(1.0, factor(
+            {'gunHealth': 20}, ['gunHealth'], 'dispersion'))
+        self.assertAlmostEqual(0.5, factor(
+            {'surveyingDeviceHealth': 40}, [], 'vision'))
+        self.assertAlmostEqual(0.25, factor(
+            {'surveyingDeviceHealth': 40}, ['surveyingDeviceHealth'],
+            'vision'))
+        self.assertEqual(1.0, factor(
+            {'leftTrackHealth': 100}, [], 'traverse'))
+        self.assertEqual(1.0, factor({}, [], 'nope'))
+
+    def test_the_vision_factor_is_clamped(self):
+        self.assertAlmostEqual(
+            device_damage.MIN_VISION_FACTOR,
+            device_damage.clamp_vision_factor(0.75 * 0.75 * 0.25))
+        self.assertAlmostEqual(0.75, device_damage.clamp_vision_factor(0.75))
+        self.assertEqual(1.0, device_damage.clamp_vision_factor(1.0))
+        self.assertEqual(1.0, device_damage.clamp_vision_factor(None))
 
 
 if __name__ == '__main__':

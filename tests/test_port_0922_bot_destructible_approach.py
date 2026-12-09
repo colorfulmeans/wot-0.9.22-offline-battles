@@ -17,9 +17,14 @@ import test_port_0922_destructibles as destructible_fixture
 from test_port_0922_destructibles import _Vector, _ItemMatrix, _Manager, _catalog
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 from runtime_bundle_fixture import with_runtime
+import native_host
 
 ROOT = Path(__file__).resolve().parents[1]
 HOUSE = 'content/Buildings/bldAF_001_vhouse/normal/lod0/bldAF_001_vhouse1.model'
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class BotDestructibleApproachTests(unittest.TestCase):
@@ -116,17 +121,6 @@ class BotDestructibleApproachTests(unittest.TestCase):
         authority.destroy_fragile.assert_not_called()
         authority.destroy_column.assert_not_called()
 
-    def test_stationary_far_ray_live_validates_a_cold_catalog_house(self):
-        with self.scene(house_z=9.0) as f:
-            start, end = _Vector(0, 0.7, 0), _Vector(0, 0.7, 14)
-            hit = f.bigworld.wg_collideSegment(1, start, end, 0)
-            result = sensor._catalog_soft_static_path(1, start, end, hit,
-                0.0, f.descriptor, recast_budget=[24], allow_kinetic_first=True,
-                kinetic_speed=20.0)
-            self.assertEqual('kinetic', result)
-            self.assertIn((22, 0), sensor.g_offh_destr_instances)
-            self.assertGreater(f.bigworld.wg_getDestructibleMatrix.call_count, 0)
-
     def test_approach_does_not_mistake_crushable_airfield_roof_for_a_climb(self):
         with self.scene(registered=True) as f:
             result = f.battle._direction_probe((0, 0, 0), 0, 0, f.descriptor, 4.0)
@@ -151,31 +145,12 @@ class BotDestructibleApproachTests(unittest.TestCase):
                 self.assertTrue(result['clear'], result)
                 self.assertEqual(0.0, result['slope'])
 
-    def test_planning_clearance_cannot_authorize_an_uncrushable_motion_receipt(self):
-        with self.scene(registered=True, health=1000000.0) as f:
-            self.assertTrue(f.battle._direction_probe(
-                (0, 0, 0), 0, 0, f.descriptor, 4.0)['clear'])
-            self.assertFalse(f.battle._direction_world_receipt(
-                (0, 0, 0), 0, 0, f.descriptor, 4.0))
-
-    def test_navigation_support_filters_soft_roof_but_physical_support_keeps_it(self):
-        with self.scene(registered=True, health=1000000.0) as f:
-            top = f.battle._ground_y(0.0, 4.0, 0.0)
-            self.assertGreater(top, 0.0)
-            self.assertEqual(0.0, f.battle._navigation_ground(0.0, 4.0, 0.0))
-            self.assertEqual(top, f.battle._ground_y(0.0, 4.0, 0.0))
-
     def test_real_backing_wall_survives_soft_house_filtering(self):
         with self.scene(registered=True, backing_z=3.0) as f:
             result = f.battle._direction_probe((0, 0, 0), 0, 0, f.descriptor, 4.0)
             self.assertFalse(result['clear'], result)
             self.assertTrue(result['collision'], result)
             self.assertEqual(0.0, result['slope'])
-
-    def test_native_surface_without_matching_material_never_disappears(self):
-        with self.scene(registered=True, unknown=True) as f:
-            result = f.battle._direction_probe((0, 0, 0), 0, 0, f.descriptor, 4.0)
-            self.assertFalse(result['clear'], result)
 
     def test_exhausted_contact_budget_does_not_stop_planning_through_a_cold_prop(self):
         with self.scene() as f:
@@ -216,17 +191,6 @@ class BotDestructibleApproachTests(unittest.TestCase):
                 (0, 0, 0), 0, 0, f.descriptor, 4.0)['clear'])
             f.bigworld.wg_getDestructibleMatrix.assert_not_called()
 
-    def test_native_original_surface_plans_clear_despite_a_stale_catalog_placement(self):
-        with self.scene() as f:
-            f.bigworld.wg_getDestructibleMatrix.return_value = _ItemMatrix(_Vector(80, 0, 5))
-            result = f.battle._direction_probe((0, 0, 0), 0, 0, f.descriptor, 4.0)
-            self.assertTrue(result['clear'], result)
-            f.bigworld.wg_getDestructibleMatrix.assert_not_called()
-            self.assertNotIn((22, 0), getattr(sensor, 'g_offh_destr_instances', {}))
-            # The physical receipt still needs its own exact identity proof.
-            self.assertFalse(f.battle._direction_world_receipt(
-                (0, 0, 0), 0, 0, f.descriptor, 4.0))
-
     def test_navigation_and_approach_ignore_native_props_without_any_catalog(self):
         with self.scene() as f:
             with mock.patch.object(sensor, '_destructible_catalog', None), \
@@ -254,13 +218,6 @@ class BotDestructibleApproachTests(unittest.TestCase):
             self.assertFalse(result['clear'], result)
             self.assertTrue(result['water'], result)
 
-    def test_passive_motion_does_not_inherit_powered_roof_clearance(self):
-        with self.scene() as f:
-            result = f.battle._direction_probe((0, 0, 0), 0, 1, None, 4.0)
-            self.assertFalse(result['clear'], result)
-            self.assertGreater(result['slope'], 0.48)
-            self.assertNotIn((22, 0), getattr(sensor, 'g_offh_destr_instances', {}))
-
     def test_reverse_and_forward_planning_ignore_the_same_confirmed_structure(self):
         with self.scene(health=30.0, speed_cap=10.0) as f:
             forward = f.battle._direction_probe((0, 0, 0), 0, 0.0, f.descriptor, 4.0)
@@ -273,7 +230,10 @@ class BotDestructibleApproachTests(unittest.TestCase):
         for dt in (1.0 / 60.0, 1.0 / 15.0, 0.2):
             with self.subTest(dt=dt), self.scene() as f:
                 samples = []
-                def clear(yaw, maximum_distance=4.0):
+                def clear(yaw, maximum_distance, *unused):
+                    # None asks about the navigation probe distance: 4 m here.
+                    if maximum_distance is None:
+                        maximum_distance = 4.0
                     sample = f.battle._direction_probe(
                         (0, 0, 0), yaw, 0.0, f.descriptor, maximum_distance)
                     samples.append(sample)

@@ -12,6 +12,11 @@ from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
 from gui.mods.offline_lan_0922 import bot_state_codec
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class FlankArrivalTests(unittest.TestCase):
@@ -28,7 +33,9 @@ class FlankArrivalTests(unittest.TestCase):
         yaw = math.atan2(self.enemy[0]-position[0], self.enemy[2]-position[2])
         return self.adapter.decide_with_order(dict(id=14, team=1, slot=13,
             position=position, yaw=yaw, speed=0., dt=.1,
-            half_length=3., half_width=1.5, navigation_status='safe'),
+            half_length=3., half_width=1.5,
+            collision_shape=bot_descriptor_resolvers.SHAPE,
+            navigation_status='safe'),
             order or self.order, lambda *unused: True)
 
     def test_report_arrival_does_not_receive_upper_full_throttle(self):
@@ -63,7 +70,7 @@ class FlankArrivalTests(unittest.TestCase):
 class FriendlyManoeuvreTests(unittest.TestCase):
     def setUp(self):
         self.module = _load()
-        self.runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.state = dict(id=8, team=1, x=0., y=0., z=0., yaw=0.,
             half_length=3., half_width=1.5, shell_index=0, fire_seq=2)
         self.runtime.states[8] = self.state
@@ -158,7 +165,7 @@ class FriendlyManoeuvreTests(unittest.TestCase):
 class LocalActionFeedbackTests(unittest.TestCase):
 
     def setUp(self):
-        self.runtime = _load().BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.runtime = native_host.bot_runtime(self, _load().BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         graph = json.loads((Path(__file__).resolve().parents[1] /
             'navgraphs/86_himmelsdorf_winter.json').read_text())
         self.nav = TerrainNavigator(lambda *unused: 1.1, baked_graph=graph)
@@ -317,6 +324,7 @@ class CombatRecoveryHandoffTests(unittest.TestCase):
             navigation_target=lambda bot,pos,goal,*unused: goal)
         self.state = dict(id=14, team=1, slot=13, position=(0.,0.,0.),
             yaw=0., speed=0., dt=.1, half_length=3., half_width=1.5,
+            collision_shape=bot_descriptor_resolvers.SHAPE,
             navigation_status='safe')
         self.order = dict(combat_mode='engage', target_id=20,
             aim_position=(0.,0.,100.), face_position=(0.,0.,100.),

@@ -8,6 +8,7 @@ import test_port_0922_battle_runtime as fixture
 from test_port_0922_turret_hydraulics import RigidMatrix
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
 
 
 class WaterWarningTests(unittest.TestCase):
@@ -175,7 +176,7 @@ class WaterWarningTests(unittest.TestCase):
                  'x': 10.0, 'y': 20.0, 'z': 30.0,
                  'yaw': 0.4, 'pitch': 0.1, 'roll': 0.2}
         self._surface(top + 0.01)
-        bot = fixture.battle_runtime_module.BotRuntime(
+        bot = native_host.bot_runtime(self, fixture.battle_runtime_module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), water_depth_probe=self.battle._water_depth)
         self.entity.typeDescriptor.chassis.topRightCarryingPoint=(1.7,3.5)
         bot._descriptors[11] = self.entity.typeDescriptor

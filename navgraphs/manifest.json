@@ -15,7 +15,7 @@
     {
       "file": "04_himmelsdorf.json",
       "map": "04_himmelsdorf",
-      "sha256": "6d9519b42e14c9dbf0875a44b62ce90aa19b5da28cb9762135e7108c407cb31f"
+      "sha256": "33a12270f1c5573c139cd0a963bec34990aa07b8468b35d2123a3d0b4f6e6eb3"
     },
     {
       "file": "05_prohorovka.json",
@@ -55,7 +55,7 @@
     {
       "file": "14_siegfried_line.json",
       "map": "14_siegfried_line",
-      "sha256": "c42dd788d521eff70e59a47eae2bd2514e4fad232ffbd7d074d182c60d8e3fbe"
+      "sha256": "62fc9588d78396705f47d7d7e912970d64ffb06abc003c6333b138e1b2d14e85"
     },
     {
       "file": "17_munchen.json",
@@ -165,17 +165,17 @@
     {
       "file": "84_winter.json",
       "map": "84_winter",
-      "sha256": "5c3d43371a6e8f56191c84a280eba12ad97243becff37a2d32fcb0425e5c1961"
+      "sha256": "2cf99aa9258d3c906882cb61cd6dc6e430d8611c45d86b13ada72b9be9e8fdf3"
     },
     {
       "file": "86_himmelsdorf_winter.json",
       "map": "86_himmelsdorf_winter",
-      "sha256": "722562e89cc1ee1bcd3ee07acc634a698890fac3b56b8c8f98bd8a89d812093b"
+      "sha256": "450ba731c8a2077e634abfee306fb1729ff6089403647f30c199c7e251fd29ff"
     },
     {
       "file": "92_stalingrad.json",
       "map": "92_stalingrad",
-      "sha256": "0382d207a8c940e8696ceeb5156647422963d0d6af7fd8cca72cab68dfa8a1b0"
+      "sha256": "e156c01d2115a85aac9ef064ae2bc2d1cc85b8e92cce0b2a9a888cb40124f479"
     },
     {
       "file": "95_lost_city.json",

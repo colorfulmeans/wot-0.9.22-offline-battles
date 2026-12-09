@@ -1,15 +1,54 @@
 """Replay the tilted native fence faces from the 20260920-102444 report."""
 import json
+import types
 import unittest
+from unittest import mock
 
-import test_port_0922_fence_rollback as rollback
 from test_port_0922_destructibles import ROOT, _Vector as V
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 
 
 class SlopedFenceTests(unittest.TestCase):
-    setUp = rollback.BaselineFenceTests.setUp
-    install = rollback.BaselineFenceTests.install
+    # The Malinovka fence fixture of the retired baseline replay module.
+    def setUp(self):
+        self.contacts = json.loads((ROOT /
+            'tests/fixtures/malinovka_202347_contacts.json').read_text())
+        self.broken = set()
+        self.addCleanup(sensor.set_catalog, None)
+        sensor.set_catalog(json.loads(
+            (ROOT / 'destructibles/02_malinovka.json').read_text()))
+        state = mock.patch.dict(sensor.__dict__, {
+            'xrange': range, 'g_offh_destr_instances': {},
+            'g_offh_destr_contact_bins': {},
+            'g_offh_destr_speculative': set(),
+            'g_offh_destr_isolated_chunks': set(),
+            'g_offh_destr_isolated_slots': set()})
+        state.start()
+        self.addCleanup(state.stop)
+        authority = types.SimpleNamespace(
+            is_destroyed=lambda *key: key in self.broken)
+        patch = mock.patch.object(sensor, '_get_destr_authority',
+                                  return_value=authority)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def install(self, contact):
+        sensor.g_offh_destr_instances.clear()
+        sensor.g_offh_destr_contact_bins.clear()
+        self.broken.clear()
+        for owner in contact['native_contact_evidence']['nearby_owners']:
+            identity = tuple(owner['identity'])
+            instance = dict(filename=owner['filename'], kind=owner['kind'],
+                boxes=[(b['center'], b['axes'], b['material'])
+                       for b in owner['boxes']])
+            sensor.g_offh_destr_instances[identity] = instance
+            sensor._index_catalog_instance_1513(
+                sensor.g_offh_destr_contact_bins, identity, instance)
+            self.broken.update(identity + (b['material'],)
+                               for b in owner['boxes'] if b['broken'])
+        witness = contact['native_contact_evidence']['surface_witnesses'][0]
+        return (V(contact['ray_start']), V(contact['ray_end']),
+                V(witness['hit']), tuple(witness['key']))
 
     def latest_contacts(self):
         return json.loads((ROOT /
@@ -52,35 +91,6 @@ class SlopedFenceTests(unittest.TestCase):
         surfaces = [(V(row['hit']), V(row['normal']), tuple(row['key']))
             for row in contact['native_contact_evidence']['surface_witnesses']]
         return start, end, surfaces
-
-    def test_reported_sloped_faces_clear_only_after_destruction(self):
-        contacts = self.latest_contacts()
-        self.assertEqual(13, len(contacts))
-        for contact in contacts:
-            for pruned in (False, True):
-                with self.subTest(time=contact['log_time'], pruned=pruned):
-                    a, b, surfaces = self.witnesses(contact)
-                    result, calls = self.query(a, b, surfaces, pruned)
-                    self.assertIsNone(result)
-                    self.assertLessEqual(calls, 6)
-                    self.broken.clear()
-                    result, unused = self.query(a, b, surfaces, pruned)
-                    self.assertIsNotNone(result)
-
-    def test_sloped_skin_does_not_hide_a_backing_wall_or_replacement(self):
-        for contact in self.latest_contacts():
-            for material in (88, 111):
-                with self.subTest(time=contact['log_time'], material=material):
-                    a, b, surfaces = self.witnesses(contact)
-                    direction = b - a
-                    direction.normalise()
-                    first = min(surfaces, key=lambda row: (row[0] - a).length)
-                    wall = first[0] + direction.scale(.001)
-                    surfaces.append((wall, first[1], (material, 0, 900, 31870)))
-                    for pruned in (False, True):
-                        result, calls = self.query(a, b, surfaces, pruned)
-                        self.assertIs(wall, result[0])
-                        self.assertLessEqual(calls, 6)
 
     def test_projection_requires_an_authored_side_face(self):
         for contact in self.latest_contacts():

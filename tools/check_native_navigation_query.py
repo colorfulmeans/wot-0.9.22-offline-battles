@@ -1,6 +1,8 @@
-"""Complete CPython2 navigation-oracle differential and paired host timing.
+"""Complete CPython2 navigation-oracle conformance against fixed vectors.
 
 Uses real TerrainGrid/BattleRuntime callers with analytic engine capabilities.
+Each case's result, ordered engine queries, cache and pending set are compared
+with vectors recorded from the reviewed native build (native_fixed_vectors).
 No claim about Windows engine, timing, rendering or translated x86 performance.
 """
 from __future__ import print_function
@@ -21,9 +23,10 @@ sys.dont_write_bytecode = True
 parser = argparse.ArgumentParser()
 parser.add_argument('extension')
 parser.add_argument('--output')
-parser.add_argument('--pairs', type=int, default=0)
 options = parser.parse_args()
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(root, 'tools'))
+from native_fixed_vectors import Vectors
 client = os.path.join(root, 'src/res/scripts/client')
 sys.path.insert(0, client)
 for name in ('gui', 'gui.mods'):
@@ -117,7 +120,7 @@ class Engine(object):
         return 20.0 - s.get('water', 0.)
 
 
-def fixture(scenario, native, record=True, cell=18.):
+def fixture(scenario, record=True, cell=18.):
     engine = Engine(scenario, record)
     owner = BattleRuntime.__new__(BattleRuntime)
     owner._avatar = obj(spaceID=7)
@@ -136,13 +139,12 @@ def fixture(scenario, native, record=True, cell=18.):
                  heights_mm=(0,), links=(0,))
     grid = TerrainGrid(owner._navigation_ground, owner._navigation_obstacle,
                        baked_graph=graph)
-    if native:
-        grid.native_query_oracle = query.Oracle(owner, backend)
+    grid.native_query_oracle = query.Oracle(owner, backend)
     return owner, grid, engine
 
 
 CASES = [({}, (0., 0., 0.), (0., 0., 12.))]
-for degrees in (24.99, 25.01, 26.0, 27.5):
+for degrees in (22.5, 24.99, 25.01, 26.0, 27.5):
     for sign in (-1., 1.):
         CASES.append(({'gz': sign * math.tan(math.radians(degrees)),
                        'expected_clear': degrees < 25.0},
@@ -170,39 +172,37 @@ for unused in range(250):
     end = (start[0] + rng.uniform(-28., 28.), start[1], start[2] + rng.uniform(-28., 28.))
     CASES.append(({'gx': rng.uniform(-.15, .15), 'gz': rng.uniform(-.15, .15)}, start, end))
 
+vectors = Vectors('check_native_navigation_query')
 checks = []
 ray_count = water_count = 0
 for index, (scenario, start, end) in enumerate(CASES):
-    arms = []
-    for native in (False, True):
-        owner, grid, engine = fixture(scenario, native)
-        grid._native_review_pending = set()
-        result = grid._native_segment_clear(start, end)
-        # Verify a second call performs exactly the existing cache/pending law.
-        again = grid._native_segment_clear(start, end)
-        arms.append((result, again, engine.calls, dict(grid._native_review_cache),
-                     set(grid._native_review_pending)))
+    owner, grid, engine = fixture(scenario)
+    grid._native_review_pending = set()
+    result = grid._native_segment_clear(start, end)
+    # A second call performs exactly the existing cache/pending law.
+    again = grid._native_segment_clear(start, end)
+    row = (result, again, engine.calls,
+           sorted(grid._native_review_cache.items()),
+           sorted(grid._native_review_pending))
     if 'expected_clear' in scenario:
-        assert arms[0][0] == arms[1][0] == scenario['expected_clear'], (
-            'navigation_25_degree_boundary', scenario, arms)
+        assert result == scenario['expected_clear'], (
+            'navigation_25_degree_boundary', scenario, row)
     if scenario.get('water', 0.) > NAVIGABLE_WATER_DEPTH:
-        # A measured forbidden water depth is a known blocker, unlike absent
-        # support. The old ground callback loses that distinction as None.
-        assert arms[0][:3] == arms[1][:3], ('deep_water_queries', arms)
-        assert arms[0][4] and not arms[1][4]
-        assert list(arms[1][3].values()) == [False]
-        owner, grid, engine = fixture(scenario, True)
+        # A measured forbidden water depth is a known blocker: cached False,
+        # never pending, and the oracle answers status 0.
+        assert not row[4] and [value for unused, value in row[3]] == [False]
+        owner, grid, engine = fixture(scenario)
         assert grid.native_query_oracle.run(start, end, grid.cell_size,
                                            grid.max_grade_up, grid.max_grade_down)[0] == 0
-    else:
-        assert arms[0] == arms[1], ('case', index, scenario, arms)
-    checks.append({'index': index, 'result': arms[0][0], 'queries': len(arms[0][2])})
-    ray_count += sum(row[0] == 'ray' for row in arms[0][2])
-    water_count += sum(row[0] == 'water' for row in arms[0][2])
+    vectors.check('case %d %r' % (index, scenario), row)
+    checks.append({'index': index, 'result': result, 'queries': len(engine.calls)})
+    ray_count += sum(call[0] == 'ray' for call in row[2])
+    water_count += sum(call[0] == 'water' for call in row[2])
+vector_count = vectors.finish()
 
 # Detailed native scopes remain balanced, including a raw engine exception.
 for failure in (False, True):
-    owner, grid, engine = fixture({'ray_failure': 1} if failure else {}, True)
+    owner, grid, engine = fixture({'ray_failure': 1} if failure else {})
     d = diagnostic.WorkerCombatDiagnostics(time.clock)
     d.begin_frame(1, 1., 'fixture')
     def run():
@@ -220,22 +220,22 @@ for failure in (False, True):
     assert result == (not failure)
 
 # The current owner/space/round must still own this exact oracle.
-owner, grid, engine = fixture({}, True)
+owner, grid, engine = fixture({})
 oracle = grid.native_query_oracle
 owner._avatar = obj(spaceID=7)
 assert oracle.run((0., 0., 0.), (0., 0., 8.), 18., .48, .38) == (-1, 0, 0)
 assert not engine.calls
-owner, grid, engine = fixture({}, True)
+owner, grid, engine = fixture({})
 owner._avatar.spaceID = 8
 assert grid.native_query_oracle.run((0., 0., 0.), (0., 0., 8.), 18., .48, .38) == (-1, 0, 0)
 assert not engine.calls
-owner, grid, engine = fixture({}, True)
+owner, grid, engine = fixture({})
 owner._bots = object()
 assert grid.native_query_oracle.run((0., 0., 0.), (0., 0., 8.), 18., .48, .38) == (-1, 0, 0)
 assert not engine.calls
 
 # Repeated borrowed capability reads must not retain input/engine objects.
-owner, grid, engine = fixture({}, True, record=False)
+owner, grid, engine = fixture({}, record=False)
 oracle = grid.native_query_oracle
 args = ((0., 0., 0.), (0., 0., 8.), 18., .48, .38)
 gc.collect()
@@ -250,71 +250,16 @@ for unused in range(10000):
 last_cpu = backend.thread_cpu_seconds()
 assert isinstance(first_cpu, float) and last_cpu >= first_cpu
 
-# Same query work, no diagnostics: actual grid proof + actual BattleRuntime
-# oracle functions + raw capabilities. Fresh frontiers deliberately avoid the
-# already-shared whole-corridor cache; cached lookup is measured separately.
-SEGMENTS = []
-for i in range(426):
-    a = (float(i * 4), 0., float(i % 17) * 4.)
-    SEGMENTS.append((a, (a[0] + 3., 0., a[2] + 12.)))
-
-def timed_arm(native, cached):
-    owner, grid, engine = fixture({}, native, record=False)
-    grid._native_review_pending = set()
-    if cached:
-        for a, b in SEGMENTS:
-            assert grid._native_segment_clear(a, b)
-    before = engine.rays, engine.waters
-    started = time.time()
-    for a, b in SEGMENTS:
-        assert grid._native_segment_clear(a, b)
-    elapsed = time.time() - started
-    counts = (engine.rays - before[0], engine.waters - before[1])
-    if cached:
-        assert counts == (0, 0)
-    return elapsed, counts
-
-trials = []
-if options.pairs:
-    for cached in (False, True):
-        timed_arm(False, cached); timed_arm(True, cached)
-        for pair in range(options.pairs):
-            arms = [False, True] if pair % 2 == 0 else [True, False]
-            row = {'pair': pair, 'cached': cached}
-            for native in arms:
-                elapsed, counts = timed_arm(native, cached)
-                row['native' if native else 'python'] = {'seconds': elapsed, 'ray_count': counts[0], 'water_count': counts[1]}
-            assert row['native']['ray_count'] == row['python']['ray_count']
-            assert row['native']['water_count'] == row['python']['water_count']
-            row['reduction_percent'] = 100. * (1. - row['native']['seconds'] / row['python']['seconds'])
-            trials.append(row)
-
-def median(values):
-    values = sorted(values)
-    count = len(values)
-    return .5 * (values[(count - 1) // 2] + values[count // 2])
-
-summary = []
-for cached in (False, True):
-    rows = [row for row in trials if row['cached'] == cached]
-    if rows:
-        summary.append({'cached': cached, 'pairs': len(rows), 'complete_corridors_per_arm': len(SEGMENTS),
-                        'python_ms_median': median([row['python']['seconds'] * 1000. for row in rows]),
-                        'native_ms_median': median([row['native']['seconds'] * 1000. for row in rows]),
-                        'paired_reduction_percent_median': median([row['reduction_percent'] for row in rows]),
-                        'native_faster_pairs': sum(row['reduction_percent'] > 0 for row in rows)})
 result = {'python': sys.version, 'extension': os.path.abspath(options.extension), 'cases': len(CASES),
-          'exact_result_query_order_and_counts_parity': True,
-          'exact_cache_parity_except_known_deepwater': True,
+          'fixed_vector_rows': vector_count,
           'known_deepwater_status_zero_cached_false_not_pending': True,
-          'differential_ray_calls': ray_count,
-          'differential_water_calls': water_count, 'diagnostic_balanced_success_and_failure': True,
+          'ray_calls': ray_count, 'water_calls': water_count,
+          'diagnostic_balanced_success_and_failure': True,
           'borrowed_refs_unchanged': True, 'stale_avatar_space_and_round_no_queries': True,
-          'thread_cpu_seconds': [first_cpu, last_cpu], 'summary': summary, 'trials': trials,
+          'thread_cpu_seconds': [first_cpu, last_cpu],
           'limitations': ['Actual Python callers; engine is analytic fake, not BigWorld timing.',
-                         '426 fresh corridor proofs isolate oracle benefit; warm lookup deliberately shows no oracle work.',
-                         'No native Windows or FPS claim; diagnostics disabled for paired timings.']}
+                         'No native Windows or FPS claim.']}
 if options.output:
     with open(options.output, 'w') as output:
         json.dump(result, output, indent=2)
-print(json.dumps({k: v for k, v in result.items() if k not in ('trials',)}, indent=2))
+print(json.dumps(result, indent=2))

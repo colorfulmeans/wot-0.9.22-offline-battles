@@ -7,6 +7,11 @@ import test_port_0922_battle_runtime as local
 import test_port_0922_bot_runtime as bots
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PlayerRotationContactTests(unittest.TestCase):
@@ -85,7 +90,7 @@ class BotRotationContactTests(unittest.TestCase):
     tearDown = bots.BotRuntimeTests.tearDown
 
     def test_traffic_keeps_supplied_neighbour_coordinates_for_both_wire_shapes(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         bodies, unused_index = runtime._traffic_snapshot([
             dict(id=1000001, position=(20., 3., -12.), team=2),
             dict(id=1000002, x=-18., y=2., z=35., team=2)])
@@ -98,7 +103,7 @@ class BotRotationContactTests(unittest.TestCase):
                 command = bots.BotRuntimeTests._stationary_command()
                 command.update(turn=direction, target_yaw=direction,
                                movement_intent=True, recovery_mode='drive')
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(lambda unused: bots._combat_descriptor()),
                     adapter_factory=lambda *args, **kwargs: bots._FixedAdapter(command),
                     direction_probe=lambda *args: {'clear': True, 'slope': 0.},

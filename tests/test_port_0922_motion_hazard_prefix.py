@@ -11,8 +11,13 @@ import test_port_0922_bot_runtime as harness
 import test_port_0922_navigation_wait_lifecycle as waits
 import test_port_0922_battle_runtime as battle_fixtures
 import bot_descriptor_resolvers
+import native_host
 
 ROOT = Path(__file__).resolve().parents[1]
+
+def setUpModule():
+    native_host.install_module()
+
 
 class PhysicalHazardTests(unittest.TestCase):
     def setUp(self):
@@ -116,7 +121,7 @@ class HandoffEvidenceTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             nav,current,goal,target,request=self.fixture.issued_exit()
             nav._retained_local_fallback(11,target,goal,1.,nav.bot_states[11])
-            runtime=self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+            runtime=native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
             state=dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=0.,roll=0.,profile={})
             runtime._local_ballistic_solution(state,None,None,0)
         parsed=reader(output.getvalue().splitlines())
@@ -142,7 +147,7 @@ class HandoffEvidenceTests(unittest.TestCase):
             elif cause=='movement_hold':nav.next_target(11,current,goal,request,1.,movement_intent=False)
             else:
                 with mock.patch.object(nav.grid,'safe_local_target',return_value=(9.,0.,12.)), mock.patch.object(nav.grid,'dry_segment_clear',return_value=False):
-                    nav._new_local_fallback(11,current,(1.,0.,0.),goal,1.,(),state)
+                    nav._new_local_fallback(11,current,(1.,0.,0.),goal,1.,state)
             matches=[e for e in state['local_target_events'] if e['reason']==cause]
             self.assertEqual(1,len(matches));self.assertEqual(target,matches[0]['target'])
 
@@ -154,21 +159,23 @@ class HandoffEvidenceTests(unittest.TestCase):
         self.assertEqual(count,len(state['local_target_events']))
 
     def test_unavailable_invalid_unsolved_and_range_results_have_distinct_terminal_evidence(self):
-        runtime=self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime=native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        native_host.open_simulation(self, runtime)
         state=dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=0.,roll=0.,profile={})
         target=dict(id=28,kind='bot',alive=True,position=(0.,0.,150.))
         descriptor=harness._combat_descriptor()
         runtime._local_ballistic_solution(state,target,None,0)
         self.assertEqual('ballistics_missing',state['_gun_solution_receipt']['reason'])
+        world_aim=runtime.direct_aim_point_probe
         runtime.direct_aim_point_probe=lambda *a: {'aim_position':None}
         runtime._local_ballistic_solution(state,target,descriptor,0)
         self.assertEqual('aim_selection_invalid',state['_gun_solution_receipt']['reason'])
-        runtime.direct_aim_point_probe=None
-        with mock.patch.object(self.fixture.module.ballistics,'ballistic_intercept',return_value=None):
-            runtime._local_ballistic_solution(state,target,descriptor,0)
+        runtime.direct_aim_point_probe=world_aim
+        # The 1000 m/s, 10 m/s2 shell (5000 m maximum) has no intercept at
+        # 20 km; at 5 km the native solution exceeds its maximum distance.
+        runtime._local_ballistic_solution(state,dict(target,position=(0.,0.,20000.)),descriptor,0)
         self.assertEqual('no_intercept',state['_gun_solution_receipt']['reason'])
-        with mock.patch.object(self.fixture.module.ballistics,'ballistic_intercept',return_value=((0.,0.,150.),0.,1000.)):
-            runtime._local_ballistic_solution(state,target,descriptor,0)
+        runtime._local_ballistic_solution(state,dict(target,position=(0.,0.,5000.)),descriptor,0)
         self.assertEqual('out_of_range',state['_gun_solution_receipt']['reason'])
 
     def test_aim_point_producer_explains_missing_records_entities_descriptors_and_selection(self):
@@ -187,12 +194,14 @@ class HandoffEvidenceTests(unittest.TestCase):
             self.assertEqual(cause,point['reason'] if cause in ('selection_missing','selected') else point['context']['reason'])
             if cause=='selected':self.assertIsNotNone(result)
             else:self.assertIsNone(result)
-            runtime=self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(),direct_aim_point_probe=battle._bot_aim_point)
+            runtime=native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(),direct_aim_point_probe=battle._bot_aim_point)
+            native_host.open_simulation(self, runtime)
             runtime._local_ballistic_solution(source,target,harness._combat_descriptor(),0)
             self.assertEqual(source['_aim_point_receipt'],source['_gun_solution_receipt']['aim_point'])
 
     def test_every_solver_early_return_explains_refusal_clearing_and_preserves_behavior(self):
-        module=self.fixture.module;runtime=module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        module=self.fixture.module;runtime=native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        native_host.open_simulation(self, runtime)
         target=dict(id=28,kind='bot',alive=True,position=(0.,0.,150.))
         state=dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=.45,roll=0.,profile={})
         descriptor=harness._combat_descriptor()
@@ -203,10 +212,11 @@ class HandoffEvidenceTests(unittest.TestCase):
         receipt=state['_gun_solution_receipt']
         self.assertEqual('muzzle_missing',receipt['reason']);self.assertEqual(('bot',28),receipt['previous_refusal'])
         self.assertNotIn('_gun_angle_refusal',state)
+        world_aim=runtime.direct_aim_point_probe
         runtime.direct_aim_point_probe=lambda *a:None
         runtime._local_ballistic_solution(state,target,descriptor,0)
         self.assertEqual('aim_selection_unavailable',state['_gun_solution_receipt']['reason'])
-        runtime.direct_aim_point_probe=None;state['pitch']=0.
+        runtime.direct_aim_point_probe=world_aim;state['pitch']=0.
         self.assertIsNotNone(runtime._local_ballistic_solution(state,target,descriptor,0))
         self.assertEqual('reachable',state['_gun_solution_receipt']['reason'])
         self.assertEqual(['mechanical_refusal','muzzle_missing','aim_selection_unavailable','reachable'],

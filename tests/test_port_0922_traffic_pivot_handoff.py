@@ -7,6 +7,11 @@ from unittest import mock
 
 import test_port_0922_bot_runtime as harness
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class TrafficPivotHandoffTests(unittest.TestCase):
@@ -14,7 +19,7 @@ class TrafficPivotHandoffTests(unittest.TestCase):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
-        self.runtime = self.fixture.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.scene = json.loads((Path(__file__).parent / 'fixtures' /
             'jagdpanther2_144050_pivot.json').read_text())
         self.body = self.scene['body']
@@ -49,11 +54,11 @@ class TrafficPivotHandoffTests(unittest.TestCase):
         self.assertEqual(tuple(self.body['shape']),receipt['shape'])
         from gui.mods.offline_lan_0922 import tank_collision
         calls=[]
-        actual=tank_collision.rotation_fraction
+        actual=tank_collision.rotation_sweep
         def counted(*args):
             calls.append(args)
             return actual(*args)
-        with mock.patch.object(tank_collision,'rotation_fraction',side_effect=counted):
+        with mock.patch.object(tank_collision,'rotation_sweep',side_effect=counted):
             self.guard()
         self.assertEqual(1,len(calls))  # evidence never repeats the native query
 

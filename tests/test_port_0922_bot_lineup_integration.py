@@ -1,7 +1,9 @@
+import io
 from pathlib import Path
 import sys
 import types
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +26,15 @@ from gui.mods.offline_lan_0922 import descriptor_donation  # noqa: E402
 from gui.mods.offline_lan_0922 import vehicle_configuration  # noqa: E402
 from gui.mods.offline_lan_0922 import bot_lineup  # noqa: E402
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime  # noqa: E402
+import bot_descriptor_resolvers  # noqa: E402
+
+# Real #1513 vehicles with the tier and class each roster fixture needs:
+# the worker path reads every tier from the pinned table.
+EDITED = 'ussr:R19_IS-3'
+REGULAR_USA = 'usa:A35_Pershing'
+REGULAR_GERMANY = 'germany:G64_Panther_II'
+MEDIUM_TIER8 = bot_descriptor_resolvers.TIER8_VEHICLES['mediumTank']
+ARTILLERY_TIER8 = bot_descriptor_resolvers.TIER8_VEHICLES['SPG']
 
 
 class _Variable(object):
@@ -77,9 +88,10 @@ class BotLineupIntegrationTests(unittest.TestCase):
         entries = {}
         for level in range(1, 11):
             for class_tag in bot_lineup.MATCH_CLASSES:
-                entries[len(entries)] = types.SimpleNamespace(
-                    name='ussr:%s_%d' % (class_tag, level), level=level,
-                    tags=(class_tag,))
+                names = bot_descriptor_resolvers.real_vehicles(class_tag, level)
+                if names:
+                    entries[len(entries)] = types.SimpleNamespace(
+                        name=names[0], level=level, tags=(class_tag,))
         by_name = {entry.name: entry for entry in entries.values()}
         runtime = types.SimpleNamespace(
             nations=types.SimpleNamespace(
@@ -93,7 +105,13 @@ class BotLineupIntegrationTests(unittest.TestCase):
         for level in range(1, 11):
             for mode in bot_lineup.BOT_TIER_MODES:
                 for human_class in ('SPG', 'heavyTank'):
-                    player_name = 'ussr:%s_%d' % (human_class, level)
+                    names = bot_descriptor_resolvers.real_vehicles(
+                        human_class, level)
+                    if not names:
+                        # #1513 has no artillery at tier 1 and no heavy
+                        # tank below tier 3.
+                        continue
+                    player_name = names[0]
                     descriptor = types.SimpleNamespace(type=by_name[player_name])
                     assignments = []
                     for worker_mode in (False, True):
@@ -130,9 +148,9 @@ class BotLineupIntegrationTests(unittest.TestCase):
 
     def test_explicit_artillery_override_is_preserved(self):
         entries = {
-            1: types.SimpleNamespace(name='ussr:regular', level=8,
+            1: types.SimpleNamespace(name=MEDIUM_TIER8, level=8,
                                      tags=('mediumTank',)),
-            2: types.SimpleNamespace(name='ussr:artillery', level=8,
+            2: types.SimpleNamespace(name=ARTILLERY_TIER8, level=8,
                                      tags=('SPG',)),
         }
         descriptor = types.SimpleNamespace(type=entries[1])
@@ -143,29 +161,30 @@ class BotLineupIntegrationTests(unittest.TestCase):
             vehicles=types.SimpleNamespace(g_list=types.SimpleNamespace(
                 getList=lambda unused_nation_id: entries)))
         battle._worker_mode = True
-        battle._config = {'vehicle': 'ussr:regular'}
+        battle._config = {'vehicle': MEDIUM_TIER8}
         battle._start_message = {
             'round_id': 17, 'map': '01_karelia', 'bot_tier_mode': 'same',
             'players': [{'id': 1, 'team': 1, 'slot': 0,
-                         'vehicle': 'ussr:regular'}],
+                         'vehicle': MEDIUM_TIER8}],
             'bots': [{'id': 11, 'team': 1, 'slot': 1},
                      {'id': 21, 'team': 2, 'slot': 0}],
             'bot_lineup': [{'team': 2, 'slot': 0,
-                           'vehicle': 'ussr:artillery'}],
+                           'vehicle': ARTILLERY_TIER8}],
         }
         battle.client = types.SimpleNamespace(team=1, player_id=1)
         battle._resolve_descriptor = lambda unused: descriptor
 
         self.assertTrue(battle._prepare_bot_vehicle_assignments(descriptor))
 
-        self.assertEqual('ussr:artillery', battle._bot_vehicle_assignments[(2, 0)])
+        self.assertEqual(ARTILLERY_TIER8, battle._bot_vehicle_assignments[(2, 0)])
         self.assertIn(battle._bot_vehicle_assignments[(1, 1)],
-                      ('ussr:regular', 'ussr:artillery'))
+                      (MEDIUM_TIER8, ARTILLERY_TIER8))
 
     def test_mixed_tier_lan_clients_share_one_random_tier_window(self):
         entries = {
             level: types.SimpleNamespace(
-                name='ussr:medium_%d' % level, level=level,
+                name=bot_descriptor_resolvers.real_vehicles(
+                    'mediumTank', level)[0], level=level,
                 tags=('mediumTank',)) for level in range(1, 11)
         }
         descriptors = {entry.name: types.SimpleNamespace(type=entry)
@@ -209,7 +228,7 @@ class BotLineupIntegrationTests(unittest.TestCase):
                 self.assertEqual(assignments[0], assignments[2])
 
     def _profile_exclusion_runtime(self, worker, mode, excluded, lineup=()):
-        names = ('ussr:Edited', 'usa:Regular', 'germany:Regular')
+        names = (EDITED, REGULAR_USA, REGULAR_GERMANY)
         entries = {
             index: types.SimpleNamespace(
                 name=name, level=8,
@@ -242,37 +261,68 @@ class BotLineupIntegrationTests(unittest.TestCase):
             assignments = []
             for worker in (False, True):
                 battle, descriptor = self._profile_exclusion_runtime(
-                    worker, mode, ['ussr:Edited'],
+                    worker, mode, [EDITED],
                     [{'team': 2, 'slot': 0, 'skill': 'veteran'}])
                 self.assertTrue(battle._prepare_bot_vehicle_assignments(descriptor))
                 self.assertEqual(7, len(battle._bot_vehicle_assignments))
-                self.assertNotIn('ussr:Edited',
+                self.assertNotIn(EDITED,
                                  battle._bot_vehicle_assignments.values())
                 assignments.append(battle._bot_vehicle_assignments)
             self.assertEqual(assignments[0], assignments[1])
 
     def test_profile_exclusions_allow_only_slots_with_an_explicit_vehicle(self):
         battle, descriptor = self._profile_exclusion_runtime(
-            True, 'same', ['ussr:Edited'],
-            [{'team': 2, 'slot': 0, 'vehicle': 'ussr:Edited'},
+            True, 'same', [EDITED],
+            [{'team': 2, 'slot': 0, 'vehicle': EDITED},
              {'team': 2, 'slot': 1, 'skill': 'veteran'}])
         self.assertTrue(battle._prepare_bot_vehicle_assignments(descriptor))
         self.assertEqual([(2, 0)], [key for key, name in
                          battle._bot_vehicle_assignments.items()
-                         if name == 'ussr:Edited'])
+                         if name == EDITED])
 
     def test_all_excluded_pool_requires_every_bot_to_have_an_exact_vehicle(self):
-        excluded = ['ussr:Edited', 'usa:Regular', 'germany:Regular']
+        excluded = [EDITED, REGULAR_USA, REGULAR_GERMANY]
         battle, descriptor = self._profile_exclusion_runtime(True, 'same', excluded)
         self.assertFalse(battle._prepare_bot_vehicle_assignments(descriptor))
         self.assertEqual({}, battle._bot_vehicle_assignments)
         battle._start_message['bot_lineup'] = [
-            {'team': raw['team'], 'slot': raw['slot'], 'vehicle': 'ussr:Edited'}
+            {'team': raw['team'], 'slot': raw['slot'], 'vehicle': EDITED}
             for raw in battle._start_message['bots']]
         self.assertTrue(battle._prepare_bot_vehicle_assignments(descriptor))
         self.assertEqual(7, len(battle._bot_vehicle_assignments))
-        self.assertEqual({'ussr:Edited'},
+        self.assertEqual({EDITED},
                          set(battle._bot_vehicle_assignments.values()))
+
+    def test_a_human_profile_that_cannot_be_built_fails_the_roster(self):
+        unlisted = 'ussr:R00_Unlisted'
+        for worker in (False, True):
+            for failure in ('descriptor', 'tier'):
+                with self.subTest(worker=worker, failure=failure):
+                    battle, descriptor = self._profile_exclusion_runtime(
+                        worker, 'same', [])
+                    battle._start_message['players'].append(
+                        {'id': 2, 'team': 2, 'slot': 4, 'vehicle': unlisted})
+
+                    def resolve(name, failure=failure, known=descriptor):
+                        if name != unlisted:
+                            return known
+                        if failure == 'descriptor':
+                            raise RuntimeError(
+                                '#1513 vehicle %r has no loadable substitute'
+                                % name)
+                        return types.SimpleNamespace(type=types.SimpleNamespace(
+                            name=name, level=8, tags=('mediumTank',)))
+                    battle._resolve_descriptor = resolve
+                    output = io.StringIO()
+                    with mock.patch.object(sys, 'stdout', output):
+                        self.assertFalse(
+                            battle._prepare_bot_vehicle_assignments(descriptor))
+                    self.assertEqual({}, battle._bot_vehicle_assignments)
+                    self.assertIn(
+                        'Bot roster preparation failed: %s' % (
+                            'RuntimeError' if failure == 'descriptor'
+                            else 'KeyError'), output.getvalue())
+                    self.assertIn(unlisted, output.getvalue())
 
     def _ui_saved_assignment(self):
         store, profile_name = bot_lineup_profiles.create(
@@ -526,7 +576,7 @@ class BotLineupIntegrationTests(unittest.TestCase):
             self.assertEqual(bot_admitted, not BattleRuntime._vehicle_excluded(
                 entry), name)
             server_names = server_runtime._bot_lineup_allowed_names([{
-                'name': name, 'level': 5, 'tags': list(tags),
+                'name': name, 'tags': list(tags),
             }])
             self.assertEqual(bot_admitted, name in server_names, name)
 
@@ -557,7 +607,7 @@ class BotLineupIntegrationTests(unittest.TestCase):
                 self.assertEqual(
                     expected,
                     name in server_runtime._bot_lineup_allowed_names([{
-                        'name': name, 'level': 2, 'tags': list(tags)}]),
+                        'name': name, 'tags': list(tags)}]),
                     name)
                 self.assertEqual(
                     expected, self._launcher_admits(name, tags), name)

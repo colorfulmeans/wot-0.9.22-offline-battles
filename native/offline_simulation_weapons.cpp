@@ -141,7 +141,7 @@ void AmmoState::validate(int count) const {
         demand(remaining[next]>0); demand(reload_pending || remaining[loaded]>0);
     }
 }
-int AmmoState::fallback() const {
+int AmmoState::rejected() const {
     int first=-1;
     for (size_t i=0;i<remaining.size();++i) if (remaining[i]>0) {
         if (first<0) first=int(i);
@@ -150,7 +150,7 @@ int AmmoState::fallback() const {
     return first<0?0:first;
 }
 int AmmoState::available(int requested) const {
-    return requested>=0 && requested<int(remaining.size()) && remaining[requested]>0?requested:fallback();
+    return requested>=0 && requested<int(remaining.size()) && remaining[requested]>0?requested:rejected();
 }
 bool AmmoState::stage(int requested,bool ready,bool full) {
     const int selected=available(requested);
@@ -244,9 +244,12 @@ void advance_aim(AimState &state,const AimConfig &config,const AimInput &input) 
     demand(std::isfinite(input.raw_pitch));
     const double desired=input.limited_yaw?bound(input.raw_yaw,input.minimum_yaw,input.maximum_yaw):input.raw_yaw;
     const double speed=config.turret_speed*positive(input.crew_factor)*positive(input.turret_factor);
-    const double step=speed*positive(input.dt),difference=wrap(desired-state.turret_yaw);
-    double current=wrap(state.turret_yaw+bound(difference,-step,step));
-    if (input.limited_yaw) current=bound(current,input.minimum_yaw,input.maximum_yaw);
+    // A limited turret travels inside its legal interval. Wrapping from +170
+    // to -170 degrees would choose the forbidden rear gap and stop at a limit.
+    const double step=speed*positive(input.dt),difference=input.limited_yaw?
+        desired-state.turret_yaw:wrap(desired-state.turret_yaw);
+    double current=state.turret_yaw+bound(difference,-step,step);
+    current=input.limited_yaw?bound(current,input.minimum_yaw,input.maximum_yaw):wrap(current);
     const double rotation_time=speed>0.?std::abs(current-input.raw_yaw)/speed:0.;
     double wanted=state.gun_pitch,pitch=state.gun_pitch;
     state.limits_valid=input.valid_pitch;

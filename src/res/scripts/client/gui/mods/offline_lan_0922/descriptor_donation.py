@@ -113,7 +113,7 @@ def project_shot(shot, deadeye=False):
 
 
 def vehicle_catalog(runtime):
-    """Return eligible vehicle tiers for the waiting-room roster."""
+    """Return eligible vehicle names and tags for the waiting-room roster."""
     rows = []
     nations = runtime.nations
     vehicle_list = runtime.vehicles.g_list
@@ -128,11 +128,7 @@ def vehicle_catalog(runtime):
                     not vehicle_configuration.is_standard_battle_vehicle(
                         entry)):
                 continue
-            try:
-                level = int(_value(entry, "level", 1) or 1)
-            except (TypeError, ValueError):
-                continue
-            rows.append({"name": name, "level": level,
+            rows.append({"name": name,
                          "tags": sorted(str(tag) for tag in
                                         (_value(entry, "tags", ()) or ()))})
     rows.sort(key=lambda row: row["name"])

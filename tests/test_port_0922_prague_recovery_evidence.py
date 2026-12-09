@@ -10,6 +10,12 @@ from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from test_port_0922_world_collision import _Vector
 from lan_battle_server import _server_event_log_message
+import bot_descriptor_resolvers
+import native_host
+
+def setUpModule():
+    native_host.install_module()
+
 
 class RecoveryEvidenceTests(unittest.TestCase):
     def test_pivot_names_the_proved_rear_blocker(self):
@@ -75,7 +81,9 @@ class RecoveryEvidenceTests(unittest.TestCase):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         adapter = BotAdapter('test', 1)
         state = dict(id=17, slot=0, team=1, position=(0., 0., 0.),
-                     yaw=0., speed=0., dt=.1, neighbours=[])
+                     yaw=0., speed=0., dt=.1, neighbours=[],
+                     half_length=3.5, half_width=1.7,
+                     collision_shape=bot_descriptor_resolvers.SHAPE)
         driver_state = adapter.driver._state(17, 0, state['position'])
         driver_state['recovery_replan_episode'] = {'issued': True}
         order = dict(throttle=0., turn=1., target_yaw=.85, recovery_mode='pivot_recovery')
@@ -94,7 +102,9 @@ class RecoveryEvidenceTests(unittest.TestCase):
             with self.subTest(named=named, waiting=waiting):
                 adapter = BotAdapter('test', 1)
                 state = dict(id=6, slot=5, team=1, position=(0., 0., 0.),
-                             yaw=0., speed=0., dt=.1, neighbours=[])
+                             yaw=0., speed=0., dt=.1, neighbours=[],
+                             half_length=3.5, half_width=1.7,
+                             collision_shape=bot_descriptor_resolvers.SHAPE)
                 order = dict(throttle=0., turn=1., target_yaw=.85,
                              recovery_mode='pivot_recovery')
                 if named: order['reverse_blocked_by'] = 4

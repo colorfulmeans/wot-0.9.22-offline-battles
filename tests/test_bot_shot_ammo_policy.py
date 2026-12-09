@@ -263,35 +263,45 @@ class AmmoPolicyTests(unittest.TestCase):
         self.assertEqual(0, p.choose(self.state))
 
     def test_late_choice_retargets_pending_and_ready_single_round(self):
-        from test_port_0922_bot_ammo import _load_bot_runtime, _descriptor, _profile
-        ammo = _load_bot_runtime()._BotAmmoState(_descriptor(), _profile())
+        from test_port_0922_bot_ammo import (
+            _load_bot_runtime, _descriptor, _profile, _native_weapon_state,
+            _native_shot)
+        runtime = _load_bot_runtime()
+        unused_gun, ammo, weapons = _native_weapon_state(
+            self, runtime, _descriptor(), _profile(),
+            prepare=lambda gun, ammo: setattr(gun, 'elapsed', 10.0))
         original = list(ammo.remaining)
-        ammo.stage(1, True); ammo.stage(2, True)
+        # Each ready frame loads the latest choice; a reloading frame plans it.
+        weapons.prepare(11, 0.0, 1.0, 1); weapons.prepare(11, 0.0, 1.0, 2)
         self.assertEqual((2, 2), (ammo.loaded, ammo.next))
         self.assertEqual(original, ammo.remaining)
-        self.assertTrue(ammo.consume_loaded())
-        ammo.stage(1, False)
+        self.assertTrue(_native_shot(runtime, weapons, 11))
+        weapons.prepare(11, 0.0, 1.0, 1)
         self.assertEqual((2, 1), (ammo.loaded, ammo.next))
-        ammo.stage(1, True)
+        weapons.prepare(11, 1.01, 1.0, 1)
         self.assertEqual((1, 1), (ammo.loaded, ammo.next))
         self.assertEqual(original[2]-1, ammo.remaining[2])
 
     def _fire_without_observing_a_ready_frame(self, config, rounds):
         import types
-        from test_port_0922_bot_ammo import _load_bot_runtime
+        from test_port_0922_bot_ammo import (
+            _load_bot_runtime, _native_weapon_state, _native_shot)
         runtime = _load_bot_runtime()
         descriptor = types.SimpleNamespace(gun=types.SimpleNamespace(
-            shots=[{} for s in config['shells']], maxAmmo=60, clip=(1,)))
-        ammo = runtime._BotAmmoState(descriptor, config)
+            shots=[{} for s in config['shells']], maxAmmo=60, clip=(1,),
+            reloadTime=1.0, shotDispersionAngle=0.03))
+        unused_gun, ammo, weapons = _native_weapon_state(
+            self, runtime, descriptor, config)
         policy = ShotPolicy(config)
         state = {}
         ammo.publish(state)
         fired = []
         for sequence in range(1, rounds + 1):
             command = policy.choose(state)
-            ammo.stage(command, True)
+            # The frame that completes the reload also fires.
+            weapons.prepare(11, 1.01, 1.0, command)
             shell = ammo.loaded
-            self.assertTrue(ammo.consume_loaded())
+            self.assertTrue(_native_shot(runtime, weapons, 11))
             ammo.publish(state)  # Every published frame is already reloading.
             policy.launch(sequence, shell, sequence, 1, dict(x=0, z=0), ('bot', 9))
             policy.resolve(sequence, True, 0, False)

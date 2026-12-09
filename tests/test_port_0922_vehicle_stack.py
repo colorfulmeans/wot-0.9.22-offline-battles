@@ -12,6 +12,11 @@ import bot_descriptor_resolvers
 from test_port_0922_server_projectiles import _state, _update_player_input
 from gui.mods.offline_lan_0922 import vehicle_stack, tank_collision
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class StackLawTests(unittest.TestCase):

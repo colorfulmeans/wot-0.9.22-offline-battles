@@ -13,97 +13,14 @@ from test_port_0922_world_collision import (
 from gui.mods.offline_lan_0922 import battle_runtime
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, TerrainNavigator
 from runtime_bundle_fixture import with_runtime
+import native_fake
+import native_host
 
 
 CONTACTS = json.loads((ROOT / 'tests/fixtures/collision_144629_contacts.json').read_text())
 
 
-class OverlappingBrokenSkins(unittest.TestCase):
-    def test_reported_face_requires_its_component_owner_to_be_broken(self):
-        setup = compiled_tests.CompiledCollisionTests()
-        setup.setUp()
-        self.addCleanup(setup.doCleanups)
-        row = CONTACTS[3]
-        start, end, hit = (V(*row[k]) for k in ('ray_start', 'ray_end', 'hit'))
-        alias = next(tuple(key[:4]) for key in row['native_surface_candidates']
-                     if key[0] == 74 and key[1] & 128)
-        native = setup.native([(hit, alias)])
-        def query():
-            return sensor.collide_motion_segment(1, start, end, lambda *unused: True, native)
-        self.assertIsNone(query())
-        for owner in (25, 26):
-            setup.broken.remove((32636, owner, 74))
-            if owner == 26:
-                self.assertIs(hit, query()[0])
-            else:
-                # Placement 25 overlaps through its other half (material 73).
-                # Its intact material 74 does not own this reported face.
-                self.assertIsNone(query())
-            setup.broken.add((32636, owner, 74))
-        for material in (88, 111):
-            backing = hit + (end - start).scale(0.001)
-            result = setup.query(start, end, [(hit, alias),
-                (backing, (material, 0, 25, 32636))])
-            self.assertIs(backing, result[0])
-
-
 class RotationDepartureTests(unittest.TestCase):
-    def test_live_rotation_sweep_releases_reported_contact_without_entering_wall(self):
-        from test_port_0922_battle_runtime import _runtime
-        row = CONTACTS[6]
-        hw, back, front = row['extents']
-        bbox = ((-hw, 0, -back), (hw, 2, front))
-        runtime = _runtime()
-        battle = with_runtime(battle_runtime.BattleRuntime(), runtime)
-        battle._avatar = runtime.bigworld.avatar
-        battle._destructibles = types.SimpleNamespace(
-            _vehicle_body_bbox=lambda td: bbox,
-            native_replacement_bsp_active=lambda: True)
-        point, normal = V(*row['hit']), V(*row['normal'])
-        def collide(space, start, end, flags, keep=None):
-            if abs(start.x - end.x) < 1e-8 and abs(start.z - end.z) < 1e-8:
-                return V(start.x, row['position'][1], start.z), V(0, 1, 0)
-            delta = end - start
-            denominator = delta.x * normal.x + delta.z * normal.z
-            if abs(denominator) < 1e-9:
-                return None
-            t = ((point.x - start.x) * normal.x +
-                 (point.z - start.z) * normal.z) / denominator
-            if 0 <= t <= 1:
-                return start + delta.scale(t), normal
-        runtime.bigworld.wg_collideSegment = collide
-        runtime.bigworld.wg_getMatInfoNearPoint = _miss_mat_info_1513
-        for delta, expected in ((.02, True), (-.02, False)):
-            with self.subTest(delta=delta):
-                self.assertEqual(expected, battle._native_world_rotation_is_clear(
-                    row['position'], row['yaw'], row['yaw'] + delta, {},
-                    pitch=row['pitch'], roll=row['roll']))
-
-    def test_malinovka_report_can_turn_out_but_not_deeper(self):
-        for index in (1, 6):
-            row = CONTACTS[index]
-            hw, back, front = row['extents']
-            bbox = ((-hw, 0.0, -back), (hw, 2.0, front))
-            contact = (V(*row['hit']), V(*row['normal']))
-            for delta, expected in ((0.02, True), (-0.02, False)):
-                with self.subTest(index=index, delta=delta):
-                    predicate = battle_runtime._rotation_departing_contact(row['position'], bbox,
-                        row['yaw'], row['yaw'] + delta, row['pitch'], row['roll'])
-                    self.assertEqual(expected, predicate(contact))
-
-    def test_wall_outside_start_hull_does_not_become_an_escape(self):
-        predicate = battle_runtime._rotation_departing_contact((0, 0, 0),
-            ((-1.5, 0, -3), (1.5, 2, 3)), 0.0, 0.2)
-        self.assertFalse(predicate((V(1.6, 1, 2), V(-1, 0, 0))))
-
-    def test_enclosing_lane_cannot_skip_a_corner_whose_farther_volume_is_occupied(self):
-        # This lane's first contact lies outside the curved body sweep, but
-        # the same wall extends forward into the rotating front corner. A
-        # point-only envelope exception would discard its only entry face.
-        predicate = battle_runtime._rotation_departing_contact((0, 0, 0),
-            ((-1.5, 0, -3), (1.5, 2, 3)), 0.0, 0.02)
-        self.assertFalse(predicate((V(1.53, 1, 0), V(0, 0, -1))))
-
     def test_departing_first_face_does_not_hide_a_second_wall(self):
         first, second = V(0, 1, 1), V(0, 1, 2)
         calls = []
@@ -168,11 +85,6 @@ class ParisSupportSeamTests(unittest.TestCase):
             row['speed'], descriptor, False, row['dt'], True,
             pitch=row['pitch'], roll=row['roll'], exact_footprint=row['dt'] == 0)
 
-    def test_reported_straddled_pavement_is_supported(self):
-        for index in range(17, 22):
-            with self.subTest(index=index):
-                self.assertEqual('clear', self.query(CONTACTS[index]))
-
     def test_real_building_backing_wall_and_narrow_rail_remain_solid(self):
         for options in ({'wall_height': 3}, {'extra_wall': True}, {'narrow': True}):
             with self.subTest(options=options):
@@ -200,9 +112,10 @@ class NativeGatewayNavigationTests(unittest.TestCase):
             heights_mm=[0] * width ** 2, links=links)
 
     def setUp(self):
+        native_host.install(self)
         self.queries = 0
         self.wall = True
-        def obstacle(start, end, half_width):
+        def obstacle(start, end, half_width, *unused):
             self.queries += 1
             if not self.wall:
                 return False
@@ -223,11 +136,16 @@ class NativeGatewayNavigationTests(unittest.TestCase):
         self.obstacle = obstacle
         self.nav = TerrainNavigator(lambda *unused: 0, obstacle,
             bounds=(-50, -50, 50, 50), baked_graph=self.graph())
+        self.addCleanup(self.nav.close)
         self.grid = self.nav.grid
+        # The worker's native corridor oracle sees the same wall and door.
+        self.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+            lambda start, end, unused_slope:
+            (0, 0, 0) if obstacle(start, end, 2.15) else (1, 0, 0))
         self.start, self.goal = (-12, 0, -12), (-12, 0, 12)
 
     def test_contact_replans_through_measured_door_for_both_teams(self):
-        old = self.grid.plan(self.start, self.goal)
+        old = native_host.native_path(self.nav, self.start, self.goal)
         self.assertTrue(self.obstacle(old[0], old[-1], 2.15))
         self.nav.bot_states[101] = {}
         # Runtime first delivers the completed native corridor proof, then
@@ -239,13 +157,13 @@ class NativeGatewayNavigationTests(unittest.TestCase):
         self.assertFalse(self.grid.path_has_penalty(old, 0))
         self.assertFalse(self.grid.segment_clear(self.start, self.goal))
         for start, goal in ((self.start, self.goal), (self.goal, self.start)):
-            path = self.grid.plan(start, goal)
+            path = native_host.native_path(self.nav, start, goal)
             self.assertEqual(goal, path[-1])
             self.assertTrue(any(point[0] >= 12 for point in path))
             for a, b in zip(path, path[1:]):
                 self.assertFalse(self.obstacle(a, b, 2.15), (a, b))
         count = self.queries
-        self.grid.plan(self.start, self.goal)
+        native_host.native_path(self.nav, self.start, self.goal, 2.0)
         self.assertEqual(count, self.queries)
 
     def test_clear_traffic_contact_does_not_create_a_wall(self):

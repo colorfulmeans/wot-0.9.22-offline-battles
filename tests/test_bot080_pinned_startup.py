@@ -8,6 +8,10 @@ from test_port_0922_battle_runtime import (
     BattleRuntime, _runtime, _Client, _minimal_start, _Descriptor,
     _plain_bot_factors, _serve_navigation_graphs, bot_runtime)
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PinnedBotStartupTests(unittest.TestCase):

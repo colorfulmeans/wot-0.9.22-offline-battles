@@ -212,11 +212,7 @@ def shared_human_requirements(team_profiles):
     for profiles in (team_profiles or {}).values():
         team_counts = {}
         for profile in (profiles or ()):
-            try:
-                key = (int(profile.get('level', 0) or 0),
-                       vehicle_match_class(profile))
-            except Exception:
-                continue
+            key = (int(profile['level']), vehicle_match_class(profile))
             team_counts[key] = team_counts.get(key, 0) + 1
             representatives.setdefault(key, profile)
         for key, count in team_counts.items():
@@ -261,9 +257,9 @@ def build_match_template(pool, team_size, player_candidate, allowed_tiers,
     artillery_limit = team_artillery_limit(team_size)
     allowed = tuple(sorted(set(int(value) for value in allowed_tiers)))
     if not allowed:
-        allowed = (int(player_candidate.get('level', 1) or 1),)
+        allowed = (int(player_candidate['level']),)
     usable = [candidate for candidate in (pool or ())
-              if int(candidate.get('level', 0) or 0) in allowed]
+              if int(candidate['level']) in allowed]
     if not usable:
         usable = [player_candidate]
     required = list(required_profiles or (player_candidate,))[:team_size]
@@ -279,7 +275,7 @@ def build_match_template(pool, team_size, player_candidate, allowed_tiers,
         name = str(candidate.get('name', ''))
         usage[name] = usage.get(name, 0) + 1
         result.append(candidate)
-        level = int(candidate.get('level', 0) or 0)
+        level = int(candidate['level'])
         if level in tier_slots:
             tier_slots.remove(level)
         elif tier_slots:
@@ -297,7 +293,7 @@ def build_match_template(pool, team_size, player_candidate, allowed_tiers,
                 take(same_tier or choices)
             continue
         choices = [candidate for candidate in usable
-                   if int(candidate.get('level', 0) or 0) == int(profile['level'])
+                   if int(candidate['level']) == int(profile['level'])
                    and vehicle_match_class(candidate) == vehicle_match_class(profile)]
         take(choices or [profile])
 
@@ -309,7 +305,7 @@ def build_match_template(pool, team_size, player_candidate, allowed_tiers,
     while spg_count < quota:
         choices = [candidate for candidate in usable
                    if vehicle_match_class(candidate) == 'SPG'
-                   and int(candidate.get('level', 0) or 0) in tier_slots]
+                   and int(candidate['level']) in tier_slots]
         if not choices:
             break
         take(choices)
@@ -322,7 +318,7 @@ def build_match_template(pool, team_size, player_candidate, allowed_tiers,
         level = tier_slots[-1] if tier_slots else allowed[0]
         role = regular_classes[len(result) % len(regular_classes)]
         choices = [candidate for candidate in regular
-                   if int(candidate.get('level', 0) or 0) == level]
+                   if int(candidate['level']) == level]
         preferred = [candidate for candidate in choices
                      if vehicle_match_class(candidate) == role]
         choices = preferred or choices or regular
@@ -342,12 +338,12 @@ def remaining_match_template(template, human_profiles):
     for human in (human_profiles or ()):
         if not remaining:
             break
-        human_tier = int(human.get('level', 0) or 0)
+        human_tier = int(human['level'])
         human_class = vehicle_match_class(human)
         best_index = 0
         best_score = None
         for index, candidate in enumerate(remaining):
-            candidate_tier = int(candidate.get('level', 0) or 0)
+            candidate_tier = int(candidate['level'])
             candidate_class = vehicle_match_class(candidate)
             score = abs(candidate_tier - human_tier) * 3
             if candidate_class != human_class:

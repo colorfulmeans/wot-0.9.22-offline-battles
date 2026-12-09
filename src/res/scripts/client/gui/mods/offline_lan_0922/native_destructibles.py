@@ -2,17 +2,18 @@
 
 The sensor retains every native identity proof and effect/publication ledger.
 Only validated numeric geometry is copied here; calls never invoke BigWorld.
+A query answers None while the index is disabled or when the extension gives
+no answer. The sensor then identifies, crushes and hides nothing that query
+concerns, so those destructibles stay solid through the native world
+collision; no Python implementation replaces the query.
 """
 from __future__ import print_function
 
-import types
-try:
-    _CHUNK_ID_TYPES = (int, long, float, bool)
-except NameError:
-    _CHUNK_ID_TYPES = (int, float, bool)
+import sys
 
 _owner = None
 _disabled = False
+_reported_queries = set()
 
 
 def point(value):
@@ -74,8 +75,10 @@ class Geometry(object):
             if opcode == 8:
                 self._report_prepare_rejection(payload, error)
             raise
-        if opcode == 8 and result is None:
-            self._report_prepare_rejection(payload)
+        if result is None:
+            if opcode == 8:
+                self._report_prepare_rejection(payload)
+            _report_unanswered(opcode)
         return result
 
     @staticmethod
@@ -105,80 +108,28 @@ class Geometry(object):
         else:
             self.update(1, (float(chunk_id), int(item_index)))
 
-    def _reference_chunk(self, sensor, chunk_id, registry, tree_type=None):
+    def chunk(self, sensor, chunk_id, registry, tree_type=None):
+        """Prepare and register a complete fresh chunk in one native call.
+
+        A chunk the extension does not prepare leaves the Store unchanged and
+        answers None; the next query of that chunk prepares it again.
+        """
         current = self.chunks.get(int(chunk_id))
         if current is not None and current[0] is registry:
             return current[1]
         import AreaDestructibles
-        if tree_type is None:
-            tree_type = AreaDestructibles.DESTR_TYPE_TREE
-        catalog_types = (AreaDestructibles.DESTR_TYPE_FRAGILE,
-                         getattr(AreaDestructibles, 'DESTR_TYPE_STRUCTURE', None),
-                         AreaDestructibles.DESTR_TYPE_FALLING_ATOM)
-        items = {}
-        indexes = []
-        for name in ('bins', 'extended_bins'):
-            bins = []
-            for cell, values in registry.get(name, {}).items():
-                rows = []
-                for item in values:
-                    index = int(item[0])
-                    if index in items and items[index] != item:
-                        raise RuntimeError('One streamed item has conflicting geometry')
-                    items[index] = item
-                    rows.append(index)
-                bins.append((cell, tuple(rows)))
-            indexes.append(tuple(bins))
-        values = tuple((index, tuple(float(x) for x in item[1:4]),
-                        int(item[4] == tree_type),
-                        int(bool(sensor._normalized_filename(item[5]))),
-                        int(bool(item[8]) and item[4] in catalog_types),
-                        float(item[9])) for index, item in sorted(items.items()))
-        self.update(2, (float(chunk_id), values, indexes[0], indexes[1]))
+        tree = AreaDestructibles.DESTR_TYPE_TREE if tree_type is None else tree_type
+        labels = (tree, AreaDestructibles.DESTR_TYPE_FRAGILE,
+                  getattr(AreaDestructibles, 'DESTR_TYPE_STRUCTURE', None),
+                  AreaDestructibles.DESTR_TYPE_FALLING_ATOM)
+        prepared = self.query(8, (
+            float(chunk_id), tuple(registry.get('bins', {}).items()),
+            tuple(registry.get('extended_bins', {}).items()), labels))
+        if prepared is None:
+            return None
+        items = dict(prepared)
         self.chunks[int(chunk_id)] = registry, items
         return items
-
-
-    def chunk(self, sensor, chunk_id, registry, tree_type=None):
-        """Prepare and register a complete fresh chunk in one native call."""
-        if type(chunk_id) not in _CHUNK_ID_TYPES:
-            return self._reference_chunk(sensor, chunk_id, registry, tree_type)
-        current = self.chunks.get(int(chunk_id))
-        if current is not None and current[0] is registry:
-            return current[1]
-        # Keep the hot cache return above all expensive admission and input
-        # preparation. Replaced Python mutation/query owners keep their path.
-        ordinary_owner = (type(self) is Geometry and
-            'update' not in self.__dict__ and 'query' not in self.__dict__ and
-            Geometry.__dict__['update'] is _NATIVE_CHUNK_METHODS[0] and
-            Geometry.__dict__['query'] is _NATIVE_CHUNK_METHODS[1])
-        if (ordinary_owner and type(sensor) is types.ModuleType and
-                type(registry) is dict and all(type(key) is str for key in registry)):
-            pinned = getattr(sensor, '_NATIVE_FILENAME_LAW', None)
-            if (type(pinned) is tuple and len(pinned) == 2 and
-                    pinned[0] is sensor._normalized_filename and
-                    pinned[1] is sensor._STRING_TYPES):
-                import AreaDestructibles
-                if type(AreaDestructibles) is types.ModuleType:
-                    tree = AreaDestructibles.DESTR_TYPE_TREE if tree_type is None else tree_type
-                    labels = (tree, AreaDestructibles.DESTR_TYPE_FRAGILE,
-                              getattr(AreaDestructibles, 'DESTR_TYPE_STRUCTURE', None),
-                              AreaDestructibles.DESTR_TYPE_FALLING_ATOM)
-                    origins = registry.get('bins', {})
-                    extended = registry.get('extended_bins', {})
-                    if type(origins) is dict and type(extended) is dict:
-                        prepared = self.query(8, (
-                            float(chunk_id), tuple(origins.items()),
-                            tuple(extended.items()), labels))
-                        if prepared is not None:
-                            items = dict(prepared)
-                            self.chunks[int(chunk_id)] = registry, items
-                            return items
-        # Rejection has not changed the Store or invoked user conversions.
-        return self._reference_chunk(sensor, chunk_id, registry, tree_type)
-
-
-_NATIVE_CHUNK_METHODS = (Geometry.__dict__['update'], Geometry.__dict__['query'])
 
 
 def reset():
@@ -193,11 +144,38 @@ def reset():
 
 
 def _fail(error):
+    """Disable the index until the next registry reset, which retries it."""
     global _disabled
     reset()
     _disabled = True
-    from gui.mods.offline_lan_0922 import native_math
-    native_math._report_failure(error)
+    try:
+        sys.stdout.write('[Offline LAN 0.9.22] native destructible index '
+                         'disabled until the registry resets; it identifies, '
+                         'crushes and hides nothing, so every destructible '
+                         'stays solid: %s\n' % error)
+    except Exception:
+        pass
+
+
+def available():
+    """Whether the index may identify, crush or hide destructibles now.
+
+    False from a failed creation or mutation until the next registry reset.
+    """
+    return not _disabled
+
+
+def _report_unanswered(opcode):
+    """Name each query kind that gave no answer once per process."""
+    if opcode in _reported_queries:
+        return
+    _reported_queries.add(opcode)
+    try:
+        sys.stdout.write('[Offline LAN 0.9.22] native destructible query %s '
+                         'gave no answer; the destructibles it concerns stay '
+                         'solid\n' % opcode)
+    except Exception:
+        pass
 
 
 def _get(sensor):
@@ -206,11 +184,8 @@ def _get(sensor):
         return None
     if _owner is None:
         from gui.mods.offline_lan_0922 import native_math
-        backend = native_math._load()
-        if backend is None or not hasattr(backend, 'destr_open'):
-            return None
         try:
-            _owner = Geometry(backend, sensor)
+            _owner = Geometry(native_math._load(), sensor)
         except Exception as error:
             _fail(error)
     return _owner
@@ -234,9 +209,10 @@ def drop(chunk_id, item_index=None):
 
 def contact_members(sensor, bounds):
     """Use the current contact-bin index without rebuilding geometry."""
-    if _owner is None or _disabled:
+    owner = _get(sensor)
+    if owner is None:
         return None
-    result = _owner.query(13, tuple(bounds))
+    result = owner.query(13, tuple(bounds))
     if result is None:
         return None
     rows, cache_hit = result
@@ -247,78 +223,37 @@ def contact_members(sensor, bounds):
     return rows
 
 
-def _box_laws_1513(sensor):
-    return all(left is right for left, right in zip(
-        (sensor._box_face_axes, sensor._vector_dot, sensor._vector_cross), sensor._BOX_LAWS_1513))
-
-
-def _numeric_box_rows(boxes):
-    if type(boxes) not in (tuple, list):
-        return None
-    result = []
-    for box in boxes:
-        if type(box) not in (tuple, list) or len(box) < 2:
-            return None
-        result.append((box[0], box[1]))
-    return tuple(result)
-
-
-def _native_box_point(value):
-    if type(value).__module__ != 'Math':
-        return None
-    try:
-        import Math
-    except ImportError:
-        return None
-    if type(value) is not Math.Vector3 or not _chunk_vector_1513(Math):
-        return None
-    return value.x, value.y, value.z
+def _box_rows(boxes):
+    return tuple((box[0], box[1]) for box in boxes)
 
 
 def box_probe(sensor, boxes, point_value=None, start=None, end=None,
               padding=0., flags=1):
-    """Borrow numeric boxes; custom vector/helper protocols keep their path."""
-    if not _box_laws_1513(sensor):
-        return None
-    rows = _numeric_box_rows(boxes)
-    if rows is None:
-        return None
-    p = _native_box_point(point_value) if flags & 1 else None
-    a = _native_box_point(start) if flags & 6 else None
-    b = _native_box_point(end) if flags & 6 else None
-    if (flags & 1 and p is None) or (flags & 6 and (a is None or b is None)):
-        return None
+    """Probe numeric boxes: containment (1), ray interval (2), footprint (4)."""
+    rows = _box_rows(boxes)
     from . import native_math
-    result = native_math.call('destr_box_geometry', 0, (rows, p, a, b, padding, flags))
+    result = native_math.call('destr_box_geometry', 0, (
+        rows, point(point_value) if flags & 1 else None,
+        point(start) if flags & 6 else None,
+        point(end) if flags & 6 else None, padding, flags))
     if result is not None:
         sensor.combat_count('destructible_box_geometry_native', len(rows))
     return result
 
 
-def motion_witnesses(sensor, boxes, point, start, end, normal=None):
-    if not _box_laws_1513(sensor):
-        return None
-    rows = _numeric_box_rows(boxes)
-    if rows is None:
-        return None
-    vectors = tuple(_native_box_point(value) for value in (point, start, end))
-    face = None if normal is None else _native_box_point(normal)
-    if any(value is None for value in vectors) or (normal is not None and face is None):
-        return None
+def motion_witnesses(sensor, boxes, point_value, start, end, normal=None):
+    rows = _box_rows(boxes)
     from . import native_math
-    result = native_math.call('destr_box_geometry', 2,
-        (rows,) + vectors + (sensor._CATALOG_POINT_EPSILON, face))
+    result = native_math.call('destr_box_geometry', 2, (
+        rows, point(point_value), point(start), point(end),
+        sensor._CATALOG_POINT_EPSILON, None if normal is None else point(normal)))
     if result is not None:
         sensor.combat_count('destructible_motion_witness_native', len(rows))
     return result
 
 
 def box_envelope(sensor, boxes):
-    if not _box_laws_1513(sensor):
-        return None
-    rows = _numeric_box_rows(boxes)
-    if rows is None:
-        return None
+    rows = _box_rows(boxes)
     from . import native_math
     result = native_math.call('destr_box_geometry', 1, rows)
     if result is not None:
@@ -361,6 +296,8 @@ def trees(sensor, chunk_id, registry, sweeps, tree_type, radius):
     if owner is None:
         return None
     items = owner.chunk(sensor, chunk_id, registry, tree_type)
+    if items is None:
+        return None
     rows = owner.query(2, (float(chunk_id), sweeps, float(radius)))
     if rows is None:
         return None
@@ -380,6 +317,8 @@ def body(sensor, chunk_id, registry, position, yaw, speed, bbox, vehicle,
     if owner is None:
         return None
     items = owner.chunk(sensor, chunk_id, registry)
+    if items is None:
+        return None
     if prepared_pose is None:
         prepared_pose = pose(position, yaw, bbox)
     payload = (float(chunk_id), prepared_pose, float(speed), vehicle)
@@ -389,10 +328,8 @@ def body(sensor, chunk_id, registry, position, yaw, speed, bbox, vehicle,
     return [items[index] for index in result[0]], result[1], bool(result[2])
 
 
-def neighbourhood(sensor, area, position, sin_yaw, cos_yaw, speed, neighbours):
-    """Batch only the pinned pure chunk mapper; custom test owners stay Python."""
-    if not _chunk_mapper_1513(area):
-        return None
+def neighbourhood(sensor, position, sin_yaw, cos_yaw, speed, neighbours):
+    """Map the exact #1513 chunk neighbourhood of one hull position."""
     owner = _get(sensor)
     if owner is None:
         return None
@@ -404,8 +341,7 @@ def neighbourhood(sensor, area, position, sin_yaw, cos_yaw, speed, neighbours):
     # caller on every scan, including scans served by this bounded cache.
     scope = sensor.__dict__.get('g_offh_destr_collision_preparation_scope')
     cache = scope.setdefault('neighbourhood', {}) if isinstance(scope, dict) else None
-    key = (owner, area.chunkIDFromPosition,
-           sensor.__dict__.get('g_offh_destr_runtime_space'), payload)
+    key = (owner, sensor.__dict__.get('g_offh_destr_runtime_space'), payload)
     if cache is not None and key in cache:
         combat_count('destructible_neighbourhood_cache_hits')
         return cache[key]
@@ -454,70 +390,8 @@ def refresh_baked(sensor):
             _fail(error)
 
 
-def _chunk_mapper_1513(area):
-    """Existing bytecode/constant identity gate for the pure #1513 mapper."""
-    try:
-        import DestructiblesCache
-    except ImportError:
-        return False
-    mapper = getattr(DestructiblesCache, 'chunkIDFromPosition', None)
-    indexes = getattr(DestructiblesCache, 'chunkIndexesFromPosition', None)
-    wire = getattr(DestructiblesCache, 'chunkIDFromChunkIndexes', None)
-    code = lambda f: getattr(f, 'func_code', getattr(f, '__code__', None))
-    if (mapper is None or area.chunkIDFromPosition is not mapper or
-            getattr(DestructiblesCache, '_INV_CHUNK_RANGE', None) != .01 or
-            getattr(code(mapper), 'co_names', None) != (
-                'chunkIDFromChunkIndexes', 'chunkIndexesFromPosition') or
-            getattr(code(indexes), 'co_consts', None) != (None, 0, 2) or
-            getattr(code(indexes), 'co_names', None) != (
-                'int', 'math', 'floor', '_INV_CHUNK_RANGE') or
-            getattr(code(wire), 'co_consts', None) != (None, 127, 8)):
-        return False
-    return True
-
-
-def _chunk_vector_1513(math_module):
-    # A Python replacement must retain its callbacks/rounding/errors. Only
-    # the existing native Math.Vector3 constructor/index slots are bypassed.
-    factory = getattr(math_module, 'Vector3', None)
-    return (type(factory) is type and
-            getattr(factory, '__module__', None) == 'Math' and
-            getattr(factory, '__name__', None) == 'Vector3' and
-            type(getattr(factory, '__init__', None)) is type(object.__init__) and
-            type(getattr(factory, '__getitem__', None)) is type(object.__init__) and
-            type(getattr(factory, '__new__', None)) is type(object.__new__))
-
-def _chunk_environment_1513(area, math_module):
-    import math
-    import sys
-    import types
-    cache = sys.modules.get('DestructiblesCache')
-    if any(type(module) is not types.ModuleType
-           for module in (cache, area, math_module, math)):
-        return False
-    if (cache is None or getattr(cache, 'math', None) is not math or
-            type(math.floor) is not types.BuiltinFunctionType or
-            getattr(math.floor, '__name__', None) != 'floor' or
-            getattr(cache, 'int', int) is not int):
-        return False
-    for name in ('chunkIDFromPosition', 'chunkIndexesFromPosition',
-                 'chunkIDFromChunkIndexes'):
-        function = getattr(cache, name, None)
-        if type(function) is not types.FunctionType:
-            return False
-        namespace = getattr(function, 'func_globals',
-                            getattr(function, '__globals__', None))
-        if namespace is not cache.__dict__:
-            return False
-    return True
-
-
-def required_chunks(sensor, area, math_module, sweep_boxes):
-    """Batch the current mapper's numeric work, never a custom callback."""
-    if (not _chunk_environment_1513(area, math_module) or
-            not callable(getattr(area, 'chunkIDFromPosition', None)) or
-            not _chunk_mapper_1513(area) or not _chunk_vector_1513(math_module)):
-        return None
+def required_chunks(sensor, sweep_boxes):
+    """Plan the chunks one swept hull may touch; None when not answered."""
     from gui.mods.offline_lan_0922 import native_math
     result = native_math.call('destr_required_chunks', sweep_boxes,
         (sensor._SOLID_CONTACT_RADIUS_1513,

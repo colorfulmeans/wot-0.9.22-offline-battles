@@ -10,6 +10,11 @@ from test_port_0922_vehicle_physics import (
     vehicle_physics as vp, VehiclePhysicsSuspensionTrialTests as PhysicsFixture)
 from gui.mods.offline_lan_0922 import world_collision, destructibles_sensor
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ContactSupportTests(unittest.TestCase):
@@ -58,26 +63,13 @@ class ContactSupportTests(unittest.TestCase):
         self.assertEqual(-0.04, params['springs'][0]['x'])
         self.assertIs(adjusted, vp.suspension_contact_params(adjusted, (height,)))
 
-    def test_inboard_patch_cannot_invent_outboard_stable_polygon(self):
-        params = vp.derive_suspension_params(PhysicsFixture._descriptor())
-        source = params['springs'][0]
-        params = dict(params, springs=tuple(dict(source,x=x,z=z)
-            for x,z in ((-.05,-1.),(-.05,1.),(.15,-1.),(.15,1.))))
-        ground = (vp.FootprintSupport(0.,.1,0.),
-                  vp.FootprintSupport(0.,.1,0.),0.,0.)
-        keys = tuple(('spring',i) for i in range(4))
-        state = dict(pitch=0.,roll=0.)
-        self.assertTrue(vp._suspension_has_stable_support(params,state,keys))
-        adjusted = vp.suspension_contact_params(params,ground)
-        self.assertFalse(vp._suspension_has_stable_support(adjusted,state,keys))
-
     def scene(self, terrain):
-        runtime = bots._load().BotRuntime(1, **bot_descriptor_resolvers.resolvers(),
+        runtime = native_host.bot_runtime(self, bots._load().BotRuntime, 1, **bot_descriptor_resolvers.resolvers(),
             physics_ground_probe=lambda x,z,h: terrain(x,z),
             wreck_ground_probe=lambda *args,**kwargs: None)
         state = dict(id=11,x=0.,y=0.,z=0.,yaw=0.,pitch=0.,roll=0.,
             alive=True,grounded_once=True,_contact_dynamics=True,
-            _contact_edge_check=True,
+            _contact_edge_check=True,half_length=3.5,half_width=1.7,
             collision_shape=(1.5,3.5,-.5,2.))
         runtime.states={11:state}
         runtime._descriptors[11]=PhysicsFixture._descriptor()

@@ -280,29 +280,20 @@ def default_routes(profile, name, graph):
 def route_catalog(profile, name, graph):
     """Return each team's routes from this round's Default rows.
 
-    Waypoints become (x, z, hold) tuples. A route without a usable waypoint
-    is left out.
+    Waypoints become (x, z, hold) tuples. The canonical tactics document has
+    already validated every row, so a malformed one raises here.
     """
     routes, outcomes = default_routes(profile, name, graph)
     catalog = {}
     for team in (1, 2):
         rows = []
-        for raw in routes.get(str(team), ()) or ():
-            if not isinstance(raw, dict):
-                continue
-            waypoints = []
-            for point in raw.get('waypoints', ()) or ():
-                try:
-                    waypoints.append((float(point[0]), float(point[1]),
-                                      bool(point[2]) if len(point) > 2 else False))
-                except (TypeError, ValueError, IndexError):
-                    continue
-            if not waypoints:
-                continue
+        for raw in routes[str(team)]:
             route = dict(raw)
             if 'class_weights' in route:
-                route['class_weights'] = dict(route.get('class_weights', {}) or {})
-            route['waypoints'] = tuple(waypoints)
+                route['class_weights'] = dict(route['class_weights'])
+            route['waypoints'] = tuple(
+                (float(point[0]), float(point[1]), bool(point[2]))
+                for point in raw['waypoints'])
             rows.append(route)
         catalog[team] = tuple(rows)
     return catalog, outcomes

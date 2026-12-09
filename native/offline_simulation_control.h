@@ -20,7 +20,6 @@ struct ActorConfig {
   ActorKey key;
   std::int64_t python_hash = 0;
   int team = 0, slot = 0;
-  double half_length = 3.5, half_width = 1.7;
   double view_moving = 330., view_still = 330., view_delay = -1.;
   double camo_still = 0., camo_moving = 0.;
   double camo_add = 0., camo_net_add = 0., camo_multiplier = 1.,
@@ -65,12 +64,6 @@ struct Contact {
 struct Observation {
   ActorKey observer, target;
   double sampled_at = 0., duration = 0.;
-  PoseSample pose;
-};
-struct TeamContact {
-  int team = 0;
-  ActorKey target;
-  double remaining = 0.;
   PoseSample pose;
 };
 struct PairKey {
@@ -155,7 +148,7 @@ class Store {
   std::size_t query_next_ = 0, prepare_next_ = 0;
   int budget_ = 0, prepare_budget_ = 0;
   double now_ = 0.;
-  bool asynchronous_ = false, frame_open_ = false;
+  bool frame_open_ = false;
   TickToken token_;
   std::vector<Observation> events_;
   void configure_radio();
@@ -186,12 +179,10 @@ public:
   void note_source_stillness(const ActorKey &, double, double);
   void configure(const std::vector<ActorConfig> &);
   void update(const std::vector<ActorSample> &);
-  void begin(const TickToken &, const std::vector<ActorKey> &, int, bool, bool,
-             double);
+  void begin(const TickToken &, const std::vector<ActorKey> &, int, bool, double);
   std::vector<Contact> contacts(const ActorKey &, const SightProbe &);
   void observe_humans(const SightProbe &);
   std::vector<Observation> take_observations();
-  std::vector<TeamContact> team_contacts() const;
   void finish();
   void forget(const ActorKey &);
 };

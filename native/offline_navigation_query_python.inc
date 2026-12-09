@@ -169,17 +169,17 @@ PyObject *WOT_CDECL nav_query_run(PyObject *, PyObject *args) {
         const int status = profile.run(navigation_query_run, snapshot, engine);
         return navigation_result(status, context.rays, context.waters);
     } catch (const PythonAllocationFailed &) { profile.fail(); return 0; }
-      catch (...) { profile.fail(); return entered ? navigation_result(-1, context.rays, context.waters) : fallback(); }
+      catch (...) { profile.fail(); return entered ? navigation_result(-1, context.rays, context.waters) : rejected(); }
 }
 PyObject *WOT_CDECL thread_cpu_seconds(PyObject *, PyObject *args) {
-    if (!sequence(args) || size(args)) return fallback();
+    if (!sequence(args) || size(args)) return rejected();
 #ifdef WOT_HOST_PYTHON
     struct timespec stamp;
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp)) return fallback();
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &stamp)) return rejected();
     return float_new(static_cast<double>(stamp.tv_sec) + static_cast<double>(stamp.tv_nsec) * 1.0e-9);
 #else
     FILETIME creation, exit, kernel, user;
-    if (!GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) return fallback();
+    if (!GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) return rejected();
     ULARGE_INTEGER k, u;
     k.LowPart = kernel.dwLowDateTime; k.HighPart = kernel.dwHighDateTime;
     u.LowPart = user.dwLowDateTime; u.HighPart = user.dwHighDateTime;
@@ -195,18 +195,18 @@ template<class Function> Function window_proc(HMODULE module,const char *name) {
 }
 #endif
 PyObject *WOT_CDECL window_state(PyObject *, PyObject *args) {
-    if (!sequence(args) || size(args)) return fallback();
+    if (!sequence(args) || size(args)) return rejected();
 #ifdef WOT_HOST_PYTHON
-    return fallback();
+    return rejected();
 #else
     // Passive OS state only; no focus changes, engine calls or waits.
     const auto module=GetModuleHandleW(L"user32.dll");
-    if(!module)return fallback();
+    if(!module)return rejected();
     const auto foreground=window_proc<HWND (WINAPI *)()>(module,"GetForegroundWindow");
     const auto process=window_proc<DWORD (WINAPI *)(HWND,LPDWORD)>(module,"GetWindowThreadProcessId");
     const auto gui=window_proc<BOOL (WINAPI *)(DWORD,PGUITHREADINFO)>(module,"GetGUIThreadInfo");
     const auto iconic=window_proc<BOOL (WINAPI *)(HWND)>(module,"IsIconic");
-    if(!foreground || !process || !gui || !iconic)return fallback();
+    if(!foreground || !process || !gui || !iconic)return rejected();
     DWORD foreground_pid=0;const auto front=foreground();
     if(front)process(front,&foreground_pid);
     GUITHREADINFO info={};info.cbSize=sizeof(info);
@@ -216,6 +216,6 @@ PyObject *WOT_CDECL window_state(PyObject *, PyObject *args) {
         result.set(0,int_new(foreground_pid?int(foreground_pid==GetCurrentProcessId()):-1));
         result.set(1,int_new(known?int(iconic(info.hwndActive)!=0):-1));
         result.set(2,int_new(known?1:0));return result.release();
-    }catch(const PythonAllocationFailed &){return 0;}catch(...){return fallback();}
+    }catch(const PythonAllocationFailed &){return 0;}catch(...){return rejected();}
 #endif
 }

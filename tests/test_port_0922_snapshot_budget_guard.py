@@ -35,13 +35,13 @@ class SnapshotBudgetGuardTests(unittest.TestCase):
     """Oversized snapshots are deferred, never mistaken for dead peers."""
 
     def _state(self, manifest_bytes=0, base_bytes=0):
-        state = BattleState(map_name='01_karelia', team_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = BattleState(map_name='01_karelia', team1_size=1, team2_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state._next_bot_planner_tick = 1000000
         connection = _Connection()
         player = Player(
-            1, connection, ('127.0.0.1', 1000),
+            1, connection, ('127.0.0.1', 1000), vehicle='ussr:R11_MS-1',
             capabilities=CLIENT_CAPABILITIES)
         state.players = {player.player_id: player}
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID

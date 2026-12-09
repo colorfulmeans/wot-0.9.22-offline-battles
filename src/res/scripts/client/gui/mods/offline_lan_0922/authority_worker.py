@@ -39,10 +39,6 @@ WORKER_RETRY_MAX_SECONDS = 15.0
 WORKER_PROGRESS_SECONDS = 1.0
 WORKER_STATUS_SECONDS = 2.0
 WORKER_DUMMY_Y = -500.0
-_VISIBILITY_DIAGNOSTIC_COUNTERS = (
-    'visibility_admitted', 'visibility_completed', 'visibility_deferred',
-    'visibility_selected_services', 'visibility_fire_services',
-    'visibility_new_services', 'visibility_ordinary_services')
 _SHOT_LANE_DIAGNOSTIC_COUNTERS = (
     'shot_lane_completed_pairs',
     'shot_lane_budget_deferred_attempts')
@@ -1362,7 +1358,6 @@ class WorkerSession(object):
         catchup_delta = debt_callback_delta = None
         astar_exhausted_delta = astar_completed_delta = None
         astar_failed_delta = None
-        visibility_delta = visibility_hz = None
         shot_lane_delta = shot_lane_hz = None
         if same_window:
             window_seconds = float(now - previous_time)
@@ -1403,14 +1398,6 @@ class WorkerSession(object):
                 current_control, previous_control, 'astar_failed')
             current_diagnostics = sample.get('bot_diagnostics') or {}
             previous_diagnostics = previous.get('bot_diagnostics') or {}
-            visibility_delta = {}
-            for name in _VISIBILITY_DIAGNOSTIC_COUNTERS:
-                delta = self._counter_delta(
-                    current_diagnostics, previous_diagnostics, name)
-                if delta is not None:
-                    visibility_delta[name] = delta
-            visibility_hz = self._mapping_rates(
-                visibility_delta, window_seconds)
             shot_lane_delta = {}
             for name in _SHOT_LANE_DIAGNOSTIC_COUNTERS:
                 delta = self._counter_delta(
@@ -1442,8 +1429,6 @@ class WorkerSession(object):
             'astar_budget_exhausted_delta': astar_exhausted_delta,
             'astar_completed_delta': astar_completed_delta,
             'astar_failed_delta': astar_failed_delta,
-            'visibility_counter_delta': visibility_delta,
-            'visibility_counter_hz': visibility_hz,
             'shot_lane_counter_delta': shot_lane_delta,
             'shot_lane_counter_hz': shot_lane_hz,
         })

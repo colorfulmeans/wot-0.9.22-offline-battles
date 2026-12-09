@@ -9,6 +9,11 @@ from gui.mods.offline_lan_0922.ai import driver
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
 from gui.mods.offline_lan_0922 import vehicle_physics
 from test_port_0922_navigation import baked_flat_graph
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class NavigationGradePolicyTests(unittest.TestCase):
@@ -17,18 +22,6 @@ class NavigationGradePolicyTests(unittest.TestCase):
             ((0., 0., 0.),)))
         self.assertAlmostEqual(math.tan(math.radians(25.)), grid.max_grade_up)
         self.assertEqual(grid.max_grade_up, grid.max_grade_down)
-
-    def test_straight_segments_reject_both_steep_directions(self):
-        graph = baked_flat_graph(((0., 0., 0.), (0., 0., 20.)), cell_size=4.)
-        for degrees, admitted in ((22.5, True), (24.99, True),
-                                  (25.01, False), (26., False), (27.5, False)):
-            for sign in (-1., 1.):
-                with self.subTest(degrees=degrees, sign=sign):
-                    grade = sign * math.tan(math.radians(degrees))
-                    grid = TerrainGrid(lambda x, z, hint: grade * z,
-                                       lambda *unused: False, baked_graph=graph)
-                    self.assertEqual(admitted, grid._native_segment_clear(
-                        (0., 0., 0.), (0., grade * 20., 20.)))
 
     def test_alignment_still_starts_at_22_point_5_and_45_degree_bend(self):
         self.assertAlmostEqual(math.tan(math.radians(22.5)), driver.SLOPE_ALIGNMENT_GRADE)

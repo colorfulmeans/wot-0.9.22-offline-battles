@@ -22,6 +22,11 @@ from effective_params_fixture import (  # noqa: E402
     bot_default_crew_factors, effective_params)
 import bot_descriptor_resolvers
 import bot_tactics_fixture
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def _load_bot_runtime():
@@ -66,7 +71,7 @@ def _descriptor():
     chassis = _StrictComponent(
         hitTester=_HitTester((-1.5, -0.8, -3.5), (1.5, 0.8, 3.5)),
         hullPosition=(0.0, 0.6, 0.0), rotationSpeed=0.75,
-        shotDispersionFactors=(0.14, 0.14),
+        rotationIsAroundCenter=True, shotDispersionFactors=(0.14, 0.14),
         maxHealth=170, maxRegenHealth=130)
     hull = _StrictComponent(
         hitTester=_HitTester((-1.7, -0.2, -3.5), (1.7, 1.4, 3.5)),
@@ -74,9 +79,12 @@ def _descriptor():
     descriptor = types.SimpleNamespace(
         gun=gun,
         turret={'rotationSpeed': 10.0, 'circularVisionRadius': 445.0},
-        physics={'speedLimits': (14.0, 7.0)}, chassis=chassis,
+        physics=bot_descriptor_resolvers.physics(speedLimits=(14.0, 7.0)),
+        chassis=chassis,
         hull=hull, maxHealth=1000, fuelTank={
-            'maxHealth': 100, 'maxRegenHealth': 40}, miscAttrs={})
+            'maxHealth': 100, 'maxRegenHealth': 40}, miscAttrs={},
+        # #1513 VehicleDescriptor method; this fixture has no camouflage.
+        computeBaseInvisibility=lambda crew_factor, camouflage_id: (0.0, 0.0))
     return descriptor
 
 
@@ -182,11 +190,10 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.bot_runtime.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.bot_runtime.BotRuntime,
             authority_id, **bot_descriptor_resolvers.resolvers(lambda unused: _descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -200,12 +207,12 @@ class ServerCombatLineageIntegrationTests(unittest.TestCase):
             state.update(x=0.0, y=0.0, z=0.0,
                          yaw=0.0, aim_yaw=0.0)
 
-        server = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 100000
         server.players[1] = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         _attach_worker_authority(server)
         server.bot_roster = list(roster)
         params = effective_params()

@@ -260,11 +260,7 @@ def _selected_vehicle_effective_params():
     # The name-only fallback bundle cannot prove either condition.
     loadout_values['has_sixth_sense'] = bool(
         loadout.finished_skill_count(crew, 'commander_sixthsense'))
-    spotting_values = loadout.spotting_profile(
-        descriptor, crew or None,
-        level_increase=loadout.crew_level_increase(
-            descriptor, equipments, crew_skills),
-        factors=factors)
+    spotting_values = loadout.spotting_profile(descriptor, factors=factors)
     physics_values = vehicle_physics.derive_params(descriptor, factors)
     ramming_values = tank_collision.descriptor_ram_profile(
         descriptor, loadout.ramming_bonus(crew))
@@ -387,10 +383,7 @@ def _selected_vehicle_effective_params():
                     'the exact dynamic crew factors are unavailable')
             ratios = loadout.dynamic_spotting_ratios(factors, dynamic)
             dynamic_profile = loadout.spotting_profile(
-                descriptor, crew or None,
-                level_increase=loadout.crew_level_increase(
-                    descriptor, equipments, crew_skills),
-                factors=dynamic)
+                descriptor, factors=dynamic)
             dynamic_base = calculator(
                 dynamic_profile['camouflage_factor'], camouflage_id)
             if (not isinstance(dynamic_base, (list, tuple)) or
@@ -447,6 +440,8 @@ def _selected_vehicle_effective_params():
             'clip_size': clip_size,
             'shots': shots,
         },
+        'factors': dict((name, factors[name])
+                        for name in effective_params.FACTOR_NAMES),
         'equipment': equipment_contracts,
         'critical': critical_profile,
     }
@@ -2887,6 +2882,11 @@ class LANSession(object):
                      (u' ('+u', '.join(tr(tag) for tag in detail.get('classes',[]))+u')' if detail.get('classes') else u'')))
             elif _message_value(message, 'code') == 'empty_lineup_team':
                 self._status_notifier(tr('Custom lineup has an empty team. Configure at least one slot per team.'))
+            elif _message_value(message, 'code') == 'vehicle_catalog_missing':
+                self._status_notifier(tr(
+                    'The battle cannot start: your vehicle list has not reached the LAN '
+                    'server. Leave the room and join it again; if this repeats, see the '
+                    'diagnostic logs.'))
             elif _message_value(message, 'code') == 'host_only':
                 self._status_notifier(
                     tr('Only the LAN room host can choose the map and start.'))

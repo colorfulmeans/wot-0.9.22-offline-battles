@@ -21,6 +21,11 @@ from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.entities.remote_vehicle import \
     collide_vehicle_at_matrix
 import bot_descriptor_resolvers
+from effective_params_fixture import DEFAULT_CREW_FACTORS
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 EPSILON = 1.0e-8
@@ -424,7 +429,8 @@ class SolidCollisionOracleTests(unittest.TestCase):
                 record = {'engine_id': 55, 'network_id': 17, 'kind': 'bot',
                           'local': True, 'ready': True,
                           'state': {'health': 1000, 'alive': True}}
-                bot_descriptor_resolvers.present(battle, record['state'])
+                bot_descriptor_resolvers.present(
+                    battle, record['state'], factors=DEFAULT_CREW_FACTORS)
                 battle._records = {'bot:17': record}
                 battle._server_entity = lambda entity_id: (
                     target if entity_id == 55 else source)

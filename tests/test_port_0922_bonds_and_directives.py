@@ -12,14 +12,13 @@ from test_port_0922_garage import SNAPSHOT, _modules, _load, _request_modules
 from test_port_0922_postbattle import (
     _receipt, _packed_vehicle, _Socket, _Packers, _Replay, _ReplayConnector)
 from test_port_0922_battle_runtime import (
-    _runtime, _Descriptor, _effective_params_snapshot)
+    _runtime, _Descriptor)
 from effective_params_fixture import effective_params
 from gui.mods.offline_lan_0922 import battle_bonds, loadout, price_catalogue
 from gui.mods.offline_lan_0922 import effective_params as wire
 from gui.mods.offline_lan_0922 import vehicle_blacklist
 from gui.mods.offline_lan_0922.account_rpc import economy, postbattle_store
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
-from gui.mods.offline_lan_0922.bot_runtime import BotRuntime
 import lan_battle_server as server
 import bot_tactics_fixture
 from runtime_bundle_fixture import with_runtime
@@ -36,16 +35,15 @@ class BondsAndDirectivesTests(unittest.TestCase):
         self.assertEqual(2 ** 31 - 1, battle_bonds.battle_reward(1000000, True))
 
     def _tier_x_round(self):
-        state = server.BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = server.BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = server.CLIENT_BUILD_0922
         state.phase, state.round_id = 'battle', 7
         state.bot_roster = []
         for identity in (1, 2):
             player = server.Player(identity, _Socket(), ('127.0.0.1', identity),
-                name='Player%s' % identity, vehicle='ussr:R11_MS-1', team=identity,
+                name='Player%s' % identity, vehicle='ussr:R45_IS-7', team=identity,
                 account_key=str(identity) * 32)
             state.players[identity] = player
-            state.vehicle_catalogs[identity] = [{'name': player.vehicle, 'level': 10}]
         state._freeze_round_participants(list(state.players.values()))
         return state
 
@@ -54,7 +52,6 @@ class BondsAndDirectivesTests(unittest.TestCase):
         participants = list(state.round_participants.values())
         state.players[2].connected = False
         state.players[2].alive = False
-        state.vehicle_catalogs.clear()
         self.assertTrue(state._battle_bond_eligible(participants))
         state.bot_roster = [{'id': 3}]
         self.assertFalse(state._battle_bond_eligible(participants))
@@ -73,7 +70,6 @@ class BondsAndDirectivesTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 state = self._tier_x_round()
                 state.battle_mode = mode
-                state.vehicle_catalogs.clear()
                 with mock.patch.object(server, 'compute_offline_rewards',
                         side_effect=lambda *a, **k: dict(credits=1000, xp=600, free_xp=30)), \
                         mock.patch.object(server, 'award_battle_achievements',
@@ -141,7 +137,7 @@ class BondsAndDirectivesTests(unittest.TestCase):
             namespace['ARTEFACT_PRICES']['deluxRammer']))
 
     def test_teams_draw_different_models_from_the_same_valid_tier_and_class(self):
-        names = ['ussr:one', 'ussr:two',
+        names = ['ussr:R19_IS-3', 'ussr:R54_KV-5',
                  sorted(vehicle_blacklist.UNUSABLE_VEHICLES)[0]]
         entries = {index: types.SimpleNamespace(
             name=name, level=8, tags=('heavyTank',))
@@ -420,16 +416,15 @@ class BondsAndDirectivesTests(unittest.TestCase):
             self.assertEqual(15, restarted.progress()['crystal'])
 
     def test_finished_server_round_uses_frozen_directive_and_medal_tier(self):
-        state = server.BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        state = server.BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = server.CLIENT_BUILD_0922
         state.phase, state.round_id = 'battle', 7
         player = server.Player(1, _Socket(), ('127.0.0.1', 1), name='Alice',
-                               vehicle='ussr:R11_MS-1', team=1, account_key='a' * 32)
+                               vehicle='ussr:R45_IS-7', team=1, account_key='a' * 32)
         player.effective_params = effective_params()
         player.effective_params['battle_booster'] = {'compact_descr': 11003,
                                                     'skill_overrides': {}}
         state.players[1] = player
-        state.vehicle_catalogs[1] = [{'name': player.vehicle, 'level': 10}]
         state._freeze_round_participants([player])
         player.effective_params.pop('battle_booster')
         with mock.patch.object(server, 'award_battle_achievements',
@@ -450,27 +445,6 @@ class BondsAndDirectivesTests(unittest.TestCase):
         self.assertEqual(2.0, snapshot['battle_booster']['skill_overrides']['sixth_sense_delay'])
         snapshot['battle_booster']['compact_descr'] = -1
         self.assertIsNone(wire.canonical(snapshot))
-
-    def test_trained_designated_target_directive_extends_only_the_aim_sector(self):
-        snapshot = _effective_params_snapshot(designated_target=True)
-        # The fixture owns a completed, eligible gunner_rancorous perk.
-        snapshot['battle_booster'] = {'compact_descr': 11003,
-            'skill_overrides': {'designated_target_duration': 4.0,
-                               'designated_target_sector': 0.0872664626}}
-        source = {'x': 0.0, 'y': 0.0, 'z': 0.0, 'aim_yaw': 0.0}
-        self.assertEqual(14.0, BotRuntime._designated_spot_duration(
-            source, {'position': (0.0, 0.0, 100.0)}, snapshot))
-        self.assertEqual(10.0, BotRuntime._designated_spot_duration(
-            source, {'position': (100.0, 0.0, 0.0)}, snapshot))
-
-    def test_designated_target_override_requires_a_trained_eligible_gunner(self):
-        snapshot = _effective_params_snapshot(designated_target=False)
-        snapshot['battle_booster'] = {'compact_descr': 11003,
-            'skill_overrides': {'designated_target_duration': 4.0,
-                               'designated_target_sector': 0.0872664626}}
-        source = {'x': 0.0, 'y': 0.0, 'z': 0.0, 'aim_yaw': 0.0}
-        self.assertEqual(10.0, BotRuntime._designated_spot_duration(
-            source, {'position': (0.0, 0.0, 100.0)}, snapshot))
 
     def test_direct_he_feedback_uses_damage_instead_of_penetration(self):
         for splash, damage, result in ((False, 150, 1), (False, 0, 0),

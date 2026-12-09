@@ -8,6 +8,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from tests import test_port_0922_bot_runtime as fixtures
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ControlBankTests(unittest.TestCase):
@@ -16,10 +21,12 @@ class ControlBankTests(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
         self.module = self.fixture.module
-        self.runtime = self.module.BotRuntime(
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, control_seconds=self.module.WORKER_CONTROL_SECONDS,
             baked_graph=fixtures._graph(),
-            **bot_descriptor_resolvers.resolvers(lambda unused: fixtures._combat_descriptor()),
+            # A sixteen-round magazine, so a test can arm long native bursts.
+            **bot_descriptor_resolvers.resolvers(
+                lambda unused: fixtures._combat_descriptor(clip=(16, 0.02))),
             adapter_factory=lambda *unused: fixtures._Adapter(),
             ground_probe=lambda *unused: 0.,
             physics_ground_probe=lambda *unused: 0.,
@@ -52,12 +59,17 @@ class ControlBankTests(unittest.TestCase):
         self.runtime._update_once = simulate
 
     def arm(self, interval, count=4, due=None):
-        clock = self.module.burst_mechanics.BurstClock()
-        self.assertTrue(clock.start(1, count, interval, 0))
-        clock.advance(0.)
-        if due is not None:
-            clock.time_left = due
-        self.runtime._burst_states[1] = clock
+        """Arm a real native burst for Bot 11; ``due`` brings its next edge in."""
+        runtime = self.runtime
+        runtime._gun_states[11].elapsed = 100.
+        self.assertTrue(runtime._native_simulation.weapons.begin(
+            11, count, interval, 1.))
+        clock = runtime._burst_states[11]
+        if due is not None and due < clock.time_left:
+            # Advancing just short of the next edge (the native store treats
+            # 1e-9 s as due) consumes no round.
+            self.assertEqual((), tuple(clock.advance(
+                clock.time_left - due - 1.e-8)))
         return clock
 
     def test_201ms_banks_tiny_tail_and_preserves_time_and_control(self):

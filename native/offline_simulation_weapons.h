@@ -52,7 +52,7 @@ struct AmmoState {
     int loaded=0, next=0;
     bool reload_pending=false, plan_pending=true;
     void validate(int shell_count) const;
-    int fallback() const;
+    int rejected() const;
     int available(int requested) const;
     bool stage(int requested, bool ready, bool full);
     bool can_fire(bool continuing=false) const;

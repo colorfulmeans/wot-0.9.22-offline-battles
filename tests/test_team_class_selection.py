@@ -10,7 +10,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/res/scripts/clien
 from gui.mods.offline_lan_0922 import team_class_policy as p
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
 from gui.mods.offline_lan_0922.bot_fitting_data import CLASSES as VEHICLE_CLASSES
+from gui.mods.offline_lan_0922.credit_coefficients import VEHICLE_TIERS
 from test_port_0922_server_team_size import BattleState,_Connection,_hello,_attach_worker
+from bot_descriptor_resolvers import TIER8_VEHICLES
 import bot_tactics_fixture
 
 
@@ -79,8 +81,8 @@ class PositiveSelectionTests(unittest.TestCase):
 
 class ActualRosterTests(unittest.TestCase):
     def prepare(self,size,tags,worker,pinned=(),human='mediumTank'):
-        entries={i:NS(name='ussr:'+tag,level=8,tags=(tag,)) for i,tag in enumerate(p.CLASSES)}
-        by_name={v.name:v for v in entries.values()};descriptor=NS(type=by_name['ussr:'+human])
+        entries={i:NS(name=TIER8_VEHICLES[tag],level=8,tags=(tag,)) for i,tag in enumerate(p.CLASSES)}
+        by_name={v.name:v for v in entries.values()};descriptor=NS(type=by_name[TIER8_VEHICLES[human]])
         battle=BattleRuntime.__new__(BattleRuntime)
         battle._runtime=NS(nations=NS(AVAILABLE_NAMES=('all',),INDICES={'all':0}),vehicles=NS(g_list=NS(getList=lambda unused:entries)))
         battle._worker_mode=worker;battle._config={'vehicle':descriptor.type.name}
@@ -108,9 +110,9 @@ class ActualRosterTests(unittest.TestCase):
                     results.append(assigned)
                 self.assertEqual(results[0],results[1])
     def test_fixed_unselected_bots_survive_and_satisfy_selected_type(self):
-        pinned=[dict(team=2,slot=0,vehicle='ussr:heavyTank')]
+        pinned=[dict(team=2,slot=0,vehicle=TIER8_VEHICLES['heavyTank'])]
         ok,assigned,by_name=self.prepare(6,['lightTank','SPG'],True,pinned)
-        self.assertTrue(ok);self.assertEqual('ussr:heavyTank',assigned[(2,0)])
+        self.assertTrue(ok);self.assertEqual(TIER8_VEHICLES['heavyTank'],assigned[(2,0)])
         actual=[next(iter(by_name[n].tags)) for (team,slot),n in assigned.items() if team==2 and slot!=0]
         self.assertEqual({'lightTank','SPG'},set(actual));self.assertEqual(1,actual.count('SPG'))
 
@@ -120,11 +122,11 @@ class StartPreflightTests(unittest.TestCase):
         state, host, names = self.state()
         state.bot_tier_mode = 'random'
         filtered = next(n for n in VEHICLE_CLASSES if n.startswith('poland:'))
-        other = names['mediumTank']
+        other = 'china:Ch19_121'
         state.vehicle_catalogs[host.player_id] = (
-            dict(name=host.vehicle, level=8, tags=['lightTank']),
-            dict(name=filtered, level=6, tags=['mediumTank']),
-            dict(name=other, level=10, tags=['mediumTank']))
+            dict(name=host.vehicle, tags=['lightTank']),
+            dict(name=filtered, tags=['mediumTank']),
+            dict(name=other, tags=['mediumTank']))
         state.bot_lineup = [dict(team=1, slot=0, enabled=True),
                            dict(team=2, slot=0, enabled=True, nation='poland')]
         start, error = state.request_start(host.player_id)
@@ -139,10 +141,11 @@ class StartPreflightTests(unittest.TestCase):
         self.assertEqual('waiting', state.phase)
 
     def state(self,size=15):
-        state=BattleState(team_size=size, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);_attach_worker(state)
+        state=BattleState(team1_size=size, team2_size=size, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[]);_attach_worker(state)
         host,error=state.add_player(_Connection(),('127.0.0.1',1001),_hello(1,team=1))
-        names={tag:next(n for n in sorted(VEHICLE_CLASSES) if VEHICLE_CLASSES[n]==tag) for tag in p.CLASSES}
-        state.vehicle_catalogs[host.player_id]=tuple([dict(name=n,level=8,tags=[t]) for t,n in names.items()]+[dict(name=host.vehicle,level=8,tags=['lightTank'])])
+        host.vehicle='france:F87_Batignolles-Chatillon_12t'
+        names={tag:next(n for n in sorted(VEHICLE_CLASSES) if VEHICLE_CLASSES[n]==tag and VEHICLE_TIERS[n]==8) for tag in p.CLASSES}
+        state.vehicle_catalogs[host.player_id]=tuple([dict(name=n,tags=[t]) for t,n in names.items()]+[dict(name=host.vehicle,tags=['lightTank'])])
         state.bot_tier_mode='same';return state,host,names
     def test_invalid_all_spg_and_missing_class_are_refused_before_loading(self):
         state,host,names=self.state();state.team_classes['2']=selection(['SPG'])

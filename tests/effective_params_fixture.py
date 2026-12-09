@@ -3,9 +3,6 @@ def effective_params():
     return {
         'version': 1,
         'loadout': {
-            'crew_level': 100.0,
-            'commander_level': 100.0,
-            'effective_crew_level': 110.0,
             'crew_multiplier': 0.96,
             'crew_factor': 1.04,
             'gun_rotation_factor': 1.04,
@@ -45,10 +42,6 @@ def effective_params():
             'nativePowerRatio': 1.0, 'rotationIsAroundCenter': True,
         },
         'spotting': {
-            'commander_level': 100.0,
-            'recon_level': 0.0,
-            'situational_level': 0.0,
-            'camouflage_level': 0.0,
             'binocular_factor': 1.0,
             'binocular_delay': 3.0,
             'camouflage_net_bonus': 0.0,
@@ -136,6 +129,13 @@ def effective_params():
                 },
             }],
         },
+        'factors': {
+            'crewLevelIncrease': 0.0,
+            'gun/reloadTime': 0.96,
+            'engine/power': 1.0,
+            'vehicle/rotationSpeed': 1.0,
+            'chassis/terrainResistance': [1.0, 1.0, 1.0],
+        },
         'equipment': [],
         'critical': {
             'devices': [{
@@ -149,40 +149,76 @@ def effective_params():
     }
 
 
-# #1513's own effective level for a generated default crew: the crew level
-# plus the commander's ten percent share of it.
-_COMMANDER_SHARE = 1.1
-_MAX_CREW_FACTOR = 0.57 + 0.0043 * 100.0 * _COMMANDER_SHARE
-
-
-def bot_default_crew_factors(unused_descriptor, crew=None, crew_level=None):
-    """Exact factor shape supplied by #1513 to pure-Python Bot fixtures.
-
-    ``crew_level`` reproduces the native chain's response to a generated
-    default crew trained below the maximum, so a Bot skill tier has to reach
-    the factor boundary for a fixture to see it.  ``None`` keeps the maximum
-    and therefore the exact values every existing fixture already asserts.
-    """
-    if crew is not None:
-        raise AssertionError('Bot fixtures require the plain default crew')
-    level = (100.0 if crew_level is None else
-             max(50.0, min(100.0, float(crew_level))))
-    crew_factor = 0.57 + 0.0043 * level * _COMMANDER_SHARE
-    crew_multiplier = 1.0 / crew_factor
-    return {
-        'turret/rotationSpeed': crew_factor,
-        'gun/rotationSpeed': crew_factor,
-        'gun/reloadTime': crew_multiplier,
-        'gun/aimingTime': crew_multiplier,
-        'shotDispersion': (crew_multiplier,),
+# The #1513 attribute factors of a generated default crew (commander, gunner,
+# driver, radioman and loader, one role each) trained to each level a Bot
+# skill tier uses. Recorded by running the client's own items.utils and
+# items.VehicleDescrCrew bytecode from scripts.pkg on CPython 2.7.18, through
+# loadout.attribute_factors with no Bot fitting, no equipment and every crew
+# member active. A role the commander also holds, or a second member of a
+# role, gives other values; these fixtures use the five-role crew.
+DEFAULT_CREW_FACTORS_BY_LEVEL = {
+    50: {
+        'turret/rotationSpeed': 0.8065,
+        'gun/rotationSpeed': 0.8065,
+        'gun/reloadTime': 1.2399256044637321,
+        'gun/aimingTime': 1.2399256044637321,
+        'shotDispersion': (1.2399256044637321,),
         'repairSpeed': 0.57,
         'vehicle/rotationSpeed': 1.0,
         'engine/power': 1.0,
-        'chassis/terrainResistance': (1.0, 1.0, 1.0),
-        'radio/distance': 1.0,
-        'circularVisionRadius': crew_factor / _MAX_CREW_FACTOR,
+        'chassis/terrainResistance': (
+            1.2399256044637321, 1.2399256044637321, 1.2399256044637321),
+        'radio/distance': 0.8065,
+        'circularVisionRadius': 0.7849999999999999,
         'camouflage': 0.57,
-    }
+    },
+    75: {
+        'turret/rotationSpeed': 0.92475,
+        'gun/rotationSpeed': 0.92475,
+        'gun/reloadTime': 1.0813733441470668,
+        'gun/aimingTime': 1.0813733441470668,
+        'shotDispersion': (1.0813733441470668,),
+        'repairSpeed': 0.57,
+        'vehicle/rotationSpeed': 1.0,
+        'engine/power': 1.0,
+        'chassis/terrainResistance': (
+            1.0813733441470668, 1.0813733441470668, 1.0813733441470668),
+        'radio/distance': 0.92475,
+        'circularVisionRadius': 0.8925,
+        'camouflage': 0.57,
+    },
+    100: {
+        'turret/rotationSpeed': 1.043,
+        'gun/rotationSpeed': 1.043,
+        'gun/reloadTime': 0.9587727708533078,
+        'gun/aimingTime': 0.9587727708533078,
+        'shotDispersion': (0.9587727708533078,),
+        'repairSpeed': 0.57,
+        'vehicle/rotationSpeed': 1.0,
+        'engine/power': 1.0,
+        'chassis/terrainResistance': (
+            0.9587727708533078, 0.9587727708533078, 0.9587727708533078),
+        'radio/distance': 1.043,
+        'circularVisionRadius': 1.0,
+        'camouflage': 0.57,
+    },
+}
+
+# The pinned maximum level, which a fixture scripts explicitly.
+DEFAULT_CREW_FACTORS = dict(DEFAULT_CREW_FACTORS_BY_LEVEL[100])
+
+
+def bot_default_crew_factors(unused_descriptor, crew=None, crew_level=None):
+    """The recorded #1513 factor set of a Bot's generated default crew.
+
+    ``crew_level`` is the level the Bot skill tier trains the crew to (50, 75
+    or 100); ``None`` is the pinned maximum. Another level has no recorded
+    answer.
+    """
+    if crew is not None:
+        raise AssertionError('Bot fixtures require the plain default crew')
+    level = 100 if crew_level is None else int(crew_level)
+    return dict(DEFAULT_CREW_FACTORS_BY_LEVEL[level])
 
 
 def equipment_ledger():

@@ -12,6 +12,11 @@ from test_port_0922_spg_initial_positions import _graph, _states
 from gui.mods.offline_lan_0922 import bot_tactics as cfg, bot_tactics_runtime as planning
 from gui.mods.offline_lan_0922 import initial_allocation as lottery, spg_positions
 import test_port_0922_bot_tactics_editor as editor_tests
+import native_host
+
+
+def setUpModule():
+    native_host.install_module(module=spg_positions.native_math)
 
 
 def actors(count=3, tag='lightTank'):

@@ -16,6 +16,11 @@ import test_port_0922_server_bot_ai as server
 from gui.mods.offline_lan_0922 import tank_collision
 sys.path.insert(0,str(server.PORT_ROOT/'tools'))
 from read_native_evidence import parse_lines
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class CurrentRuleLifecycleTests(unittest.TestCase):

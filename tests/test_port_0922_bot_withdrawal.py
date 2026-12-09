@@ -8,6 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] /
                        'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import combat_hull_aim
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WithdrawalTests(unittest.TestCase):
@@ -15,6 +21,7 @@ class WithdrawalTests(unittest.TestCase):
         self.adapter = BotAdapter('01_karelia', 7)
         self.state = dict(id=11, slot=0, position=(0., 0., 0.), yaw=0.,
                           speed=0., dt=.1, half_length=3.5, half_width=1.5,
+                          collision_shape=bot_descriptor_resolvers.SHAPE,
                           neighbours=[], pose_clear=lambda yaw: True)
         self.order = dict(combat_mode='magazine_reload_retreat', target_id=2,
                           aim_position=(0., 0., 100.), face_position=(0., 0., 100.),
@@ -54,7 +61,8 @@ class WithdrawalTests(unittest.TestCase):
         for team, alive in ((1, True), (2, True), (2, False)):
             self.setUp()
             self.state['neighbours'] = [dict(id=22, team=team, alive=alive,
-                position=(0., 0., -8.), yaw=0., half_length=3.5, half_width=1.5)]
+                position=(0., 0., -8.), yaw=0., half_length=3.5, half_width=1.5,
+                shape=bot_descriptor_resolvers.SHAPE)]
             result = self.decide()
             self.assertGreaterEqual(result['throttle'], 0.)
             self.assertEqual(22, result['withdrawal']['reverse_blocked_by'])

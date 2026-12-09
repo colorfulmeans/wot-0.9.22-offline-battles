@@ -29,8 +29,13 @@ from lan_battle_server import (
 from server_bot_ai import BotPlanner
 import bot_descriptor_resolvers
 import bot_tactics_fixture
+import native_host
 
 PACKAGE_ROOT = PORT_ROOT / 'src' / 'res' / 'scripts' / 'client' / 'gui' / 'mods' / 'offline_lan_0922'
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def _motion_rows(text):
@@ -86,14 +91,62 @@ def _lane_tactics(module):
     return document
 
 
-def _install_weapon_states(module, runtime, state, descriptor):
-    """Give a hand-built Bot state the inventory and burst clock its
-    manifest installs."""
-    ammo = module._BotAmmoState(descriptor, state.get('profile') or {})
-    ammo.stage(state.get('shell_index', 0), True)
-    runtime._ammo_states[int(state['id'])] = ammo
-    runtime._burst_states[int(state['id'])] = module.burst_mechanics.BurstClock()
-    return ammo
+def _install_weapon_states(module, runtime, state, descriptor, gun_state):
+    """Give a hand-built Bot state the gun, inventory and burst clock its
+    manifest installs.
+
+    The case opens the native simulation afterwards; it installs these
+    states and replaces them with their native weapon facades.
+    """
+    bot_id = int(state['id'])
+    runtime.states[bot_id] = state
+    runtime._gun_states[bot_id] = gun_state
+    runtime._ammo_states[bot_id] = module._BotAmmoState(
+        descriptor, state.get('profile') or {})
+    runtime._burst_states[bot_id] = module.burst_mechanics.BurstClock()
+
+
+def _native_due_edges(runtime, bot_id, step):
+    """The burst edges the native store reports due after one slice.
+
+    The Bot slice asks the store once, after a stationary hull's motion
+    (Store.after_motion), and passes exactly these edges to
+    _advance_active_burst.
+    """
+    return runtime._native_simulation.weapons.after_motion(
+        bot_id, step, 0.0, 0.0, 0.0, 1.0, 1.0)
+
+
+def _native_contacts(runtime, source, now, players=()):
+    """One native control frame in which ``source`` decides.
+
+    The Bot slice opens the frame, samples every actor and asks the native
+    control for this Bot's contacts; its sight probes run there.
+    """
+    control = runtime._native_simulation.control
+    tick = {}
+    control.begin_frame()
+    control.begin(list(players), now, True, tick)
+    try:
+        return control.contacts_for(source, list(players), now, {}, tick)
+    finally:
+        control.finish()
+
+
+def _observer_and_target(test_case, module, start, **probes):
+    """A started round of observer Bot 11 and enemy Bot 12, 100 m apart."""
+    runtime = native_host.bot_runtime(
+        test_case, module.BotRuntime,
+        1, **bot_descriptor_resolvers.resolvers(
+            lambda unused: _combat_descriptor()),
+        ground_probe=lambda *unused: 0.0,
+        spawn_resolver=_spawn_resolver, baked_graph=_graph(), **probes)
+    runtime.battle_start(dict(start, bots=[
+        {'id': 11, 'team': 1, 'slot': 0, 'name': 'Observer'},
+        {'id': 12, 'team': 2, 'slot': 0, 'name': 'Target'}]))
+    runtime.states[11].update(x=0.0, y=0.0, z=0.0)
+    runtime.states[12].update(x=100.0, y=0.0, z=0.0, speed=0.0)
+    return runtime, runtime.states[11]
 
 
 def _flat_open_graph():
@@ -118,25 +171,9 @@ def _flat_open_graph():
 
 
 def _plain_attribute_factors(unused_descriptor, crew=None, crew_level=None):
-    """The #1513 default-crew factor set every Bot fixture needs."""
-    level = (100.0 if crew_level is None else
-             max(50.0, min(100.0, float(crew_level))))
-    factor = 0.57 + 0.0043 * level
-    return {
-        'turret/rotationSpeed': factor,
-        'gun/rotationSpeed': factor,
-        'gun/reloadTime': 1.0 / factor,
-        'gun/aimingTime': 1.0 / factor,
-        'shotDispersion': (1.0 / factor,),
-        'repairSpeed': 0.57,
-        'vehicle/rotationSpeed': 1.0,
-        'engine/power': 1.0,
-        'chassis/terrainResistance': (1.0, 1.0, 1.0),
-        'radio/distance': 1.0,
-        'circularVisionRadius': 1.0,
-        'camouflage': 0.57,
-    }
-
+    """The recorded #1513 default-crew factor set every Bot fixture needs."""
+    from effective_params_fixture import bot_default_crew_factors
+    return bot_default_crew_factors(unused_descriptor, crew_level=crew_level)
 
 def _spawn_resolver(team, slot):
     point = _graph()['spawn_formations'][str(int(team))][int(slot)]
@@ -202,6 +239,13 @@ class _StaticGridLifecycle(object):
     def hull_pose_clear(self, unused_point, unused_yaw, unused_length,
                         unused_width):
         return True
+
+    def cell_for(self, point):
+        return (int(math.floor(float(point[0]) / self.cell_size + 0.5)),
+                int(math.floor(float(point[2]) / self.cell_size + 0.5)))
+
+    def _baked_cell_height(self, unused_cell):
+        return None
 
 
 class _NavigatorStandIn(object):
@@ -324,6 +368,17 @@ class _HitTester1513(object):
         self.bbox = (minimum, maximum, None)
 
 
+def _launch_proof_key(source, target, shell_index, fire_seq, origin, yaw,
+                      pitch, speed, gravity, maximum, flight_time):
+    """The artillery controller's launch key: every trajectory input."""
+    return ('launch', int(source.get('id', 0)), str(target.get('kind') or ''),
+            int(target.get('network_id', target.get('id', 0)) or 0),
+            int(shell_index), int(fire_seq),
+            tuple(float(value) for value in origin), float(yaw),
+            float(pitch), float(speed), float(gravity), float(maximum),
+            float(flight_time))
+
+
 def _combat_descriptor(reload_time=0.5, clip=(2, 0.2),
                        turret_yaw_limits=(-math.pi, math.pi),
                        turret_speed=10.0, gun_speed=10.0,
@@ -342,18 +397,22 @@ def _combat_descriptor(reload_time=0.5, clip=(2, 0.2),
         hitTester=_HitTester1513(
             (-1.5, -0.8, -3.5), (1.5, 0.8, 3.5)),
         hullPosition=(0.0, 0.6, 0.0), rotationSpeed=0.75,
-        topRightCarryingPoint=(1.5, 3.5),
+        rotationIsAroundCenter=True, topRightCarryingPoint=(1.5, 3.5),
         shotDispersionFactors=(0.14, 0.14),
         maxHealth=170, maxRegenHealth=130)
     hull = _Strict1513Component(
         hitTester=_HitTester1513(
             (-1.7, -0.2, -3.5), (1.7, 1.4, 3.5)),
         turretPositions=((0.0, 1.0, 0.0),))
+    # #1513 VehicleDescriptor.computeBaseInvisibility: this fixture hull has
+    # no camouflage.
     return types.SimpleNamespace(
         gun=gun, turret={'rotationSpeed': turret_speed,
                          'circularVisionRadius': 445.0},
-        physics={'speedLimits': (14.0, 7.0)}, chassis=chassis,
-        hull=hull, maxHealth=1000, radio=types.SimpleNamespace(distance=700.0))
+        physics=bot_descriptor_resolvers.physics(speedLimits=(14.0, 7.0)),
+        chassis=chassis,
+        hull=hull, maxHealth=1000, radio=types.SimpleNamespace(distance=700.0),
+        computeBaseInvisibility=lambda crew_factor, camouflage_id: (0.0, 0.0))
 
 
 def _class_descriptor(vehicle_name):
@@ -472,8 +531,7 @@ def _effective_params_snapshot(mass=25000.0, base_moving=0.171,
     return {
         'version': 1,
         'loadout': {
-            'crew_level': 100.0, 'commander_level': 100.0,
-            'effective_crew_level': 100.0, 'crew_multiplier': 1.0,
+            'crew_multiplier': 1.0,
             'crew_factor': 1.0, 'gun_rotation_factor': 1.0,
             'reload_factor': 1.0, 'aim_time_factor': 1.0,
             'dispersion_factor': 1.0, 'repair_factor': 1.0,
@@ -497,8 +555,6 @@ def _effective_params_snapshot(mass=25000.0, base_moving=0.171,
             'nativePowerRatio': 1.0, 'rotationIsAroundCenter': True,
         },
         'spotting': {
-            'commander_level': 100.0, 'recon_level': 0.0,
-            'situational_level': 0.0, 'camouflage_level': 0.0,
             'binocular_factor': 1.0, 'binocular_delay': 3.0,
             'camouflage_net_bonus': 0.0, 'camouflage_net_delay': 3.0,
             'has_binoculars': False, 'has_camouflage_net': False,
@@ -558,6 +614,13 @@ def _effective_params_snapshot(mass=25000.0, base_moving=0.171,
                 },
             }],
         },
+        'factors': {
+            'crewLevelIncrease': 0.0,
+            'gun/reloadTime': 1.0,
+            'engine/power': 1.0,
+            'vehicle/rotationSpeed': 1.0,
+            'chassis/terrainResistance': [1.0, 1.0, 1.0],
+        },
     }
 
 
@@ -600,7 +663,7 @@ class _CaptureSocket(object):
 class ServerBotStateRevisionTests(unittest.TestCase):
     @staticmethod
     def _server(clock=None, before_manifest=None, equipment_states=None):
-        server = BattleState(map_name='04_himmelsdorf', clock=clock, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='04_himmelsdorf', clock=clock, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 450
@@ -608,9 +671,9 @@ class ServerBotStateRevisionTests(unittest.TestCase):
         host_socket = _CaptureSocket()
         guest_socket = _CaptureSocket()
         server.players[1] = Player(
-            1, host_socket, ('127.0.0.1', 1), team=1, slot=0)
+            1, host_socket, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.players[2] = Player(
-            2, guest_socket, ('127.0.0.1', 2), team=2, slot=0)
+            2, guest_socket, ('127.0.0.1', 2), vehicle='ussr:R11_MS-1', team=2, slot=0)
         server.simulation_worker = SimulationWorker(
             authority_socket, ('127.0.0.1', 3), capabilities=(
                 PROJECTILE_CAPABILITY,
@@ -1441,7 +1504,7 @@ class ServerBotStateRevisionTests(unittest.TestCase):
 class ServerCriticalLineageTests(unittest.TestCase):
     def test_critical_lineage_does_not_repeat_vehicle_outfits(self):
         player = Player(
-            1, _CaptureSocket(), ('127.0.0.1', 1),
+            1, _CaptureSocket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1',
             outfits={'1': 'large-seasonal-descriptor'})
 
         lineage = BattleState._commit_external_player_critical(
@@ -1459,16 +1522,16 @@ class ServerCriticalLineageTests(unittest.TestCase):
 class ServerBotObservationRelayTests(unittest.TestCase):
     @staticmethod
     def _server():
-        server = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 100000
         authority_socket = _CaptureSocket()
         guest_socket = _CaptureSocket()
         server.players[1] = Player(
-            1, authority_socket, ('127.0.0.1', 1), team=1, slot=0)
+            1, authority_socket, ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.players[2] = Player(
-            2, guest_socket, ('127.0.0.1', 2), team=1, slot=1)
+            2, guest_socket, ('127.0.0.1', 2), vehicle='ussr:R11_MS-1', team=1, slot=1)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_manifest_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_manifest = [{
@@ -1495,6 +1558,7 @@ class ServerBotObservationRelayTests(unittest.TestCase):
                 'visible_by_bot_ids': observer_ids,
                 'visible_by_player_ids': [],
                 'shootable_by_bot_ids': [],
+                'radio_recipients': [],
                 'x': 10.0, 'y': 0.0, 'z': 20.0,
                 'health': 1000, 'max_health': 1000,
             }],
@@ -1515,6 +1579,7 @@ class ServerBotObservationRelayTests(unittest.TestCase):
                 'visible_by_bot_ids': [],
                 'visible_by_player_ids': observer_ids,
                 'shootable_by_bot_ids': [],
+                'radio_recipients': [],
                 'x': 20.0, 'y': 0.0, 'z': 20.0,
                 'health': 1000, 'max_health': 1000,
             }],
@@ -1538,12 +1603,22 @@ class ServerBotObservationRelayTests(unittest.TestCase):
             'visible_by_bot_ids': [11],
             'visible_by_player_ids': [],
             'shootable_by_bot_ids': [],
+            'radio_recipients': [],
         }, relay['contacts'][0])
         self.assertTrue(server.broadcast_bot_observation(relay))
         for connection in (authority_socket, guest_socket):
             payloads = [json.loads(value.decode('utf-8'))
                         for value in connection.payloads]
             self.assertEqual([relay], payloads)
+
+    def test_a_contact_without_radio_recipients_is_refused(self):
+        server, unused_authority_socket, unused_guest_socket = self._server()
+        message = self._message(server.round_id)
+        del message['contacts'][0]['radio_recipients']
+
+        self.assertFalse(server.update_bot_observation(
+            SIMULATION_WORKER_AUTHORITY_ID, message))
+        self.assertNotIn(11, server.bot_spotted)
 
     def test_memory_contact_keeps_independent_lane_but_rejects_false_freshness(self):
         server, unused_authority_socket, unused_guest_socket = self._server()
@@ -1799,7 +1874,7 @@ class ServerBotObservationRelayTests(unittest.TestCase):
         self.assertIsNotNone(removed)
         self.assertNotIn(1, server.player_spotted)
         server.players[1] = Player(
-            1, _CaptureSocket(), ('127.0.0.1', 10), team=1, slot=0)
+            1, _CaptureSocket(), ('127.0.0.1', 10), vehicle='ussr:R11_MS-1', team=1, slot=0)
 
         self.assertIsInstance(server.update_bot_observation(
             SIMULATION_WORKER_AUTHORITY_ID, message), dict)
@@ -1814,7 +1889,7 @@ class ServerBotObservationRelayTests(unittest.TestCase):
         server, unused_authority_socket, unused_guest_socket = self._server()
         reporter_socket = _CaptureSocket()
         server.players[3] = Player(
-            3, reporter_socket, ('127.0.0.1', 3), team=2, slot=0)
+            3, reporter_socket, ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=2, slot=0)
         server.player_spotted[3] = frozenset((('player', 2),))
 
         relay = server.update_bot_observation(
@@ -1866,8 +1941,6 @@ class BotRuntimeTests(unittest.TestCase):
             start=None, window=0, session=0, dropped=0, notice=False))
         budget.start(); self.addCleanup(budget.stop)
         self._native_attribute_factors = self.module.loadout.attribute_factors
-        crew_factor = 0.57 + 0.0043 * 110.0
-        crew_multiplier = 1.0 / crew_factor
         self.crew_levels = []
 
         def test_attribute_factors(unused_descriptor, crew=None,
@@ -1877,24 +1950,8 @@ class BotRuntimeTests(unittest.TestCase):
             # A Bot skill tier trains its generated default crew below the
             # maximum, so the fixture has to answer at that level too; a
             # constant here would hide the tier before it reached the gun.
-            level = (100.0 if crew_level is None else
-                     max(50.0, min(100.0, float(crew_level))))
-            tier_factor = 0.57 + 0.0043 * level * 1.1
-            tier_multiplier = 1.0 / tier_factor
-            return {
-                'turret/rotationSpeed': tier_factor,
-                'gun/rotationSpeed': tier_factor,
-                'gun/reloadTime': tier_multiplier,
-                'gun/aimingTime': tier_multiplier,
-                'shotDispersion': (tier_multiplier,),
-                'repairSpeed': 0.57,
-                'vehicle/rotationSpeed': 1.0,
-                'engine/power': 1.0,
-                'chassis/terrainResistance': (1.0, 1.0, 1.0),
-                'radio/distance': 1.0,
-                'circularVisionRadius': tier_factor / crew_factor,
-                'camouflage': 0.57,
-            }
+            return _plain_attribute_factors(
+                unused_descriptor, crew_level=crew_level)
 
         # The pure-Python harness has no #1513 client modules. Supply the exact
         # plain-crew baseline so Bot tests exercise the required native-factor
@@ -1902,10 +1959,10 @@ class BotRuntimeTests(unittest.TestCase):
         self.module.loadout.attribute_factors = test_attribute_factors
         def factory(*args):
             adapter = _Adapter(*args); self.adapters.append(adapter); return adapter
-        self.runtime = self.module.BotRuntime(
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=factory,
-            direction_probe=lambda position, yaw: {'clear': True, 'slope': .2},
+            direction_probe=lambda position, yaw, *unused_args: {'clear': True, 'slope': .2},
             ground_probe=lambda unused_x, unused_z, unused_hint: 0.0,
             physics_ground_probe=lambda unused_x, unused_z, unused_hint: 0.0,
             spawn_resolver=_spawn_resolver,
@@ -1936,7 +1993,7 @@ class BotRuntimeTests(unittest.TestCase):
                           width=None, capability=None, body_pose=None):
                     calls.append((yaw, body_pose))
                     return {'clear': True, 'slope': 0., 'body_pose': body_pose}
-                runtime = self.module.BotRuntime(1,
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1,
                     **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *args, **kwargs: _FixedAdapter(command),
                     direction_probe=probe, ground_probe=lambda *args: 0.,
@@ -1968,7 +2025,7 @@ class BotRuntimeTests(unittest.TestCase):
                   width=None, capability=None, body_pose=None):
             poses.append(body_pose)
             return {'clear': True, 'slope': 0.}
-        runtime = self.module.BotRuntime(1,
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1,
             **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: _FixedAdapter(command),
             direction_probe=probe, world_receipt_probe=lambda *args: exact.append(args) or False,
@@ -2033,7 +2090,7 @@ class BotRuntimeTests(unittest.TestCase):
             self.module._number = original_number
 
     def test_server_order_points_are_canonicalized_at_admission(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
 
         self.assertTrue(runtime._apply_orders({
             'bot_order_revision': 1,
@@ -2163,41 +2220,29 @@ class BotRuntimeTests(unittest.TestCase):
     def test_missing_physics_cache_rebuilds_from_installed_descriptor(self):
         descriptor = _combat_descriptor()
         expected = object()
-        fallback = object()
         bot_calls = []
-        fallback_calls = []
         original_bot = self.module._bot_physics_params
-        original_derive = self.module.vehicle_physics.derive_params
 
         def bot_physics(actual, crew_level=None):
             bot_calls.append(actual)
             return expected
 
-        def derive(actual, factors=None):
-            fallback_calls.append((actual, factors))
-            return fallback
-
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime._descriptors[11] = descriptor
-        runtime._descriptors[12] = {}
         self.module._bot_physics_params = bot_physics
-        self.module.vehicle_physics.derive_params = derive
         try:
             self.assertIs(expected, runtime._physics_params_for(11))
             self.assertIs(expected, runtime._physics_params_for(11))
-            self.assertIs(fallback, runtime._physics_params_for(12))
         finally:
             self.module._bot_physics_params = original_bot
-            self.module.vehicle_physics.derive_params = original_derive
 
         self.assertEqual([descriptor], bot_calls)
-        self.assertEqual([({}, None)], fallback_calls)
 
     def test_bot_motion_preserves_partial_steering_input(self):
         command=dict(self._stationary_command(),throttle=1.,turn=.0924,combat_mode='route',
                          move_position=(100.,0.,0.),recovery_mode='drive',
                          movement_intent=True)
-        runtime=self.module.BotRuntime(
+        runtime=native_host.bot_runtime(self, self.module.BotRuntime,
             1,**bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused,**kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True,'slope': 0.},
@@ -2272,16 +2317,11 @@ class BotRuntimeTests(unittest.TestCase):
             self.module.vehicle_physics.traverse_step = original
 
     def test_probe_totals_count_only_real_query_seams_and_are_pull_only(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
+        runtime, source = _observer_and_target(
+            self, self.module, self.start,
             direction_probe=lambda *unused: {'clear': True},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             physics_ground_probe=lambda *unused: 0.0)
-        runtime._descriptors[12] = bot_descriptor_resolvers.fitted(
-            _combat_descriptor())
-        source = {'id': 11, 'team': 1, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-                  'view_range': 500.0}
         target = {'id': 12, 'network_id': 12, 'kind': 'bot', 'team': 2,
                   'x': 100.0, 'y': 0.0, 'z': 0.0,
                   'position': (100.0, 0.0, 0.0), 'fire_seq': 0,
@@ -2289,8 +2329,20 @@ class BotRuntimeTests(unittest.TestCase):
         before = runtime.probe_totals()
 
         runtime._probe_direction((0.0, 0.0, 0.0), 0.0)
-        self.assertTrue(runtime._visible(source, target, 1.0))
-        self.assertTrue(runtime._visible(source, target, 1.01))
+        # The native control's sight seam asks the frontier for the pair; it
+        # answers in a later frame. A pair still pending once its job is
+        # 0.75 s old is prepared afresh and answered when next asked, so the
+        # frame 0.8 s later samples it; a frame inside that sample period
+        # reuses the sample and asks nothing.
+        self.assertNotIn(12, _native_contacts(runtime, source, 1.0)[1])
+        self.assertTrue(native_host.until_seen(
+            runtime.sight_owner,
+            lambda attempt: _native_contacts(
+                runtime, source, 1.8 + 0.01 * attempt),
+            [(11, 12)])[1][12]['visible'])
+        self.assertTrue(
+            _native_contacts(runtime, source, 1.81)[1][12]['visible'])
+        self.assertEqual([(11, 12)], runtime.sight_owner.rays)
         self.assertTrue(runtime._shot_clear(source, target, 1.0))
         self.assertTrue(runtime._shot_clear(source, target, 1.01))
         runtime._terrain_support({
@@ -2300,7 +2352,7 @@ class BotRuntimeTests(unittest.TestCase):
         after = runtime.probe_totals()
         self.assertEqual(after, runtime.probe_totals())
         self.assertEqual(
-            {'visibility': 1, 'lane': 1, 'cover': 0,
+            {'visibility': 2, 'lane': 1, 'cover': 0,
              'ground': 1, 'motion': 1},
             dict(zip(self.module.PROBE_KINDS,
                      (after[index] - before[index]
@@ -2343,11 +2395,11 @@ class BotRuntimeTests(unittest.TestCase):
         calls = []
         descriptor = _combat_descriptor()
 
-        def direction(position, yaw, speed, type_descriptor):
+        def direction(position, yaw, speed, type_descriptor, *unused_args):
             calls.append((position, yaw, speed, type_descriptor))
             return {'clear': True, 'collision': False, 'slope': 0.0}
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), direction_probe=direction)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), direction_probe=direction)
 
         result = runtime._probe_direction(
             (1.0, 2.0, 3.0), 0.25, 7.5, descriptor)
@@ -2360,11 +2412,11 @@ class BotRuntimeTests(unittest.TestCase):
     def test_direction_probe_body_type_error_is_not_retried_as_old_arity(self):
         calls = []
 
-        def direction(position, yaw, speed, descriptor):
+        def direction(position, yaw, speed, descriptor, *unused_args):
             calls.append((position, yaw, speed, descriptor))
             raise TypeError('probe body failed after native work')
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), direction_probe=direction)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), direction_probe=direction)
 
         result = runtime._probe_direction(
             (1.0, 2.0, 3.0), 0.25, 7.5, _combat_descriptor())
@@ -2387,7 +2439,7 @@ class BotRuntimeTests(unittest.TestCase):
             def segment_clear(self, unused_start, unused_end):
                 raise AssertionError('fatal hazard should decide first')
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid())
         runtime.baked_graph = {'bake': {
             'vehicle_half_width': 2.15,
@@ -2416,7 +2468,7 @@ class BotRuntimeTests(unittest.TestCase):
                 return True
 
         self_module = self.module
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid())
         runtime.baked_graph = {'bake': {
             'vehicle_half_width': 2.15,
@@ -2445,7 +2497,7 @@ class BotRuntimeTests(unittest.TestCase):
                 raise AssertionError('fatal hazard should decide first')
 
         self_module = self.module
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid())
         runtime.baked_graph = {'bake': {
             'vehicle_half_width': 2.15,
@@ -2464,7 +2516,7 @@ class BotRuntimeTests(unittest.TestCase):
             'aim_position': aim, 'face_position': aim, 'move_position': aim,
             'recovery_mode': 'drive', 'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -2505,7 +2557,7 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'drive',
             'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -2556,7 +2608,7 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'drive',
             'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -2603,7 +2655,7 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'drive',
             'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -2660,7 +2712,7 @@ class BotRuntimeTests(unittest.TestCase):
                 ends.append(end)
                 return True
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid())
         runtime.baked_graph = {'bake': {
             'vehicle_half_width': 2.15,
@@ -2689,7 +2741,7 @@ class BotRuntimeTests(unittest.TestCase):
             def segment_clear(self, unused_start, unused_end):
                 return False
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid())
         runtime.baked_graph = {'bake': {
             'vehicle_half_width': 2.15,
@@ -2701,7 +2753,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_bot_drowning_requires_ten_continuous_seconds_and_publishes_death(self):
         depth = [2.1]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -2780,7 +2832,7 @@ class BotRuntimeTests(unittest.TestCase):
             server.bot_states[11]['death_reason']))
 
     def test_drowning_accounts_for_the_whole_slow_callback_interval(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), water_depth_probe=lambda point: 2.1 - point[1])
         runtime._descriptors[11] = _critical_descriptor()
         state = {
@@ -2797,7 +2849,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_bot_water_uses_donated_water_sensor_point_and_recovery(self):
         surface = [1.6]
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -2836,7 +2888,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_missing_hit_bbox_does_not_remove_donated_water_sensor_geometry(self):
         probe = mock.Mock(return_value=3.0)
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), water_depth_probe=probe)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), water_depth_probe=probe)
         descriptor = bot_descriptor_resolvers.fitted(_critical_descriptor())
         descriptor.hull.hitTester.bbox = None
         runtime._descriptors[11] = descriptor
@@ -2853,7 +2905,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_native_water_sensor_is_dry_when_surface_is_below_chassis_origin(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), water_depth_probe=lambda point: -0.3 - point[1])
         runtime._descriptors[11] = descriptor
         state = {
@@ -2866,7 +2918,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(-0.3, state['_water_depth'])
 
     def test_bot_overturn_matches_ignore_recovery_and_death_law(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime._descriptors[11] = bot_descriptor_resolvers.fitted(_critical_descriptor())
         state = {
             'id': 11, 'alive': True, 'health': 640,
@@ -2935,11 +2987,11 @@ class BotRuntimeTests(unittest.TestCase):
             def segment_clear(self, unused_start, unused_end, native_capability=None):
                 return True
 
-        def direction(position, yaw, speed, unused_descriptor):
+        def direction(position, yaw, speed, unused_descriptor, *unused_args):
             direction_calls.append((tuple(position), float(yaw), float(speed)))
             return {'clear': True, 'collision': False, 'slope': 0.0}
 
-        def receipt(position, yaw, speed, unused_descriptor):
+        def receipt(position, yaw, speed, unused_descriptor, *unused_args):
             receipt_calls.append((tuple(position), float(yaw), float(speed)))
             return {
                 'distance': 15.0, 'half_width': 1.6, 'leading': 3.5,
@@ -2952,7 +3004,7 @@ class BotRuntimeTests(unittest.TestCase):
             'vehicle_half_width': 2.15,
             'edge_clearance_radii': [3.0, 6.0],
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 _FixedAdapter(command),
@@ -3021,13 +3073,22 @@ class BotRuntimeTests(unittest.TestCase):
         }
         blocked = [False]
         direction_calls = []
+        motion_calls = []
 
-        def direction(position, yaw, speed, unused_descriptor):
+        def direction(position, yaw, speed, unused_descriptor, *unused_args):
             direction_calls.append((blocked[0], tuple(position), float(yaw)))
             if blocked[0]:
                 return {
                     'clear': False, 'collision': True, 'slope': 0.0}
             return {'clear': True, 'collision': False, 'slope': 0.0}
+
+        def motion(unused_bot_id, position, unused_yaw, unused_speed,
+                   unused_descriptor, unused_dt, unused_now,
+                   commit_enabled=True, motion_yaw=None):
+            # The wall that appears after the countdown touches the hull.
+            motion_calls.append(
+                (blocked[0], tuple(position), commit_enabled, motion_yaw))
+            return 'hard' if blocked[0] else 'clear'
 
         class StaticGrid(_StaticGridLifecycle):
             cell_size = 4.0
@@ -3053,16 +3114,17 @@ class BotRuntimeTests(unittest.TestCase):
             'vehicle_half_width': 2.15,
             'edge_clearance_radii': [3.0, 6.0],
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 _FixedAdapter(command),
             direction_probe=direction,
-            world_receipt_probe=lambda position, yaw, speed, unused_descriptor: {
+            world_receipt_probe=lambda position, yaw, speed, unused_descriptor, *unused_args: {
                 'distance': 15.0, 'half_width': 1.6, 'leading': 3.5,
                 'origin': tuple(position), 'yaw': float(yaw),
                 'direction': -1 if float(speed) < 0.0 else 1,
             },
+            motion_resolver=motion,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver,
@@ -3080,13 +3142,18 @@ class BotRuntimeTests(unittest.TestCase):
         runtime.update(.04, 3.0)
 
         # The live tick proves its heading again instead of borrowing the
-        # countdown receipt. The hard-contact response then samples its
-        # deflection headings against the same blocked world.
+        # countdown receipt. That forecast keeps the drive; the exact hull
+        # sweep realises the contact, and the hard-contact response samples
+        # its deflection headings against the same blocked world without
+        # committing them.
         self.assertEqual(
-            [(True, initial_position, yaw)
-             for yaw in (0.0, 0.55, -0.55, 1.0, -1.0)],
-            direction_calls[1:])
-        self.assertEqual(0, runtime.states[11]['movement_dir'])
+            [(True, initial_position, 0.0)], direction_calls[1:])
+        self.assertEqual(
+            [(True, initial_position, True, None)] +
+            [(True, initial_position, False, yaw)
+             for yaw in (0.55, -0.55, 1.0, -1.0)],
+            motion_calls)
+        self.assertEqual(1, runtime.states[11]['movement_dir'])
         self.assertEqual(initial_position, tuple(
             runtime.states[11][name] for name in ('x', 'y', 'z')))
 
@@ -3102,16 +3169,16 @@ class BotRuntimeTests(unittest.TestCase):
         }
         direction_calls = []
 
-        def direction(position, yaw, speed, unused_descriptor):
+        def direction(position, yaw, speed, unused_descriptor, *unused_args):
             direction_calls.append((tuple(position), float(yaw), float(speed)))
             return {'clear': True, 'collision': False, 'slope': 0.0}
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 _FixedAdapter(command),
             direction_probe=direction,
-            world_receipt_probe=lambda position, yaw, speed, unused_descriptor: {
+            world_receipt_probe=lambda position, yaw, speed, unused_descriptor, *unused_args: {
                 'distance': 15.0, 'half_width': 1.6, 'leading': 3.5,
                 'origin': tuple(position), 'yaw': float(yaw),
                 'direction': -1 if float(speed) < 0.0 else 1,
@@ -3135,7 +3202,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(2, len(direction_calls))
 
     def test_countdown_prewarm_rejects_malformed_receipt_fail_closed(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs: _FixedAdapter({
                 'target_yaw': 0.0, 'throttle': 1.0, 'turn': 0.0,
@@ -3177,7 +3244,7 @@ class BotRuntimeTests(unittest.TestCase):
         frame = [0]
         frame_receipts = [0, 0, 0]
 
-        def receipt(position, yaw, speed, unused_descriptor):
+        def receipt(position, yaw, speed, unused_descriptor, *unused_args):
             if frame[0] >= 0:
                 frame_receipts[frame[0]] += 1
             return {
@@ -3186,7 +3253,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'direction': -1 if float(speed) < 0.0 else 1,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 _FixedAdapter(command),
@@ -3244,11 +3311,11 @@ class BotRuntimeTests(unittest.TestCase):
         }
         adapter = _FixedAdapter(command)
 
-        def direction(position, yaw, speed, type_descriptor):
+        def direction(position, yaw, speed, type_descriptor, *unused_args):
             direction_calls.append((position, yaw, speed, type_descriptor))
             return {'clear': True, 'collision': False, 'slope': 0.0}
 
-        def receipt(position, yaw, speed, type_descriptor):
+        def receipt(position, yaw, speed, type_descriptor, *unused_args):
             receipt_calls.append((position, yaw, speed, type_descriptor))
             return {
                 'distance': 8.0, 'half_width': 1.6, 'leading': 3.5,
@@ -3256,7 +3323,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'direction': -1 if float(speed) < 0.0 else 1,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **unused_kwargs: adapter,
             direction_probe=direction, world_receipt_probe=receipt,
@@ -3319,7 +3386,7 @@ class BotRuntimeTests(unittest.TestCase):
                 return True
 
         def direction(
-                position, yaw, speed, type_descriptor, maximum_distance):
+                position, yaw, speed, type_descriptor, maximum_distance, *unused_args):
             direction_calls.append((
                 position, yaw, speed, type_descriptor, maximum_distance))
             return {'clear': True, 'collision': False, 'slope': 0.0}
@@ -3340,7 +3407,7 @@ class BotRuntimeTests(unittest.TestCase):
             'vehicle_half_width': 2.15,
             'edge_clearance_radii': [3.0, 6.0],
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **unused_kwargs: adapter,
             direction_probe=direction, world_receipt_probe=receipt,
@@ -3403,7 +3470,7 @@ class BotRuntimeTests(unittest.TestCase):
             'vehicle_half_width': 2.15,
             'edge_clearance_radii': [3.0, 6.0],
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs: adapter,
             direction_probe=lambda *unused: {
@@ -3417,8 +3484,13 @@ class BotRuntimeTests(unittest.TestCase):
 
         runtime.update(.04, 1.0)
 
+        # The native wall owns the selected corridor: no exact receipt is
+        # requested for it. The wall is a forecast beyond this step, so the
+        # drive is kept and only the exact hull sweep may stop the hull.
         self.assertEqual([], receipt_calls)
-        self.assertEqual(0, runtime.states[11]['movement_dir'])
+        self.assertFalse(runtime._probe_is_clear(
+            runtime._motion_probe_cache[11]['result']))
+        self.assertEqual(1, runtime.states[11]['movement_dir'])
 
     def test_baked_planner_negative_restores_native_candidate_fallback(self):
         command = {
@@ -3451,7 +3523,7 @@ class BotRuntimeTests(unittest.TestCase):
             'vehicle_half_width': 2.15,
             'edge_clearance_radii': [3.0, 6.0],
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs: adapter,
             direction_probe=lambda *unused: calls.append(1) or {
@@ -3490,7 +3562,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'direction': -1,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -3528,7 +3600,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         def far_blocker(
                 unused_position, unused_yaw, unused_speed,
-                unused_descriptor, maximum_distance, unused_half_width):
+                unused_descriptor, maximum_distance, unused_half_width, *unused_args):
             probe_distances.append(maximum_distance)
             blocked = maximum_distance is None or maximum_distance >= 10.0
             return {
@@ -3536,7 +3608,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'water': False, 'slope': 0.0,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=far_blocker,
@@ -3573,13 +3645,13 @@ class BotRuntimeTests(unittest.TestCase):
                                  clear(state['yaw'], 12.0)))
                 return dict(self.command)
 
-        def wall(position, yaw, speed, descriptor, maximum_distance=None):
+        def wall(position, yaw, speed, descriptor, maximum_distance=None, *unused_args):
             requested.append(maximum_distance)
             blocked = maximum_distance is None or maximum_distance >= 8.0
             return {'clear': not blocked, 'collision': blocked,
                     'water': False, 'slope': 0.0}
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: WaypointAdapter(command),
             direction_probe=wall, ground_probe=lambda *unused: 0.0,
@@ -3613,7 +3685,7 @@ class BotRuntimeTests(unittest.TestCase):
         }
         receipt_calls = []
 
-        def receipt(position, yaw, speed, unused_descriptor):
+        def receipt(position, yaw, speed, unused_descriptor, *unused_args):
             receipt_calls.append((tuple(position), yaw, speed))
             if len(receipt_calls) == 1:
                 return 'deferred'
@@ -3623,7 +3695,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'direction': -1 if float(speed) < 0.0 else 1,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -3656,7 +3728,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 200.0),
             'recovery_mode': 'drive', 'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -3669,8 +3741,11 @@ class BotRuntimeTests(unittest.TestCase):
 
         runtime.update(.04, 1.0)
 
+        # The hard receipt blocks the selected corridor and leaves no receipt
+        # to reuse. Its blocker lies beyond this step, so the drive is kept
+        # and only the exact hull sweep may stop the hull.
         state = runtime.states[11]
-        self.assertEqual(0, state['movement_dir'])
+        self.assertEqual(1, state['movement_dir'])
         cached = runtime._motion_probe_cache[11]['result']
         self.assertFalse(runtime._probe_is_clear(cached))
         self.assertNotIn('world_receipt', cached)
@@ -3694,7 +3769,7 @@ class BotRuntimeTests(unittest.TestCase):
         frame = [0]
         receipt_counts = [0, 0, 0]
 
-        def receipt(position, yaw, speed, unused_descriptor):
+        def receipt(position, yaw, speed, unused_descriptor, *unused_args):
             receipt_counts[frame[0]] += 1
             return {
                 'distance': 15.0, 'half_width': 1.6, 'leading': 3.5,
@@ -3702,7 +3777,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'direction': -1 if float(speed) < 0.0 else 1,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -3767,7 +3842,7 @@ class BotRuntimeTests(unittest.TestCase):
                 descriptors[vehicle_name] = value
             return descriptors[vehicle_name]
 
-        def direction(position, yaw, speed, type_descriptor):
+        def direction(position, yaw, speed, type_descriptor, *unused_args):
             if type_descriptor.test_role == 'receipt-hard':
                 return {'clear': False, 'collision': True, 'slope': 0.0}
             return {'clear': True, 'collision': False, 'slope': 0.0}
@@ -3775,7 +3850,7 @@ class BotRuntimeTests(unittest.TestCase):
         frame = [0]
         receipt_counts = [0, 0, 0]
 
-        def receipt(position, yaw, speed, unused_descriptor):
+        def receipt(position, yaw, speed, unused_descriptor, *unused_args):
             receipt_counts[frame[0]] += 1
             return {
                 'distance': 15.0, 'half_width': 1.6, 'leading': 3.5,
@@ -3793,7 +3868,7 @@ class BotRuntimeTests(unittest.TestCase):
              'name': 'Moving-%d' % index, 'vehicle': 'ussr:R01_IS'}
             for index in range(13)
         ]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(descriptor),
             adapter_factory=lambda *unused, **kwargs: MixedAdapter(command),
             direction_probe=direction, world_receipt_probe=receipt,
@@ -3855,7 +3930,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         receipt_attempts = []
 
-        def receipt(position, yaw, speed, type_descriptor):
+        def receipt(position, yaw, speed, type_descriptor, *unused_args):
             receipt_attempts.append(type_descriptor.test_bot_id)
             return 'deferred'
 
@@ -3873,7 +3948,7 @@ class BotRuntimeTests(unittest.TestCase):
             resolver_calls.append(args)
             return 'clear'
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(descriptor),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: {
@@ -3951,7 +4026,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         attempts = []
 
-        def receipt(position, yaw, speed, type_descriptor):
+        def receipt(position, yaw, speed, type_descriptor, *unused_args):
             attempts.append(type_descriptor.test_role)
             if type_descriptor.test_role == 'receipt-stuck':
                 return 'deferred'
@@ -3967,7 +4042,7 @@ class BotRuntimeTests(unittest.TestCase):
             {'id': 12, 'team': 1, 'slot': 1, 'name': 'Moving',
              'vehicle': 'ussr:R04_T-34'},
         ]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4011,7 +4086,7 @@ class BotRuntimeTests(unittest.TestCase):
             resolver_calls.append(args)
             return 'clear'
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 _FixedAdapter(command),
@@ -4086,7 +4161,7 @@ class BotRuntimeTests(unittest.TestCase):
             return dict(results[min(len(calls) - 1, len(results) - 1)])
 
         adapter = _FixedAdapter(command)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=direction,
@@ -4133,7 +4208,7 @@ class BotRuntimeTests(unittest.TestCase):
             frame_recasts[0] += 6
             return {'clear': True, 'collision': False, 'slope': 0.0}
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=direction,
@@ -4177,7 +4252,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append(args)
             return 'soft'
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4214,7 +4289,7 @@ class BotRuntimeTests(unittest.TestCase):
             hard_calls.append(args)
             return 'hard'
 
-        hard_runtime = self.module.BotRuntime(
+        hard_runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4254,7 +4329,7 @@ class BotRuntimeTests(unittest.TestCase):
             exact_calls.append(args)
             return 'clear'
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4305,7 +4380,7 @@ class BotRuntimeTests(unittest.TestCase):
                 return 'crushed' if commit_enabled else 'clear'
             return 'hard'
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4347,7 +4422,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append((args, kwargs))
             return 'clear'
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), motion_resolver=resolver)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), motion_resolver=resolver)
         state = {'id': 11, 'yaw': 0.4, 'movement_dir': -1}
 
         status = runtime._passive_motion_status(
@@ -4385,7 +4460,7 @@ class BotRuntimeTests(unittest.TestCase):
         adapter = _FixedAdapter(command)
         adapter.driver = FailureDriver()
         status = ['hard']
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: {
@@ -4440,7 +4515,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': target, 'recovery_mode': 'drive',
             'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4480,7 +4555,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': target, 'recovery_mode': 'drive',
             'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4519,7 +4594,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': target, 'recovery_mode': 'drive',
             'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -4553,7 +4628,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_stationary_hold_does_not_claim_a_blocked_drive_edge(self):
         command=dict(throttle=0.,turn=0.,fire_allowed=False,
                      movement_intent=False,recovery_mode='physical_hold')
-        runtime=self.module.BotRuntime(
+        runtime=native_host.bot_runtime(self, self.module.BotRuntime,
             1,**bot_descriptor_resolvers.resolvers(lambda unused:_combat_descriptor()),
             adapter_factory=lambda *a,**k:_FixedAdapter(command),
             direction_probe=lambda *a:dict(clear=True,slope=0.),
@@ -4578,7 +4653,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': target, 'recovery_mode': 'drive',
             'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4638,7 +4713,7 @@ class BotRuntimeTests(unittest.TestCase):
 
                 adapter = _FixedAdapter(command)
                 adapter.driver = FailureDriver()
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: adapter,
                     direction_probe=lambda *unused: {
@@ -4697,12 +4772,16 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': aim, 'recovery_mode': 'drive',
             'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        # A collision on a face steeper than the exact hull sweep owns stays
+        # an unresolved contact. The hull is pressed against that face, so
+        # no glancing slide is admitted.
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
                 'clear': False, 'collision': True, 'water': False,
-                'slope': 0.0},
+                'slope': 0.7},
+            motion_resolver=lambda *unused, **unused_keywords: 'hard',
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
@@ -4736,12 +4815,15 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': aim, 'recovery_mode': 'drive',
             'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        # As above: an unresolved forecast contact on a steep face the hull
+        # is pressed against.
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
                 'clear': False, 'collision': True, 'water': False,
-                'slope': 0.0},
+                'slope': 0.7},
+            motion_resolver=lambda *unused, **unused_keywords: 'hard',
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
@@ -4787,7 +4869,7 @@ class BotRuntimeTests(unittest.TestCase):
             with self.subTest(motion_status=motion_status):
                 adapter = _FixedAdapter(command)
                 adapter.driver = FailureDriver()
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1,
                     **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: adapter,
@@ -4825,7 +4907,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append(args)
             return next(statuses)
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -4859,17 +4941,13 @@ class BotRuntimeTests(unittest.TestCase):
             clock_value[0] += 0.001
             return clock_value[0]
 
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
+        runtime, source = _observer_and_target(
+            self, self.module, self.start,
             direction_probe=lambda *unused: {'clear': True},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             physics_ground_probe=lambda *unused: 0.0,
-            probe_clock=probe_clock)
-        runtime._descriptors[12] = bot_descriptor_resolvers.fitted(
-            _combat_descriptor())
-        source = {'id': 11, 'team': 1, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-                  'view_range': 500.0}
+            probe_clock=probe_clock, probe_timing_seconds=60.0)
+        runtime._advance_probe_timing(1.0)
         target = {'id': 12, 'network_id': 12, 'kind': 'bot', 'team': 2,
                   'x': 100.0, 'y': 0.0, 'z': 0.0,
                   'position': (100.0, 0.0, 0.0), 'fire_seq': 0,
@@ -4877,7 +4955,13 @@ class BotRuntimeTests(unittest.TestCase):
         before = runtime.probe_duration_totals()
 
         runtime._probe_direction((0.0, 0.0, 0.0), 0.0)
-        self.assertTrue(runtime._visible(source, target, 1.0))
+        # Asked at 1.0, the pair is answered when asked again 0.8 s later.
+        self.assertNotIn(12, _native_contacts(runtime, source, 1.0)[1])
+        self.assertTrue(native_host.until_seen(
+            runtime.sight_owner,
+            lambda attempt: _native_contacts(
+                runtime, source, 1.8 + 0.01 * attempt),
+            [(11, 12)])[1][12]['visible'])
         self.assertTrue(runtime._shot_clear(source, target, 1.0))
         runtime._terrain_support({
             'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
@@ -4889,8 +4973,11 @@ class BotRuntimeTests(unittest.TestCase):
             self.module.PROBE_KINDS,
             (after[index] - before[index]
              for index in range(len(after)))))
-        for name in ('visibility', 'lane', 'ground', 'motion'):
+        for name in ('lane', 'ground', 'motion'):
             self.assertAlmostEqual(0.001, elapsed[name])
+        # The native sight frontier counts its requests; the probe clock
+        # times no sight query.
+        self.assertEqual(0.0, elapsed['visibility'])
         self.assertEqual(0.0, elapsed['cover'])
 
     def test_bounded_probe_clock_starts_on_authority_tick_and_expires(self):
@@ -4900,7 +4987,7 @@ class BotRuntimeTests(unittest.TestCase):
             clock_calls[0] += 1
             return clock_calls[0] * 0.0001
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             direction_probe=lambda *unused: {
                 'clear': True, 'collision': False, 'slope': 0.0},
@@ -4934,7 +5021,7 @@ class BotRuntimeTests(unittest.TestCase):
         def exercise(probe_clock):
             probes = []
 
-            def direction(position, yaw, speed=0.0):
+            def direction(position, yaw, speed=0.0, *unused_args):
                 probes.append(('motion', tuple(position), yaw, speed))
                 return {'clear': True, 'collision': False,
                         'water': False, 'slope': 0.0}
@@ -4953,15 +5040,15 @@ class BotRuntimeTests(unittest.TestCase):
                 probes.append(('ground', x, z, hint))
                 return 0.0
 
-            runtime = self.module.BotRuntime(
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                 1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                 adapter_factory=lambda *args: _Adapter(*args),
                 direction_probe=direction,
-                visibility_probe=visibility,
+                sees=visibility,
                 firing_lane_probe=firing_lane,
                 ground_probe=ground, physics_ground_probe=ground,
                 spawn_resolver=_spawn_resolver, baked_graph=_graph(),
-                probe_clock=probe_clock)
+                probe_clock=probe_clock, probe_timing_seconds=60.0)
             wire = list(runtime.battle_start(
                 dict(self.start, bots=roster)))
             for frame in range(20):
@@ -4994,7 +5081,7 @@ class BotRuntimeTests(unittest.TestCase):
                 return None
             return 2.0 if z > 0.0 else 1.0
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=ground)
 
         self.assertEqual((2.0, None), runtime._terrain_support({
@@ -5040,12 +5127,12 @@ class BotRuntimeTests(unittest.TestCase):
             def ground(x, z, y):
                 queries.append(('ground', x, z, y))
                 return 0.0
-            runtime = self.module.BotRuntime(
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                 1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                 adapter_factory=lambda *unused, **unused_kwargs: HoldAdapter(command),
                 direction_probe=lambda *unused: {
                     'clear': True, 'collision': False, 'slope': 0.0},
-                visibility_probe=visible, firing_lane_probe=lane,
+                sees=visible, firing_lane_probe=lane,
                 ground_probe=ground, physics_ground_probe=ground,
                 cover_probe=lambda *unused: (),
                 spawn_resolver=_spawn_resolver,
@@ -5112,8 +5199,10 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertGreater(detailed_frames, 0)
         self.assertLess(detailed_frames, len(sampled_traces))
         stages = set(name for row in traces for name in row['stages'])
-        self.assertTrue({'bot.slice', 'bot.targets', 'bot.lane_service',
-                         'bot.probe.lane'}.issubset(stages))
+        # The native control selects the contacts (its frontier stage).
+        self.assertTrue({'bot.slice', 'frontier.control_contacts',
+                         'bot.lane_service', 'bot.probe.lane'}.issubset(
+                             stages))
         self.assertGreater(sum(row['counts'].get(
             'lane_service_cover_blocked', 0) for row in traces), 0)
         self.assertGreater(max(row['completed_wait']['max_kept_ms']
@@ -5147,7 +5236,7 @@ class BotRuntimeTests(unittest.TestCase):
             value = terrain(x, z)
             return value[0] if isinstance(value, tuple) else value
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(),
             physics_ground_probe=centre_ground,
             wreck_ground_probe=suspension_ground)
@@ -5336,11 +5425,26 @@ class BotRuntimeTests(unittest.TestCase):
                 already_detailed = bool(state.get("_edge_support_active"))
                 self.assertFalse(self.runtime._update_vertical_motion(state, 0.15))
 
-                self.assertAlmostEqual(
-                    10.0 - self.module.vehicle_physics.GRAVITY * 0.15 ** 2,
-                    state['y'])
+                # Neither support owner pulls the hull down to the lower
+                # ground: both start the same ballistic fall from its pose.
+                gravity = self.module.vehicle_physics.GRAVITY
                 self.assertTrue(state['airborne'])
-                self.assertEqual(10 if already_detailed else 15, len(calls))
+                self.assertAlmostEqual(-gravity * 0.15, state['vertical_speed'])
+                if already_detailed:
+                    # The ten-spring solver owns a hull already on edge
+                    # support. It integrates the fall in its fixed substeps,
+                    # so the drop lies between the exact free fall and one
+                    # whole step's drop. It samples ten springs and twelve
+                    # pseudo-contacts, then the five-point footprint that
+                    # would hand the hull back.
+                    self.assertLess(10.0 - gravity * 0.15 ** 2, state['y'])
+                    self.assertLess(
+                        state['y'], 10.0 - 0.5 * gravity * 0.15 ** 2)
+                    self.assertEqual(27, len(calls))
+                else:
+                    self.assertAlmostEqual(
+                        10.0 - gravity * 0.15 ** 2, state['y'])
+                    self.assertEqual(15, len(calls))
 
     def test_bot_bridges_a_slot_running_along_its_hull(self):
         self.runtime.battle_start(self.start)
@@ -5348,17 +5452,25 @@ class BotRuntimeTests(unittest.TestCase):
         state.update(x=0.0, y=10.0, z=0.0, yaw=0.0, speed=4.0,
                      grounded_once=True, airborne=False,
                      vertical_speed=0.0)
-        probe, unused_calls = self._trench_probe(
-            7.0, {(1.5, 0.0): 9.95, (-1.5, 0.0): 10.0})
-        self.runtime._physics_ground_probe = probe
 
-        self.assertFalse(self.runtime._update_vertical_motion(state, 0.04))
-        self.assertFalse(self.runtime._update_vertical_motion(state, 0.04))
+        def slot(x, unused_z, unused_hint):
+            # A two-metre slot along the hull; both tracks rest on its banks.
+            return 9.95 if x >= 1.0 else 10.0 if x <= -1.0 else 7.0
 
-        # Opposite banks differ by 5 cm. The chassis centre rests at their
-        # midpoint, after the bounded physical descent from its initial pose.
-        self.assertAlmostEqual(9.975, state['y'], places=6)
-        self.assertFalse(state['airborne'])
+        self.runtime._physics_ground_probe = slot
+        heights, airborne = [], []
+        for unused in range(50):
+            self.assertFalse(self.runtime._update_vertical_motion(state, 0.04))
+            heights.append(state['y'])
+            airborne.append(state['airborne'])
+
+        # Opposite banks differ by 5 cm. After the bounded physical descent
+        # of the first tick, the ten-spring edge support carries the hull on
+        # both banks. It never sinks to the lower bank and settles at their
+        # midpoint.
+        self.assertEqual([False] * 49, airborne[1:])
+        self.assertGreater(min(heights), 9.95)
+        self.assertAlmostEqual(9.975, state['y'], places=3)
 
     def test_bot_support_uses_wide_chassis_not_narrower_hull(self):
         descriptor = _wide_track_descriptor()
@@ -5371,7 +5483,7 @@ class BotRuntimeTests(unittest.TestCase):
         }
         probe, calls = self._trench_probe(
             7.0, {(1.6, 0.0): 10.0, (-1.6, 0.0): 10.0})
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=probe)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=probe)
 
         highest, centre = runtime._terrain_support(state, follow_gap=1.0)
 
@@ -5454,7 +5566,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         graph = _graph()
         graph['bounds'] = (-20.0, -20.0, 20.0, 20.0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -5807,7 +5919,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 400.0),
             'recovery_mode': 'drive', 'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1,
             **bot_descriptor_resolvers.resolvers(lambda unused: _suspension_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
@@ -6044,14 +6156,16 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(0.0, state['vertical_speed'])
 
     def test_missing_suspension_descriptor_is_localized_to_legacy_support(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(),
             physics_ground_probe=lambda *unused: 0.5,
             wreck_ground_probe=lambda *unused: 0.5)
         runtime._descriptors[11] = _combat_descriptor()
+        # A hull without a hit tester gives the trial no suspension geometry.
+        runtime._descriptors[11].hull = _Strict1513Component()
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
-            'speed': 0.0, 'half_length': 3.0,
+            'speed': 0.0, 'half_length': 3.0, 'half_width': 1.7,
             'vertical_speed': 0.0, 'airborne': False,
             'grounded_once': False, 'last_drive_pitch': 0.0,
             '_edge_support_active': True,
@@ -6179,7 +6293,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append((x, z))
             return 2.0 if abs(x) < 1e-9 and abs(z) < 1e-9 else 20.0
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=ground)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
@@ -6202,7 +6316,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append(z)
             return z * 0.22
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=ground)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 4.0, 'yaw': 0.0,
@@ -6230,7 +6344,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append(x)
             return x * 0.4
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=ground)
         state = {
             'id': 11, 'x': 5.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
@@ -6265,7 +6379,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append(z)
             return 0.88 if z >= 2.0 else 0.0
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=ground)
         runtime.adapter = _installed_adapter(runtime)
         state = {
@@ -6298,7 +6412,7 @@ class BotRuntimeTests(unittest.TestCase):
                 return -2.0
             return -2.0 + (z - 1.4) / 1.4 * 0.79
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=ground)
         runtime.adapter = _installed_adapter(runtime)
         state = {
@@ -6326,7 +6440,7 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append(z)
             return z * 0.13
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=ground)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 7.0, 'yaw': 0.0,
@@ -6348,7 +6462,7 @@ class BotRuntimeTests(unittest.TestCase):
         failures = []
         driver = types.SimpleNamespace(
             remember_failure=lambda *args: failures.append(args))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: 1.4)
         runtime.adapter = types.SimpleNamespace(driver=driver)
         runtime._turn_speeds[11] = 0.5
@@ -6387,11 +6501,11 @@ class BotRuntimeTests(unittest.TestCase):
                 return None
             return 3.0 if z > 0.0 else 1.0
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=edge_ground)
         supported = {
             'id': 11, 'x': 0.0, 'y': 8.0, 'z': 0.0, 'yaw': 0.0,
-            'speed': 0.0, 'half_length': 3.0,
+            'speed': 0.0, 'half_length': 3.0, 'half_width': 1.7,
             'vertical_speed': 0.0, 'airborne': False,
             'grounded_once': False, 'last_drive_pitch': 0.0,
         }
@@ -6401,7 +6515,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(3.0, supported['y'])
         self.assertFalse(supported['airborne'])
 
-        falling_runtime = self.module.BotRuntime(
+        falling_runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: None)
         falling = dict(supported)
         falling.update(y=3.0, vertical_speed=0.0, airborne=False,
@@ -6414,7 +6528,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_legacy_bot_downhill_keeps_contact_but_departure_still_falls(self):
         for speed in (10.0, -10.0):
             with self.subTest(speed=speed):
-                runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
                 state = {'id': 11, 'x': 0., 'y': 0., 'z': 0., 'yaw': 0.,
                     'speed': speed, 'half_length': 3., 'vertical_speed': 0.,
                     'airborne': False, 'grounded_once': True,
@@ -6432,9 +6546,9 @@ class BotRuntimeTests(unittest.TestCase):
                 self.assertGreater(state['y'], -6.)
 
     def test_bot_landing_applies_the_shared_fall_damage_once(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: 0.0)
-        runtime._descriptors[11] = _critical_descriptor()
+        runtime._descriptors[11] = bot_descriptor_resolvers.fitted(_critical_descriptor())
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
             'speed': 0.0, 'half_length': 3.0,
@@ -6455,12 +6569,12 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(700, state['health'])
 
     def test_fatal_bot_landing_uses_world_collision_terminal_state(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: 0.0)
         runtime._descriptors[11] = bot_descriptor_resolvers.fitted(_critical_descriptor())
         state = {
             'id': 11, 'x': 0.0, 'y': 0.2, 'z': 0.0,
-            'speed': 3.0, 'half_length': 3.0,
+            'speed': 3.0, 'half_length': 3.0, 'half_width': 1.7,
             'health': 1000, 'max_health': 1000,
             'display_health': 1000, 'alive': True, 'critical': {},
             'movement_dir': 1, 'rotation_dir': -1,
@@ -6490,11 +6604,12 @@ class BotRuntimeTests(unittest.TestCase):
         def fail_clock():
             raise RuntimeError('diagnostic clock failed')
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(),
             direction_probe=lambda *unused: calls.append(1) or {
                 'clear': True},
-            probe_clock=fail_clock)
+            probe_clock=fail_clock, probe_timing_seconds=60.0)
+        runtime._advance_probe_timing(0.0)
 
         self.assertTrue(runtime._probe_is_clear(
             runtime._probe_direction((0.0, 0.0, 0.0), 0.0)))
@@ -6513,11 +6628,12 @@ class BotRuntimeTests(unittest.TestCase):
             return 1.0
 
         finish_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(),
             direction_probe=lambda *unused: finish_calls.append(1) or {
                 'clear': True},
-            probe_clock=fail_on_finish)
+            probe_clock=fail_on_finish, probe_timing_seconds=60.0)
+        runtime._advance_probe_timing(0.0)
         self.assertTrue(runtime._probe_is_clear(
             runtime._probe_direction((0.0, 0.0, 0.0), 0.0)))
         self.assertEqual([1], finish_calls)
@@ -6533,7 +6649,7 @@ class BotRuntimeTests(unittest.TestCase):
              'name': 'Ground-%d' % index}
             for index in range(29)
         ]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -6574,12 +6690,12 @@ class BotRuntimeTests(unittest.TestCase):
 
 
     def test_traffic_stopping_cache_reuses_only_identical_inputs(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         source = {
             'id': 21, 'speed': 8.0, 'last_drive_pitch': 0.1,
         }
         command = {'turn': 0.0}
-        params = self.module.vehicle_physics.derive_params({})
+        params = bot_descriptor_resolvers.drive_params()
         calls = []
         original = self.module.BotRuntime._traffic_stopping_distance
 
@@ -6643,7 +6759,7 @@ class BotRuntimeTests(unittest.TestCase):
                     'movement_intent': moving,
                 }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: TrafficAdapter(),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -6741,7 +6857,7 @@ class BotRuntimeTests(unittest.TestCase):
                     return broken
                 return good
 
-            runtime = self.module.BotRuntime(
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                 1, **bot_descriptor_resolvers.resolvers(resolver),
                 adapter_factory=lambda *args, **kwargs: _Adapter(*args),
                 baked_graph=_graph())
@@ -6781,7 +6897,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         self.module._bot_physics_params = bot_physics
         try:
-            initial = self.module.BotRuntime(
+            initial = native_host.bot_runtime(self, self.module.BotRuntime,
                 1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
                 adapter_factory=lambda *args, **kwargs: _Adapter(*args),
                 direction_probe=lambda *unused: {
@@ -6833,7 +6949,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_player_profiles_use_client_mass_ramming_and_camouflage(self):
         descriptor = _combat_descriptor()
         descriptor.physics['weight'] = 9000.0
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor))
         first = _admit_player({
             'id': 1, 'vehicle': 'ussr:R11_MS-1'},
@@ -6862,26 +6978,8 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(((0.31, 0.42), 0.17), first_spotting[:2])
         self.assertEqual(((0.07, 0.11), 0.33), second_spotting[:2])
 
-    def test_player_commander_loss_uses_projected_native_vision_state(self):
-        descriptor = _combat_descriptor()
-        runtime = self.module.BotRuntime(
-            1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(), player_descriptor_resolver=lambda unused: descriptor,
-            vehicle_selector=bot_descriptor_resolvers.vehicles())
-        params = _effective_params_snapshot()
-        params['crew']['dynamic_spotting']['states']['1:0']['vision'] = 0.5
-        source = {
-            'id': 1, 'network_id': 1, 'kind': 'human',
-            'vehicle': 'ussr:R11_MS-1', 'speed': 1.0,
-            'effective_params': params,
-            'critical': _critical_payload(),
-        }
-
-        self.assertEqual(445.0, runtime._source_view_range(source, 1.0))
-        source['critical'] = _critical_payload(crew_ko=['commander'])
-        self.assertEqual(222.5, runtime._source_view_range(source, 1.0))
-
     def test_player_crew_state_selects_matching_camouflage_projection(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(), player_descriptor_resolver=lambda unused: _combat_descriptor(),
             vehicle_selector=bot_descriptor_resolvers.vehicles())
         params = _effective_params_snapshot(
@@ -6913,24 +7011,6 @@ class BotRuntimeTests(unittest.TestCase):
                          injured[2]['invisibility_still'])
         self.assertEqual(0.285, injured[2]['camouflage_factor'])
 
-    def test_player_spotting_rejects_missing_effective_params(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-        source = {
-            'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        target = {
-            'id': self.module.HUMAN_TARGET_ID_BASE + 1,
-            'kind': 'human', 'network_id': 1,
-            'vehicle': 'ussr:R11_MS-1',
-            'position': (0.0, 0.0, 100.0),
-            'speed': 0.0, 'fire_seq': 0,
-        }
-
-        with self.assertRaisesRegex(
-                ValueError, 'effective parameters are missing or invalid'):
-            runtime._visible(source, target, 1.0)
-
     def test_player_collision_manifest_rejects_missing_effective_params(self):
         start = dict(self.start, human_ram_timeline=True, players=[
             {'id': 1, 'vehicle': 'ussr:R11_MS-1'},
@@ -6959,7 +7039,7 @@ class BotRuntimeTests(unittest.TestCase):
         def factory(*args, **kwargs):
             seen.append((args, kwargs))
             return _Adapter(*args)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=factory, baked_graph=graph,
             ground_probe=lambda *unused: 0.0,
@@ -6983,7 +7063,7 @@ class BotRuntimeTests(unittest.TestCase):
             seen.append((args, kwargs))
             return _Adapter(*args)
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), adapter_factory=factory,
             ground_probe=lambda unused_x, unused_z, unused_hint: 0.0)
         start = dict(self.start, map='dev_test_map')
@@ -6995,33 +7075,35 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertIsNone(runtime.baked_graph)
 
     def test_supported_map_without_graph_fails_closed(self):
-        original = self.module.prebaked_navigation.load_graph
-        self.module.prebaked_navigation.load_graph = lambda unused: None
-        try:
-            runtime = self.module.BotRuntime(
-                1, **bot_descriptor_resolvers.resolvers(), adapter_factory=lambda *args: _Adapter(*args))
-            with self.assertRaisesRegex(
-                    ValueError, 'required navigation graph is missing'):
-                runtime.battle_start(self.start)
-        finally:
-            self.module.prebaked_navigation.load_graph = original
+        # BattleRuntime injects the battle map's graph; one baked for another
+        # map leaves this battle without a graph.
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(), adapter_factory=lambda *args: _Adapter(*args),
+            baked_graph=_graph('04_himmelsdorf'))
+        with self.assertRaisesRegex(
+                ValueError, 'required navigation graph is missing'):
+            runtime.battle_start(self.start)
 
     def test_render_frames_bank_pose_until_the_30hz_authority_tick(self):
         bot_descriptor_resolvers.install(
             self.runtime, lambda unused: _combat_descriptor(
                 reload_time=0.45, clip=(1,)))
         self.runtime.battle_start(self.start)
-        first = self.runtime.update(.02, 1.0)
-        first_pose = self.runtime.presentation_states()[0]
-        second = self.runtime.update(.02, 1.02, players=[{
+        start_pose = self.runtime.presentation_states()[0]
+        # A 50 FPS render frame is shorter than the 30 Hz control period. Its
+        # time is banked: nothing moves and nothing is published.
+        first = self.runtime.update(.02, 1.0, players=[{
             'id': 2, 'team': 1, 'alive': True,
             'x': 5, 'y': 0, 'z': 5,
             'effective_params': _effective_params_snapshot()}])
-        second_pose = self.runtime.presentation_states()[0]
-        self.assertEqual('bot_state', first[0]['type'])
-        self.assertEqual([], second)
-        self.assertEqual(first_pose['z'], second_pose['z'])
-        self.assertEqual(0, second_pose['fire_seq'])
+        first_pose = self.runtime.presentation_states()[0]
+        # The next frame completes the period and integrates the banked time.
+        second = self.runtime.update(.02, 1.02)
+        self.assertEqual([], first)
+        self.assertEqual(start_pose['z'], first_pose['z'])
+        self.assertEqual(0, first_pose['fire_seq'])
+        self.assertEqual('bot_state', second[0]['type'])
+        self.assertEqual(40000, second[0]['sample_time_us'])
         player = [{'id': 2, 'team': 1, 'alive': True,
                    'x': 5, 'y': 0, 'z': 5}]
         player = [_admit_player(value) for value in player]
@@ -7096,6 +7178,13 @@ class BotRuntimeTests(unittest.TestCase):
         events = [message for message in outgoing
                   if message.get('type') == 'ram_damage']
 
+        # Five bounded 0.2-second slices consume the whole second. Only the
+        # first refreshes control; every slice publishes the pose it
+        # integrated, so a burst edge inside any slice reaches the server.
+        self.assertEqual(5, self.runtime._last_update_control_steps)
+        self.assertAlmostEqual(
+            self.module.MAX_CONTROL_ELAPSED_SECONDS,
+            self.runtime._last_update_max_control_step)
         self.assertEqual(
             [200000, 400000, 600000, 800000, 1000000],
             [message['sample_time_us'] for message in states])
@@ -7103,11 +7192,12 @@ class BotRuntimeTests(unittest.TestCase):
             [1000000] * 5,
             [message['source_batch_horizon_us'] for message in states])
         self.assertEqual([{'type': 'ram_damage', 'event': 'once'}], events)
-        self.assertEqual(0.0, self.runtime._accumulator)
+        self.assertEqual(1000000, self.runtime._sample_time_us)
+        self.assertAlmostEqual(0.0, self.runtime._accumulator)
 
     def test_catchup_equipment_clocks_do_not_alias_earlier_messages(self):
         contracts = _bot_equipment_contracts(self.module)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -7133,21 +7223,22 @@ class BotRuntimeTests(unittest.TestCase):
         snapshots = [bot_state_rows.decoded(message, 0)['equipment_states']
                      for message in publications]
 
+        # Every catch-up slice publishes, each with its own equipment clock.
         self.assertEqual(
-            [200000, 1000000],
+            [200000, 400000, 600000, 800000, 1000000],
             [message['sample_time_us'] for message in publications])
         self.assertNotEqual(snapshots[0], snapshots[-1])
         self.assertEqual(
             [snapshot['cooldownTimeLeft'] for snapshot in initial_wire],
             [snapshot['cooldownTimeLeft'] for snapshot in snapshots[0]])
         for expected, snapshot in zip(
-                (89.8, 89.0), snapshots):
+                (89.8, 89.6, 89.4, 89.2, 89.0), snapshots):
             self.assertAlmostEqual(
                 expected, snapshot[2]['cooldownTimeLeft'])
 
     def test_destructible_body_scan_uses_final_catchup_pose_once(self):
         scans = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), destructible_body_scan=lambda *values: scans.append(values),
             control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
@@ -7161,6 +7252,7 @@ class BotRuntimeTests(unittest.TestCase):
                  'health': 500, 'x': -5.0, 'y': 1.0, 'z': 20.0,
                  'yaw': -0.5, 'speed': -2.0},
         }
+        native_host.open_simulation(self, runtime)
         slices = []
 
         def integrate(step, *unused):
@@ -7191,7 +7283,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_destructible_body_scan_skips_dead_and_low_speed_bots(self):
         scans = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), destructible_body_scan=lambda *values: scans.append(values),
             control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
@@ -7217,6 +7309,7 @@ class BotRuntimeTests(unittest.TestCase):
                  'health': 500, 'x': 0.0, 'y': 0.0, 'z': 0.0,
                  'yaw': 0.0, 'speed': 8.0},
         }
+        native_host.open_simulation(self, runtime)
         runtime._run_update_once = lambda *unused: []
 
         self.assertEqual([], runtime.update(
@@ -7284,7 +7377,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_worker_stall_refreshes_control_once_and_consumes_all_elapsed(self):
         adapter = _Adapter()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused: adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': .2},
@@ -7339,7 +7432,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_late_worker_yields_between_physical_slices_and_drains_the_same_time(self):
         clock = [0.]
         adapter = _Adapter()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused: adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.},
@@ -7348,9 +7441,7 @@ class BotRuntimeTests(unittest.TestCase):
             spawn_resolver=_spawn_resolver, baked_graph=_graph(),
             control_seconds=self.module.WORKER_CONTROL_SECONDS,
             control_clock=lambda: clock[0])
-        with mock.patch.object(self.module.native_simulation.NativeSimulation,
-                               'create', return_value=None):
-            runtime.battle_start(self.start)
+        runtime.battle_start(self.start)
         physical = runtime._update_once
         steps = []
 
@@ -7379,7 +7470,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertTrue(steps[-1][2])
 
     def test_worker_intermediate_ram_report_forces_state_barrier(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused: _FixedAdapter(
                 self._stationary_command()),
@@ -7412,18 +7503,20 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual('bot_state', outgoing[event_index - 1]['type'])
         self.assertEqual(
             600000, outgoing[event_index - 1]['sample_time_us'])
-        self.assertEqual([200000, 600000, 1000000], [
+        # Every slice publishes; the ram event follows its own slice's state.
+        self.assertEqual([200000, 400000, 600000, 800000, 1000000], [
             message['sample_time_us'] for message in outgoing
             if message.get('type') == 'bot_state'])
         self.assertEqual(1000000, runtime._sample_time_us)
         self.assertAlmostEqual(0.0, runtime._accumulator)
 
     def test_worker_sustained_five_fps_consumes_elapsed_without_debt(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
         runtime.adapter = object()
         runtime.navigator = _installed_navigator(self.module)
+        native_host.open_simulation(self, runtime)
         runtime._decision_cache[11] = ('last-command',)
         steps = []
         runtime._update_once = lambda step, *unused: steps.append(step) or []
@@ -7436,11 +7529,12 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(('last-command',), runtime._decision_cache[11])
 
     def test_worker_subthreshold_callbacks_keep_bounded_control_cadence(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
         runtime.adapter = object()
         runtime.navigator = _installed_navigator(self.module)
+        native_host.open_simulation(self, runtime)
         steps = []
         runtime._update_once = lambda step, *unused: steps.append(step) or []
 
@@ -7454,7 +7548,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_high_fps_contact_lease_pays_the_consumed_physical_time(self):
         waited = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
         runtime.adapter = types.SimpleNamespace(driver=type(
@@ -7464,6 +7558,7 @@ class BotRuntimeTests(unittest.TestCase):
                         waited.append((bot_id, elapsed))),
             })())
         runtime.navigator = _installed_navigator(self.module)
+        native_host.open_simulation(self, runtime)
 
         def contact(step, *unused):
             runtime._record_traffic_wait_contact(11, step)
@@ -7480,7 +7575,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_low_fps_lease_pays_only_the_slice_that_made_contact(self):
         waited = []
         slices = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
         runtime.adapter = types.SimpleNamespace(driver=type(
@@ -7490,6 +7585,7 @@ class BotRuntimeTests(unittest.TestCase):
                         waited.append((bot_id, elapsed))),
             })())
         runtime.navigator = _installed_navigator(self.module)
+        native_host.open_simulation(self, runtime)
 
         def final_slice_contact(step, *unused):
             slices.append(step)
@@ -7506,11 +7602,12 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(0.1, waited[0][1])
 
     def test_contact_lease_cannot_cross_an_early_return_or_teardown(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.authority_id = 1
         runtime.adapter = object()
         runtime.navigator = _installed_navigator(self.module)
+        native_host.open_simulation(self, runtime)
         runtime._contact_lease_elapsed = {11: 0.1}
 
         self.assertEqual([], runtime.update(0.01, 0.01))
@@ -7524,11 +7621,12 @@ class BotRuntimeTests(unittest.TestCase):
         wall_seconds = 2
         for fps in (5, 4, 2, 1):
             with self.subTest(fps=fps):
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(), control_seconds=self.module.WORKER_CONTROL_SECONDS)
                 runtime.authority_id = 1
                 runtime.adapter = object()
                 runtime.navigator = _installed_navigator(self.module)
+                native_host.open_simulation(self, runtime)
                 callback_calls = []
                 current_callback = [None]
 
@@ -7599,7 +7697,7 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'drive', 'movement_intent': True,
         })
         adapter = _FixedAdapter(command)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: {
@@ -7642,7 +7740,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 400.0),
             'recovery_mode': 'drive', 'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=direction_probe,
@@ -7799,7 +7897,7 @@ class BotRuntimeTests(unittest.TestCase):
         })
         direction_calls = []
         motion_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: direction_calls.append(1) or {
@@ -7879,17 +7977,36 @@ class BotRuntimeTests(unittest.TestCase):
     def test_catchup_without_any_proved_corridor_freezes_pose(self):
         """Preserving momentum must not license travel through unknown space.
 
-        With no recast tokens at all no corridor is ever proved, so the hull
-        must withhold drive and freeze its pose. A missing proof does not
-        establish a collision or authorize replacing retained momentum with
-        an artificial brake force.
+        With no recast tokens at all no generic corridor is ever proved. The
+        first slice of each callback still travels on its exact hull sweep,
+        but every catch-up slice withholds drive and freezes its pose. A
+        missing proof does not establish a collision or authorize replacing
+        retained momentum with an artificial brake force.
         """
         fast, unused_fast_state = self._drive_distance(
             20, 0.1, self._recast_budget_probe(4))
-        stalled, stalled_state = self._drive_distance(
-            4, 0.5, self._recast_budget_probe(0))
+        original = self.module.BotRuntime._run_update_once
+        slices = []
+
+        def run(runtime, frame_step, now, players, neighbours,
+                refresh_control, *rest):
+            state = runtime.states[11]
+            before = (state['x'], state['z'])
+            result = original(runtime, frame_step, now, players, neighbours,
+                              refresh_control, *rest)
+            slices.append((refresh_control, before != (state['x'], state['z'])))
+            return result
+
+        with mock.patch.object(self.module.BotRuntime, '_run_update_once', run):
+            stalled, stalled_state = self._drive_distance(
+                4, 0.5, self._recast_budget_probe(0))
         self.assertGreater(fast, 15.0)
-        self.assertEqual(0.0, stalled)
+        self.assertEqual([True] * 4,
+                         [moved for refresh, moved in slices if refresh])
+        catchup = [moved for refresh, moved in slices if not refresh]
+        self.assertTrue(catchup)
+        self.assertFalse(any(catchup))
+        self.assertLess(stalled, fast)
         self.assertEqual(0.0, stalled_state['x'])
         self.assertEqual(0, stalled_state['movement_dir'])
         self.assertEqual(0.0, stalled_state['speed'])
@@ -7897,7 +8014,7 @@ class BotRuntimeTests(unittest.TestCase):
         # short slice must still preserve momentum instead of deleting it.
         short, short_state = self._drive_distance(
             1, 0.1, self._recast_budget_probe(0))
-        self.assertEqual(0.0, short)
+        self.assertGreater(short, 0.0)
         self.assertGreater(short_state['speed'], 0.0)
         self.assertLess(short_state['speed'], 8.0)
 
@@ -7933,7 +8050,7 @@ class BotRuntimeTests(unittest.TestCase):
         })
         adapter = _FixedAdapter(command)
         direction_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: direction_calls.append(1) or {
@@ -7964,9 +8081,10 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(3, len(direction_calls))
         self.assertEqual(1000000, runtime._sample_time_us)
         self.assertAlmostEqual(0.0, runtime._accumulator)
-        self.assertEqual([200000, 1000000], [
+        # The plan holds through every slice, and every slice publishes.
+        self.assertEqual([200000, 400000, 600000, 800000, 1000000], [
             message['sample_time_us'] for message in states])
-        self.assertEqual([1000000, 1000000], [
+        self.assertEqual([1000000] * 5, [
             message['source_batch_horizon_us'] for message in states])
 
     def test_worker_one_hz_full_roster_refreshes_planning_once(self):
@@ -7985,7 +8103,7 @@ class BotRuntimeTests(unittest.TestCase):
         ]
         adapter = _FixedAdapter(command)
         direction_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: direction_calls.append(1) or {
@@ -8014,7 +8132,8 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertTrue(all(
             state['z'] > 4.0 and state['movement_dir'] == 1
             for state in runtime.states.values()))
-        self.assertEqual([200000, 1000000], [
+        # Planning refreshes once; every slice publishes the full roster.
+        self.assertEqual([200000, 400000, 600000, 800000, 1000000], [
             message['sample_time_us'] for message in states])
         self.assertEqual(1000000, runtime._sample_time_us)
         self.assertAlmostEqual(0.0, runtime._accumulator)
@@ -8039,7 +8158,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         adapter = TrackedAdapter(command)
         direction_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: direction_calls.append(
@@ -8094,7 +8213,7 @@ class BotRuntimeTests(unittest.TestCase):
         })
         direction_calls = []
         adapter = _FixedAdapter(command)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *args: direction_calls.append(tuple(args[0])) or {
@@ -8149,12 +8268,11 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.5, clip=(1,), max_ammo=300)),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -8172,12 +8290,12 @@ class BotRuntimeTests(unittest.TestCase):
             state.update(x=0.0, y=0.0, z=0.0,
                          yaw=0.0, aim_yaw=0.0)
 
-        server = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 100000
         server.players[1] = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster = list(roster)
         self.assertTrue(server.update_bot_manifest(
@@ -8251,13 +8369,12 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.5, clip=(30, 0.01))),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
                 'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -8276,12 +8393,12 @@ class BotRuntimeTests(unittest.TestCase):
             state.update(
                 x=0.0, y=0.0, z=0.0, yaw=0.0, aim_yaw=0.0)
 
-        server = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 100000
         server.players[1] = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster = list(roster)
         self.assertTrue(server.update_bot_manifest(
@@ -8347,7 +8464,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         for fps in (5, 20, 24, 30, 40, 60, 120):
             with self.subTest(fps=fps):
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1,
                     **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
@@ -8363,12 +8480,12 @@ class BotRuntimeTests(unittest.TestCase):
                 manifest = runtime.battle_start(start)[0]
                 runtime.states[11]['critical'] = dict(burning)
 
-                server = BattleState(map_name='04_himmelsdorf', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+                server = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
                 server.client_build = CLIENT_BUILD_0922
                 server.phase = 'battle'
                 server.tick = 100000
                 server.players[1] = Player(
-                    1, object(), ('127.0.0.1', 1), team=1, slot=0)
+                    1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
                 server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
                 server.bot_roster = list(roster)
                 self.assertTrue(server.update_bot_manifest(
@@ -8378,25 +8495,32 @@ class BotRuntimeTests(unittest.TestCase):
                     }))
 
                 dt = 1.0 / float(fps)
-                previous_pose = None
+                pose = runtime.presentation_states()[0]
+                previous_pose = (pose['x'], pose['y'], pose['z'],
+                                 pose['yaw'])
                 changed_frames = 0
                 publications = 0
+                stepped_frames = 0
                 last_ack = 0
                 for frame in range(fps * 2):
                     now = 10.0 + (frame + 1) * dt
                     outgoing = runtime.update(dt, now)
+                    stepped = runtime._last_update_control_steps > 0
+                    stepped_frames += int(stepped)
                     pose = runtime.presentation_states()[0]
                     current_pose = (pose['x'], pose['y'], pose['z'],
                                     pose['yaw'])
                     publications_now = [
                         message for message in outgoing
                         if message.get('type') == 'bot_state']
-                    if previous_pose is not None:
-                        if publications_now:
-                            self.assertNotEqual(previous_pose, current_pose)
-                            changed_frames += 1
-                        else:
-                            self.assertEqual(previous_pose, current_pose)
+                    # Only a frame that integrates authority time publishes
+                    # and moves the hull; a shorter frame banks its time.
+                    self.assertEqual(stepped, bool(publications_now))
+                    if publications_now:
+                        self.assertNotEqual(previous_pose, current_pose)
+                        changed_frames += 1
+                    else:
+                        self.assertEqual(previous_pose, current_pose)
                     previous_pose = current_pose
 
                     self.assertLessEqual(len(publications_now), 1)
@@ -8420,12 +8544,18 @@ class BotRuntimeTests(unittest.TestCase):
                             'bots': [dict(canonical)],
                         })
 
-                expected_publications = min(fps, 30) * 2
-                self.assertGreaterEqual(
-                    publications, expected_publications - 1)
-                self.assertLessEqual(
-                    publications, expected_publications + 1)
-                self.assertEqual(publications - 1, changed_frames)
+                # Every frame that completes a 30 Hz control period publishes
+                # once, so the cadence never exceeds the control rate. A
+                # render period that does not divide it banks the remainder
+                # (at 40 FPS every second frame publishes); no time is lost.
+                self.assertEqual(stepped_frames, publications)
+                self.assertLessEqual(publications, min(fps, 30) * 2 + 1)
+                self.assertAlmostEqual(
+                    2.0, runtime._sample_time_us / 1000000.0 +
+                    runtime._accumulator, delta=1.0e-4)
+                self.assertLess(
+                    runtime._accumulator, self.module.PUBLICATION_SECONDS)
+                self.assertEqual(publications, changed_frames)
                 self.assertEqual(publications, last_ack)
 
     def test_29_bot_sensing_and_simulation_are_render_rate_independent(self):
@@ -8455,7 +8585,7 @@ class BotRuntimeTests(unittest.TestCase):
                     probe_frames.append(frame_number[0])
                     return {'clear': True, 'slope': 0.0}
 
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                         command),
@@ -8467,14 +8597,20 @@ class BotRuntimeTests(unittest.TestCase):
                 # This case measures authority cadence, not planner fallback.
                 runtime.adapter.decide = (
                     lambda unused_state, unused_clear: dict(command))
-                previous = None
+                previous = tuple(
+                    (state['id'], state['x'], state['y'], state['z'],
+                     state['yaw'])
+                    for state in runtime.presentation_states())
                 changed = 0
                 publications = []
+                stepped_frames = []
                 dt = 1.0 / float(fps)
                 for frame in range(fps * 2):
                     frame_number[0] = frame
                     outgoing = runtime.update(
                         dt, 10.0 + (frame + 1) * dt)
+                    if runtime._last_update_control_steps:
+                        stepped_frames.append(frame)
                     poses = tuple(
                         (state['id'], state['x'], state['y'], state['z'],
                          state['yaw'])
@@ -8482,28 +8618,36 @@ class BotRuntimeTests(unittest.TestCase):
                     publications_now = [
                         message for message in outgoing
                         if message.get('type') == 'bot_state']
-                    if previous is not None:
-                        if publications_now:
-                            self.assertTrue(all(
-                                poses[index] != previous[index]
-                                for index in range(29)))
-                            changed += 29
-                        else:
-                            self.assertEqual(previous, poses)
+                    if publications_now:
+                        self.assertTrue(all(
+                            poses[index] != previous[index]
+                            for index in range(29)))
+                        changed += 29
+                    else:
+                        self.assertEqual(previous, poses)
                     previous = poses
                     publications.extend(publications_now)
 
-                self.assertGreaterEqual(len(publications), 59)
+                # A frame shorter than the 30 Hz control period banks its
+                # time; each frame that completes a period publishes once,
+                # never above the control rate and without losing time.
+                self.assertEqual(len(stepped_frames), len(publications))
                 self.assertLessEqual(len(publications), 61)
-                self.assertEqual(29 * (len(publications) - 1), changed)
+                self.assertAlmostEqual(
+                    2.0, runtime._sample_time_us / 1000000.0 +
+                    runtime._accumulator, delta=1.0e-4)
+                self.assertEqual(29 * len(publications), changed)
                 self.assertTrue(all(
                     len(bot_state_rows.bots(message)) == 29
                     for message in publications))
                 # The isolated selected-motion seam probes all 29 bots on the
                 # first authority tick; later deadlines stay staggered.
-                self.assertEqual(29, probe_frames.count(0))
+                first_tick = stepped_frames[0]
+                self.assertEqual(
+                    [], [frame for frame in probe_frames if frame < first_tick])
+                self.assertEqual(29, probe_frames.count(first_tick))
                 later_counts = [probe_frames.count(frame)
-                                for frame in range(1, fps * 2)]
+                                for frame in range(first_tick + 1, fps * 2)]
                 self.assertLess(max(later_counts), 29)
                 maximum_per_bot = (
                     4 + 2 * int(math.ceil(
@@ -8538,118 +8682,48 @@ class BotRuntimeTests(unittest.TestCase):
                           int(target['network_id'])))
             return True
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 HoldAdapter(command),
             direction_probe=lambda *unused: {
                 'clear': True, 'collision': False, 'slope': 0.0},
-            visibility_probe=visibility,
+            sees=visibility,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph(),
             control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.battle_start(dict(self.start, bots=roster))
-
-        for frame_index in range(30):
-            frame[0] = frame_index
-            runtime.update(
-                self.module.WORKER_CONTROL_SECONDS,
-                1.0 + frame_index * self.module.WORKER_CONTROL_SECONDS)
-
-        per_frame = [sum(call[0] == frame_index for call in calls)
-                     for frame_index in range(30)]
-        self.assertLessEqual(
-            max(per_frame), self.module.MAX_VISIBILITY_PROBES_PER_FRAME)
         expected = set(
             (source['id'], target['id'])
             for source in roster for target in roster
             if source['team'] != target['team'])
+
+        def update(frame_index):
+            frame[0] = frame_index
+            runtime.update(
+                self.module.WORKER_CONTROL_SECONDS,
+                1.0 + frame_index * self.module.WORKER_CONTROL_SECONDS)
+        # A ray is cast when the frontier answers a pair, in a later frame
+        # than the one that asked for it. Run until every pair is answered.
+        native_host.until_seen(runtime.sight_owner, update, expected)
+
+        per_frame = [sum(call[0] == frame_index for call in calls)
+                     for frame_index in range(frame[0] + 1)]
+        self.assertLessEqual(
+            max(per_frame), self.module.MAX_VISIBILITY_PROBES_PER_FRAME)
         observed = set((source_id, target_id)
                        for unused_frame, source_id, target_id in calls)
         self.assertEqual(expected, observed)
-        first_service = dict((pair, min(
+        first_answer = dict((pair, min(
             call[0] for call in calls if call[1:] == pair))
             for pair in expected)
-        self.assertLessEqual(max(first_service.values()), 14)
-
-    def test_worker_visibility_prioritizes_selected_new_and_firing_targets(self):
-        command = self._stationary_command()
-        roster = [
-            {'id': 11 + index,
-             'team': 1 if index < 14 else 2,
-             'slot': index if index < 14 else index - 14,
-             'name': 'Priority-%d' % index}
-            for index in range(29)
-        ]
-        calls = []
-
-        class HoldAdapter(_FixedAdapter):
-            def decide(self, state, unused_clear):
-                self.calls.append(state['id'])
-                return dict(self.command)
-
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-            adapter_factory=lambda *unused, **unused_kwargs:
-                HoldAdapter(command),
-            direction_probe=lambda *unused: {
-                'clear': True, 'collision': False, 'slope': 0.0},
-            visibility_probe=lambda source, target, unused_fired=False: (
-                calls.append((int(source['id']),
-                              int(target['network_id']))) or True),
-            firing_lane_probe=lambda *unused: True,
-            ground_probe=lambda *unused: 0.0,
-            physics_ground_probe=lambda *unused: 0.0,
-            spawn_resolver=_spawn_resolver, baked_graph=_graph(),
-            control_seconds=self.module.WORKER_CONTROL_SECONDS)
-        runtime.battle_start(dict(self.start, bots=roster))
-
-        all_pairs = []
-        for source in roster:
-            for target in roster:
-                if source['team'] == target['team']:
-                    continue
-                key = ('bot', source['id'], 'bot', target['id'])
-                runtime._visibility_cache[key] = (0.0, False, 0)
-                all_pairs.append(key)
-        # Put the interesting pairs at the tail of the inherited fair queue;
-        # priority must come from semantics rather than encounter order.
-        runtime._visibility_waiting = list(reversed(all_pairs))
-        fired_target_id = 25
-        new_target_id = 26
-        runtime.states[fired_target_id]['fire_seq'] = 1
-        for key in tuple(runtime._visibility_cache):
-            if key[3] == new_target_id:
-                runtime._visibility_cache.pop(key)
-        selected_target_id = 39
-        runtime._server_orders[11] = {
-            'target_kind': 'bot', 'target_id': selected_target_id,
-            'fire_allowed': False, 'shell_index': 0, 'fire_range': 500.0,
-            'combat_mode': 'engage',
-        }
-        runtime._server_order_tokens[11] = 1
-
-        runtime.update(self.module.WORKER_CONTROL_SECONDS, 10.0)
-
-        observed = set(calls)
-        fired_pairs = set(
-            (source['id'], fired_target_id) for source in roster
-            if source['team'] != runtime.states[fired_target_id]['team'])
-        new_pairs = set(
-            (source['id'], new_target_id) for source in roster
-            if source['team'] != runtime.states[new_target_id]['team'])
-        self.assertTrue(fired_pairs.issubset(observed))
-        self.assertTrue(new_pairs.issubset(observed))
-        self.assertIn((11, selected_target_id), observed)
-        self.assertLessEqual(
-            len(calls), self.module.MAX_VISIBILITY_PROBES_PER_FRAME)
-        diagnostics = runtime.diagnostic_totals()
-        self.assertEqual(1, diagnostics['visibility_selected_services'])
-        self.assertEqual(14, diagnostics['visibility_fire_services'])
-        self.assertEqual(14, diagnostics['visibility_new_services'])
-        self.assertEqual(19, diagnostics['visibility_ordinary_services'])
+        # The fair schedule first asks for every pair within 14 frames. The
+        # source's next decisions collect the answer; a pair still pending
+        # once its job is 0.75 s old is prepared afresh at the next one, so
+        # an answer lags its request by at most nine 0.1 s frames.
+        self.assertLessEqual(max(first_answer.values()), 14 + 9)
 
     def test_worker_visibility_services_human_observers_before_bot_roster(self):
         command = self._stationary_command()
@@ -8673,33 +8747,32 @@ class BotRuntimeTests(unittest.TestCase):
                 target.get('kind', 'bot'), int(target['network_id'])))
             return True
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 HoldAdapter(command),
             direction_probe=lambda *unused: {
                 'clear': True, 'collision': False, 'slope': 0.0},
-            visibility_probe=visibility,
+            sees=visibility,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph(),
             control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.battle_start(dict(self.start, bots=roster))
+        # Each team stands on one line, 100 m from the other. The rays of
+        # distinct actors end at distinct points, so each names its pair.
         for state in runtime.states.values():
             state.update(
-                x=0.0, y=0.0,
+                x=3.0 * state['slot'], y=0.0,
                 z=0.0 if state['team'] == 1 else 100.0)
         players = _admit_players(
             {'id': 1, 'team': 1, 'alive': True,
              'vehicle': 'ussr:R11_MS-1',
-             'x': 0.0, 'y': 0.0, 'z': 0.0},
+             'x': -3.0, 'y': 0.0, 'z': 0.0},
             {'id': 2, 'team': 2, 'alive': True,
              'vehicle': 'ussr:R11_MS-1',
-             'x': 0.0, 'y': 0.0, 'z': 100.0})
-
-        runtime.update(self.module.WORKER_CONTROL_SECONDS, 1.0,
-                       players=players)
+             'x': -3.0, 'y': 0.0, 'z': 100.0})
 
         expected_human_pairs = set()
         for source in players:
@@ -8710,6 +8783,23 @@ class BotRuntimeTests(unittest.TestCase):
             other = players[1] if source is players[0] else players[0]
             expected_human_pairs.add((
                 'human', source['id'], 'human', other['id']))
+
+        # The first callback asks for the human observers' pairs ahead of
+        # the 29-Bot roster's 420. The frontier answers in a later callback.
+        runtime.update(self.module.WORKER_CONTROL_SECONDS, 1.0,
+                       players=players)
+        self.assertEqual([], calls)
+        # A pair still pending once its job is 0.75 s old is prepared afresh
+        # and answered when next asked, so a callback 0.8 s later answers
+        # exactly the pairs that the first callback asked for.
+        native_host.until_seen(
+            runtime.sight_owner,
+            lambda attempt: runtime.update(
+                self.module.WORKER_CONTROL_SECONDS,
+                1.8 + attempt * self.module.WORKER_CONTROL_SECONDS,
+                players=players),
+            [(pair[1], pair[3]) for pair in expected_human_pairs])
+
         observed_human_pairs = set(
             call for call in calls if call[0] == 'human')
         self.assertEqual(expected_human_pairs, observed_human_pairs)
@@ -8733,13 +8823,13 @@ class BotRuntimeTests(unittest.TestCase):
                 self.calls.append(state['id'])
                 return dict(self.command)
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 HoldAdapter(command),
             direction_probe=lambda *unused: {
                 'clear': True, 'collision': False, 'slope': 0.0},
-            visibility_probe=lambda *unused:
+            sees=lambda *unused:
                 visibility_calls.append(True) or True,
             firing_lane_probe=lambda *unused:
                 lane_calls.append(True) or True,
@@ -8765,171 +8855,6 @@ class BotRuntimeTests(unittest.TestCase):
             len(lane_calls),
             self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
 
-    def test_worker_denied_stale_visibility_uses_only_remembered_pose(self):
-        roster = [
-            {'id': 11, 'team': 1, 'slot': 0, 'name': 'Observer'},
-            {'id': 25, 'team': 2, 'slot': 0, 'name': 'Target'},
-        ]
-        native_calls = []
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-            visibility_probe=lambda *unused: native_calls.append(True) or True,
-            ground_probe=lambda *unused: 0.0,
-            physics_ground_probe=lambda *unused: 0.0,
-            spawn_resolver=_spawn_resolver, baked_graph=_graph(),
-            control_seconds=self.module.WORKER_CONTROL_SECONDS)
-        runtime.battle_start(dict(self.start, bots=roster))
-        source = runtime.states[11]
-        target = runtime.states[25]
-        source.update(x=0.0, y=0.0, z=0.0)
-        target.update(x=0.0, y=0.0, z=200.0, fire_seq=0)
-        view_range_calls = []
-        projection_calls = []
-        original_view_range = runtime._source_view_range
-        original_projection = runtime._target_detection_projection
-        runtime._source_view_range = lambda *args: (
-            view_range_calls.append(True) or original_view_range(*args))
-        runtime._target_detection_projection = lambda *args: (
-            projection_calls.append(True) or original_projection(*args))
-        pair_key = ('bot', 11, 'bot', 25)
-        team_key = (1, 'bot', 25)
-        remembered = {
-            'position': (7.0, 1.0, 9.0),
-            'x': 7.0, 'y': 1.0, 'z': 9.0,
-            'yaw': 0.25, 'speed': 2.0,
-        }
-
-        for fire_edge in (False, True):
-            with self.subTest(fire_edge=fire_edge):
-                target['fire_seq'] = 1 if fire_edge else 0
-                runtime._visibility_cache[pair_key] = (1.0, True, 0)
-                runtime._visible_target_poses[team_key] = dict(remembered)
-                runtime._spot_until[team_key] = 20.0
-                runtime._radio_network.observe(('bot', 11), ('bot', 25),
-                                               9.0, 11.0, remembered)
-                team_spotted = {}
-                runtime._begin_visibility_frame()
-                runtime._visibility_frame['budget'] = 0
-                contacts, lookup = runtime._contacts_for(
-                    source, [], 10.0, team_spotted, {})
-                runtime._finish_visibility_frame()
-
-                self.assertEqual([], native_calls)
-                self.assertEqual([], view_range_calls)
-                self.assertEqual([], projection_calls)
-                self.assertEqual(20.0, runtime._spot_until[team_key])
-                self.assertEqual({}, team_spotted)
-                self.assertEqual(1, len(contacts))
-                self.assertTrue(contacts[0]['visible'])
-                self.assertFalse(contacts[0]['direct_visible'])
-                self.assertFalse(contacts[0]['fresh_visible'])
-                self.assertEqual(remembered['position'],
-                                 contacts[0]['position'])
-                self.assertEqual(remembered['position'],
-                                 lookup[25]['position'])
-
-    def test_deferred_target_motion_restarts_bot_and_human_camouflage_nets(self):
-        probes = []
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(), visibility_probe=lambda source, target, fired=False: (
-                probes.append((target['kind'], target['id'])) or True))
-        source = {
-            'id': 11, 'team': 1, 'alive': True,
-            'x': 0.0, 'y': 0.0, 'z': 0.0, 'speed': 0.0,
-            'view_range': 445.0,
-        }
-        bot = {
-            'id': 25, 'kind': 'bot', 'team': 2, 'alive': True,
-            'x': 0.0, 'y': 0.0, 'z': 400.0, 'speed': 0.0,
-        }
-        # Use the same numeric id so both authority namespaces must reset.
-        human = dict(bot, kind='human')
-        runtime.states = {11: source, 25: bot}
-        profile = _effective_params_snapshot()['spotting']
-        profile.update(
-            has_camouflage_net=True, camouflage_net_delay=3.0,
-            invisibility_moving=(0.0, 1.0),
-            invisibility_still=(0.2, 1.0))
-        profile_calls = []
-
-        def spotting_profile(*unused):
-            profile_calls.append(True)
-            return (0.05, 0.05), 0.1, profile
-
-        runtime._spotting_profile = spotting_profile
-
-        def sample(now, speed, budget):
-            bot['speed'] = human['speed'] = speed
-            runtime._begin_visibility_frame()
-            runtime._visibility_frame['budget'] = budget
-            runtime._prepare_visibility_frame([human], now, False)
-            values = [runtime._visible(source, target, now, {})
-                      for target in (bot, human)]
-            runtime._finish_visibility_frame()
-            return values
-
-        budget = self.module.MAX_VISIBILITY_PROBES_PER_FRAME
-        self.assertEqual([True, True], sample(1.0, 0.0, budget))
-        self.assertEqual([False, False], sample(4.1, 0.0, budget))
-        profiles_before_deferral = len(profile_calls)
-        probes_before_deferral = len(probes)
-
-        # Both pairs are denied before camouflage projection while the live
-        # targets move and stop. The frame sampler must still reset the clock.
-        self.assertEqual([False, False], sample(5.0, 10.0, 0))
-        self.assertEqual([False, False], sample(6.0, 0.0, 0))
-        self.assertEqual(profiles_before_deferral,
-                         len(profile_calls))
-        self.assertEqual(probes_before_deferral, len(probes))
-        self.assertEqual([True, True], sample(6.1, 0.0, budget))
-        self.assertEqual([False, False], sample(9.1, 0.0, budget))
-
-    def test_worker_visibility_diagnostics_measure_queue_debt(self):
-        command = self._stationary_command()
-        roster = [
-            {'id': 11 + index,
-             'team': 1 if index < 14 else 2,
-             'slot': index if index < 14 else index - 14,
-             'name': 'Debt-%d' % index}
-            for index in range(29)
-        ]
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-            adapter_factory=lambda *unused, **unused_kwargs:
-                _FixedAdapter(command),
-            direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
-            ground_probe=lambda *unused: 0.0,
-            physics_ground_probe=lambda *unused: 0.0,
-            spawn_resolver=_spawn_resolver, baked_graph=_graph(),
-            control_seconds=self.module.WORKER_CONTROL_SECONDS)
-        runtime.battle_start(dict(self.start, bots=roster))
-
-        runtime.update(self.module.WORKER_CONTROL_SECONDS, 10.0)
-        first = runtime.diagnostic_totals()
-        expected_pairs = 14 * 15 * 2
-        self.assertEqual(
-            self.module.MAX_VISIBILITY_PROBES_PER_FRAME,
-            first['visibility_admitted'])
-        self.assertEqual(first['visibility_admitted'],
-                         first['visibility_completed'])
-        self.assertEqual(expected_pairs - first['visibility_completed'],
-                         first['visibility_queue_depth'])
-        self.assertEqual(first['visibility_queue_depth'],
-                         first['visibility_deferred'])
-        self.assertEqual(first['visibility_queue_depth'],
-                         first['visibility_queue_max_depth'])
-        self.assertEqual(0, first['visibility_oldest_stale_age_ms'])
-        self.assertEqual(first['visibility_admitted'],
-                         first['visibility_new_services'])
-
-        runtime.update(self.module.WORKER_CONTROL_SECONDS, 10.1)
-        second = runtime.diagnostic_totals()
-        self.assertGreaterEqual(second['visibility_oldest_stale_age_ms'], 99)
-        self.assertGreaterEqual(
-            second['visibility_oldest_stale_max_age_ms'],
-            second['visibility_oldest_stale_age_ms'])
-
     def test_full_roster_publication_projects_each_internal_state_once(self):
         roster = [
             {'id': 11 + index,
@@ -8938,7 +8863,7 @@ class BotRuntimeTests(unittest.TestCase):
              'name': 'Projection-%02d' % index}
             for index in range(29)
         ]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -9050,7 +8975,7 @@ class BotRuntimeTests(unittest.TestCase):
              'name': 'Projection-%02d' % index}
             for index in range(4)
         ]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -9062,7 +8987,7 @@ class BotRuntimeTests(unittest.TestCase):
         return runtime
 
     def test_contact_resolution_uses_the_banked_global_simulation_step(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -9080,10 +9005,13 @@ class BotRuntimeTests(unittest.TestCase):
         for frame in range(5):
             runtime.update(dt, 1.0 + (frame + 1) * dt)
 
-        self.assertEqual(2, len(contact_steps))
-        self.assertAlmostEqual(dt, contact_steps[0])
-        self.assertAlmostEqual(4.0 * dt, contact_steps[1])
-        self.assertAlmostEqual(5.0 * dt, sum(contact_steps))
+        # Four 120 FPS frames bank one 30 Hz control period, which the
+        # contact solver receives as one step; the fifth frame stays banked.
+        self.assertEqual(1, len(contact_steps))
+        self.assertAlmostEqual(4.0 * dt, contact_steps[0])
+        self.assertAlmostEqual(dt, runtime._accumulator)
+        self.assertAlmostEqual(
+            5.0 * dt, sum(contact_steps) + runtime._accumulator)
 
     def test_banked_ticks_preserve_motion_reload_and_vertical_time(self):
         command = dict(self._stationary_command())
@@ -9101,7 +9029,7 @@ class BotRuntimeTests(unittest.TestCase):
         try:
             results = {}
             for fps in (20, 30, 60, 120):
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1,
                     **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
@@ -9183,14 +9111,13 @@ class BotRuntimeTests(unittest.TestCase):
                     return ({'source_id': source['id'],
                              'target_id': target['network_id']},)
 
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1,
                     **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                         command),
                     direction_probe=lambda *unused: {
                         'clear': True, 'slope': 0.0},
-                    visibility_probe=lambda *unused: True,
                     firing_lane_probe=lambda *unused: True,
                     ground_probe=lambda *unused: 0.0,
                     physics_ground_probe=lambda *unused: 0.0,
@@ -9199,15 +9126,43 @@ class BotRuntimeTests(unittest.TestCase):
                 runtime.battle_start(dict(self.start, bots=roster))
 
                 observations = []
+                stepped_frames = []
+                seen_frame = []
+                pairs = [(state['id'], 1) for state in roster]
                 dt = 1.0 / float(fps)
-                for frame in range(int(fps * 2.5) + 1):
+
+                def update(frame):
                     frame_number[0] = frame
                     outgoing = runtime.update(
                         dt, 1.0 + frame * dt, players=[player])
+                    if runtime._last_update_control_steps:
+                        stepped_frames.append(frame)
+                    if not seen_frame and set(pairs) <= set(
+                            runtime.sight_owner.rays):
+                        seen_frame.append(frame)
                     published = [
                         message for message in outgoing
                         if message.get('type') == 'bot_observation']
                     observations.extend(published)
+
+                def batches_published(unused_outgoing):
+                    return len(calls) >= 7 and sum(
+                        len(observation['affordances'])
+                        for observation in observations) >= 6
+                # Cover jobs need their target in view, so the first
+                # authority tick collects none. Every Bot's pair is answered
+                # before the next one-hertz cover refresh comes due: a pair
+                # still pending once its job is 0.75 s old is prepared
+                # afresh and answered at the Bot's next decision.
+                native_host.until_seen(
+                    runtime.sight_owner, update, pairs,
+                    batches_published, seconds=30.0)
+                first_tick = 1.0 + stepped_frames[0] * dt
+                first_refresh = next(
+                    frame for frame in stepped_frames
+                    if 1.0 + frame * dt >=
+                    first_tick + self.module.COVER_REFRESH_SECONDS)
+                self.assertLess(seen_frame[0], first_refresh)
 
                 self.assertGreaterEqual(len(observations), 6)
                 # Visibility publishes independently at 0.40 seconds. Cover
@@ -9231,11 +9186,13 @@ class BotRuntimeTests(unittest.TestCase):
                 self.assertEqual(1, max(frame_counts.values()))
                 self.assertGreaterEqual(len(calls), 7)
 
-                # Every cover batch remains phased through half of its own
+                # Every cover batch starts on the first authority tick (the
+                # first frame that completes a control period) of its cover
+                # refresh and remains phased through half of its own
                 # one-second tactical window.
                 first_offsets = [value[2] for value in calls[:3]]
-                self.assertEqual(0.0, first_offsets[0])
-                self.assertLess(first_offsets[-1],
+                self.assertEqual(first_refresh, calls[0][0])
+                self.assertLess(first_offsets[-1] - first_offsets[0],
                                 self.module.COVER_JOB_WINDOW_SECONDS + 1e-9)
 
     def test_cached_motion_probe_has_explicit_corridor_safety_bounds(self):
@@ -9265,7 +9222,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertFalse(covers({'maximum_distance': 4.0}, None))
 
     def test_pending_generic_corridor_reserves_the_hull_leading_edge(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
 
         def install(yaw):
             runtime._motion_probe_cache[11] = {
@@ -9302,7 +9259,7 @@ class BotRuntimeTests(unittest.TestCase):
             now=10.0, dt=0.04))
 
     def test_typed_world_receipt_contains_only_the_actual_motion_step(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime._motion_probe_cache[11] = {
             'result': {
                 'clear': True, 'collision': False, 'slope': 0.0,
@@ -9332,7 +9289,7 @@ class BotRuntimeTests(unittest.TestCase):
         }, (0.0, 0.0, 0.0), 0.0, 0.0, 0.04))
 
     def test_typed_world_receipt_rejects_pose_heading_expiry_and_defer(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         cached = {
             'result': {
                 'clear': True, 'collision': False, 'slope': 0.0,
@@ -9394,7 +9351,7 @@ class BotRuntimeTests(unittest.TestCase):
         direction_calls = []
         receipt_calls = []
 
-        def receipt(position, yaw, speed, unused_descriptor):
+        def receipt(position, yaw, speed, unused_descriptor, *unused_args):
             receipt_calls.append((tuple(position), yaw, speed))
             return {
                 'distance': 15.0, 'half_width': 1.6, 'leading': 3.5,
@@ -9402,7 +9359,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'direction': -1 if float(speed) < 0.0 else 1,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: direction_calls.append(1) or {
@@ -9453,7 +9410,7 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'drive', 'movement_intent': True,
         }
         calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: calls.append(1) or {
@@ -9492,7 +9449,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertLessEqual(len(calls), decisions + 2)
 
     def test_typed_receipt_owns_origin_yaw_and_direction_over_cache_key(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         receipt = {
             'distance': 8.0, 'half_width': 1.6, 'leading': 3.5,
             'origin': (0.0, 0.0, 0.0), 'yaw': 0.0, 'direction': 1,
@@ -9523,7 +9480,7 @@ class BotRuntimeTests(unittest.TestCase):
             now=1.09, dt=0.04))
 
     def test_reverse_typed_receipt_reuses_exact_travel_yaw(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime._motion_probe_cache[11] = {
             'result': {
                 'clear': True, 'collision': False, 'slope': 0.0,
@@ -9567,7 +9524,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_settled_full_roster_keeps_slope_without_periodic_motion_probes(self):
         command = self._stationary_command()
         calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: calls.append(1) or {
@@ -9607,7 +9564,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_full_roster_visual_slope_targets_rotate_under_frame_budget(self):
         ground_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -9656,7 +9613,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 20.0),
             'recovery_mode': 'reverse_turn', 'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -9684,7 +9641,7 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 20.0),
             'recovery_mode': 'drive', 'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -9713,26 +9670,31 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (100.0, 0.0, 0.0),
             'recovery_mode': 'drive', 'movement_intent': True,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 turret_yaw_limits=(-0.1, 0.1))),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
         runtime.battle_start(self.start)
         runtime.states[11].update(yaw=0.0, speed=8.0, grounded_once=True)
+        players = [
+            {'id': 2, 'team': 1, 'alive': True,
+             'x': 100.0, 'y': 0.5, 'z': 0.0,
+             'effective_params': _effective_params_snapshot()}]
 
         original = self.module.vehicle_physics.longitudinal_step
         with mock.patch.object(self.module.vehicle_physics,
                                'longitudinal_step', wraps=original) as step:
-            state = bot_state_rows.bots(runtime.update(.04, 1.0, players=[
-                {'id': 2, 'team': 1, 'alive': True,
-                 'x': 100.0, 'y': 0.5, 'z': 0.0,
-                 'effective_params': _effective_params_snapshot()}
-            ])[0])[0]
+            def update(attempt):
+                # The asserted tick is the first one that sees the target.
+                step.reset_mock()
+                return runtime.update(.04, 1.0 + .04 * attempt,
+                                      players=players)
+            state = bot_state_rows.bots(native_host.until_seen(
+                runtime.sight_owner, update, [(11, 2)])[0])[0]
 
         motion = [call.args for call in step.call_args_list if call.args[5] == .04]
         self.assertTrue(motion)
@@ -9760,24 +9722,43 @@ class BotRuntimeTests(unittest.TestCase):
                     'move_position': (100.0, 0.0, 0.0),
                     'recovery_mode': 'drive', 'movement_intent': True,
                 }
-                runtime = self.module.BotRuntime(
+                hold = self._stationary_command()
+
+                class ThreatAdapter(_FixedAdapter):
+                    # The hull waits at rest, at this yaw, until a decision
+                    # first sees the threat; that decision gets the order.
+                    def decide(self, state, clear):
+                        if any(contact.get('visible')
+                               for contact in state.get('contacts') or ()):
+                            return super().decide(state, clear)
+                        self.calls.append((state, clear(state['yaw'])))
+                        return dict(hold)
+
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                         turret_yaw_limits=(-0.1, 0.1))),
-                    adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
+                    adapter_factory=lambda *unused, **kwargs: ThreatAdapter(command),
                     direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-                    visibility_probe=lambda *unused: True,
                     ground_probe=lambda *unused: 0.0,
                     physics_ground_probe=lambda *unused: 0.0,
                     spawn_resolver=_spawn_resolver, baked_graph=_graph())
                 runtime.battle_start(self.start)
                 runtime.states[11].update(yaw=yaw, speed=0.0, grounded_once=True)
-
-                state = bot_state_rows.bots(runtime.update(.04, 1.0, players=[
+                players = [
                     {'id': 2, 'team': 1, 'alive': True,
                      'x': -100.0, 'y': 0.5, 'z': 0.0,
-                     'effective_params': _effective_params_snapshot()}
-                ])[0])[0]
+                     'effective_params': _effective_params_snapshot()}]
+                yaws = []
 
+                def update(attempt):
+                    # The asserted tick is the first one that sees the threat.
+                    yaws.append(runtime.states[11]['yaw'])
+                    return runtime.update(.04, 1.0 + .04 * attempt,
+                                          players=players)
+                state = bot_state_rows.bots(native_host.until_seen(
+                    runtime.sight_owner, update, [(11, 2)])[0])[0]
+
+                self.assertEqual([yaw] * len(yaws), yaws)
                 self.assertEqual(-1 if rear else 1, state['rotation_dir'])
                 if rear:
                     self.assertLess(runtime.states[11]['yaw'], yaw)
@@ -9787,7 +9768,7 @@ class BotRuntimeTests(unittest.TestCase):
                 self.assertEqual(0, state['fire_seq'])
 
     def test_no_target_gun_follows_hull_and_rests_horizontally(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -9807,7 +9788,7 @@ class BotRuntimeTests(unittest.TestCase):
             AssertionError('no-target rest requested a shot origin'))
         try:
             desired_yaw, horizontal = runtime._update_gun_aim(
-                state, command, None, .20)
+                state, command, None, .20, {})
         finally:
             runtime._exact_shot_origin = original_origin
 
@@ -9818,7 +9799,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertFalse(state['gun_aligned'])
 
     def test_no_target_rest_follows_hull_turns_and_pi_seam(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -9831,7 +9812,7 @@ class BotRuntimeTests(unittest.TestCase):
             state.update(yaw=yaw, turret_yaw=.65, aim_yaw=0.)
             for unused in range(50):
                 desired, horizontal = runtime._update_gun_aim(
-                    state, command, None, .20)
+                    state, command, None, .20, {})
             self.assertAlmostEqual(yaw, desired)
             self.assertAlmostEqual(0., state['turret_yaw'], places=6)
             self.assertEqual(0., horizontal)
@@ -9845,7 +9826,7 @@ class BotRuntimeTests(unittest.TestCase):
         try:
             state.update(turret_yaw=.65, pitch=.20, roll=.15)
             for unused in range(50):
-                runtime._update_gun_aim(state, command, None, .20)
+                runtime._update_gun_aim(state, command, None, .20, {})
             self.assertAlmostEqual(0., state['turret_yaw'], places=6)
             self.assertAlmostEqual(-.10,
                                    state['_diagnostic_aim_intent']['gun_pitch'])
@@ -9853,7 +9834,7 @@ class BotRuntimeTests(unittest.TestCase):
             runtime._local_gun_angles_for_world = original
 
     def test_point_blank_target_tracks_its_live_world_bearing(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -9872,7 +9853,7 @@ class BotRuntimeTests(unittest.TestCase):
         runtime._exact_shot_origin = lambda *unused: (0.0, 1.0, 0.0)
 
         desired_yaw, horizontal = runtime._update_gun_aim(
-            state, command, target, .05)
+            state, command, target, .05, {})
 
         self.assertAlmostEqual(math.pi/2, desired_yaw, places=9)
         self.assertAlmostEqual(1.0, horizontal, places=9)
@@ -9894,11 +9875,10 @@ class BotRuntimeTests(unittest.TestCase):
             calls.append(int(source['id']))
             return (source['x'], source['y'] + 1.0, source['z'])
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             direct_launch_origin_probe=origin,
             ground_probe=lambda *unused: 0.0,
@@ -9914,7 +9894,11 @@ class BotRuntimeTests(unittest.TestCase):
             'x': 0.0, 'y': 1.0, 'z': 100.0,
         })
 
-        runtime.update(.04, 1.0, players=[player])
+        def update(attempt):
+            # Count the muzzle reads of the tick that first sees the target.
+            del calls[:]
+            runtime.update(.04, 1.0 + .04 * attempt, players=[player])
+        native_host.until_seen(runtime.sight_owner, update, [(11, 2)])
 
         self.assertEqual([11], calls)
 
@@ -9937,11 +9921,10 @@ class BotRuntimeTests(unittest.TestCase):
             origins.append(int(source['id']))
             return (source['x'], source['y'] + 1.0, source['z'])
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             direct_launch_origin_probe=origin,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -9968,10 +9951,18 @@ class BotRuntimeTests(unittest.TestCase):
             'id': 2, 'team': 1, 'alive': True,
             'x': 0.0, 'y': 1.0, 'z': 0.0,
         })
+        frames = []
+
+        def update(attempt):
+            frames.append(1.0 + (attempt + 1) / 60.0)
+            runtime.update(1.0 / 60.0, frames[-1], players=[player])
+        # Measure one second once the Bot has its target in view.
+        native_host.until_seen(runtime.sight_owner, update, [(11, 2)])
+        del solves[:], aims[:], origins[:]
 
         for frame in range(60):
             runtime.update(
-                1.0 / 60.0, 1.0 + (frame + 1) / 60.0,
+                1.0 / 60.0, frames[-1] + (frame + 1) / 60.0,
                 players=[player])
 
         self.assertEqual(30, len(aims))
@@ -9983,7 +9974,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual({11}, set(origins))
 
     def test_target_solution_cache_invalidates_and_burst_forces_freshness(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         descriptor = _combat_descriptor()
         state = {'id': 11, 'fire_seq': 0,
                  'siege_state': self.module.siege_mechanics.DISABLED}
@@ -10032,12 +10023,11 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.01, clip=(1,))),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             direct_launch_origin_probe=lambda source, *unused: (
                 source['x'], source['y'] + 1.0, source['z']),
@@ -10123,12 +10113,11 @@ class BotRuntimeTests(unittest.TestCase):
         }
 
     def _gunnery_runtime(self, command, round_id=None, **start_overrides):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 gun_speed=2.5)),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -10196,10 +10185,10 @@ class BotRuntimeTests(unittest.TestCase):
         raw['fitting'] = bot_fittings.canonical(dict(schema=1, vehicle=raw['vehicle'],
             tier=raw['skill'], crew_level=plan['crew'], descriptor=base64.b64encode(b'native fitting').decode(),
             devices=plan['devices'], directive=plan['directive'], style=plan['style']))
-        server = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
-        server.players[1] = Player(1, _CaptureSocket(), ('127.0.0.1', 1), team=1, slot=0)
+        server.players[1] = Player(1, _CaptureSocket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster = [dict(id=raw['id'],team=raw['team'],slot=raw['slot'],name='Bot')]
         message = dict(round_id=server.round_id,bots=[raw])
@@ -10234,11 +10223,11 @@ class BotRuntimeTests(unittest.TestCase):
     def test_the_server_manifest_keeps_only_a_supported_published_tier(self):
         manifest = self.runtime.battle_start(
             dict(self.start, bot_skill_mode='brutal'))[0]
-        server = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.players[1] = Player(
-            1, _CaptureSocket(), ('127.0.0.1', 1), team=1, slot=0)
+            1, _CaptureSocket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster = [
             {'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot'}]
@@ -10320,7 +10309,12 @@ class BotRuntimeTests(unittest.TestCase):
                 runtime = self._gunnery_runtime(
                     command, round_id=round_id,
                     bot_lineup=[{'team': 2, 'slot': 0, 'skill': skill}])
-                runtime.update(0.20, 1.0, players=[player])
+                # The first solution follows the decision that sees the target.
+                native_host.until_seen(
+                    runtime.sight_owner,
+                    lambda attempt: runtime.update(
+                        0.20, 1.0 + 0.20 * attempt, players=[player]),
+                    [(11, 2)])
                 aim = runtime._ballistic_solution_cache[11][2]['aim_position']
                 offsets[skill].append(math.sqrt(
                     (aim[0] - 0.0) ** 2 + (aim[2] - 100.0) ** 2))
@@ -10471,12 +10465,11 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 gun_speed=0.25)),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=firing_lane,
             artillery_launch_probe=lambda *unused: (_ for _ in ()).throw(
                 AssertionError('ordinary tank requested SPG proof')),
@@ -10494,10 +10487,21 @@ class BotRuntimeTests(unittest.TestCase):
         player = {'id': 2, 'team': 1, 'alive': True,
                   'x': 0.0, 'y': 10.5, 'z': 100.0}
         player = _admit_player(player)
+        gun = runtime._gun_states[11]
+        frames = []
+
+        def acquire(attempt):
+            # The gun's opening reload starts on the tick that first sees
+            # the target: hold it at its start until the sight answers.
+            gun.elapsed = 0.0
+            frames.append(1.0 + .20 * attempt)
+            return runtime.update(.20, frames[-1], players=[player])
 
         # The gun first slews to the visible elevated target; it cannot fire
         # merely because the strategic order says fire_allowed.
-        first = bot_state_rows.bots(runtime.update(.20, 1.0, players=[player])[0])[0]
+        first = bot_state_rows.bots(native_host.until_seen(
+            runtime.sight_owner, acquire, [(11, 2)])[0])[0]
+        acquired = frames[-1]
         self.assertEqual(0, first['fire_seq'])
         self.assertNotIn('shot_yaw', first)
         self.assertNotIn('shot_pitch', first)
@@ -10505,13 +10509,15 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertFalse(runtime.states[11]['gun_aligned'])
 
         # The second slew tick aligns, but the full reload is not complete.
-        aligned = bot_state_rows.bots(runtime.update(.20, 1.2, players=[player])[0])[0]
+        aligned = bot_state_rows.bots(runtime.update(
+            .20, acquired + .20, players=[player])[0])[0]
         self.assertEqual(0, aligned['fire_seq'])
         self.assertTrue(runtime.states[11]['gun_aligned'])
         self.assertEqual(0, len(lane_probes))
 
         # Once aligned and reloaded, a fresh static-lane probe still blocks.
-        blocked = bot_state_rows.bots(runtime.update(.11, 1.31, players=[player])[0])[0]
+        blocked = bot_state_rows.bots(runtime.update(
+            .11, acquired + .31, players=[player])[0])[0]
         self.assertEqual(0, blocked['fire_seq'])
         self.assertNotIn('shot_yaw', blocked)
         self.assertNotIn('shot_pitch', blocked)
@@ -10520,7 +10526,8 @@ class BotRuntimeTests(unittest.TestCase):
 
         # The next fresh lane is clear. The emitted shot angles are the actual
         # dispersed barrel ray and the clip selects the intra-clip delay.
-        fired = bot_state_rows.bots(runtime.update(.20, 1.52, players=[player])[0])[0]
+        fired = bot_state_rows.bots(runtime.update(
+            .20, acquired + .52, players=[player])[0])[0]
         self.assertEqual(1, fired['fire_seq'])
         self.assertIn('shot_yaw', fired)
         self.assertIn('shot_pitch', fired)
@@ -10535,15 +10542,16 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(1, runtime.states[11]['clip'])
         self.assertAlmostEqual(0.2, runtime.states[11]['reload_duration'])
 
-        runtime.update(.20, 1.72, players=[player])
-        second = bot_state_rows.bots(runtime.update(.11, 1.83, players=[player])[0])[0]
+        runtime.update(.20, acquired + .72, players=[player])
+        second = bot_state_rows.bots(runtime.update(
+            .11, acquired + .83, players=[player])[0])[0]
         self.assertEqual(2, second['fire_seq'])
         self.assertEqual(0, runtime.states[11]['clip'])
         full_reload = runtime._gun_states[11].reload_full
         self.assertAlmostEqual(
             full_reload, runtime.states[11]['reload_duration'])
 
-        now = 1.83
+        now = acquired + .83
         for fraction in (0.4, 0.4):
             step = full_reload * fraction
             now += step
@@ -10559,7 +10567,8 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_ballistic_aim_leads_a_moving_target_and_matches_barrel_pitch(self):
         descriptor = _combat_descriptor()
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        native_host.open_simulation(self, runtime)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
             'profile': {'class_tag': 'mediumTank'},
@@ -10581,8 +10590,9 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_selected_part_aim_is_led_and_missing_geometry_blocks_solution(self):
         selection = [{'aim_position': (0.0, 3.0, 300.0), 'aim_token': ('turret',)}]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), direct_aim_point_probe=lambda *unused: selection[0])
+        native_host.open_simulation(self, runtime)
         state = {'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0}
         target = {'position': (0.0, 0.0, 300.0),
                   'yaw': math.pi * 0.5, 'speed': 20.0}
@@ -10620,12 +10630,11 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.01, clip=(1,))),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lane,
             direct_aim_point_probe=lambda *unused: selection[0],
             ground_probe=lambda *unused: 0.0,
@@ -10660,7 +10669,7 @@ class BotRuntimeTests(unittest.TestCase):
             'profile': {'class_tag': 'SPG'},
         }
         calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), ballistic_solution_probe=lambda *args: calls.append(args) or {
                 'aim_position': (0.0, 1.0, 500.0),
                 'yaw': 0.0, 'pitch': -0.10, 'flight_time': 0.5,
@@ -10673,13 +10682,13 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual('low', solution['arc'])
         self.assertEqual(-0.10, solution['pitch'])
         self.assertEqual(1, len(calls))
-        blocked = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        blocked = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.assertIsNone(blocked._ballistic_solution(
             state, target, descriptor, 0, 2.0))
 
     def test_invalid_spg_solution_cannot_be_clamped_into_a_fake_hit(self):
         descriptor = _combat_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), ballistic_solution_probe=lambda *unused: {
                 'aim_position': (0.0, 1.0, 500.0),
                 'yaw': 0.0, 'pitch': -1.2, 'flight_time': 3.0,
@@ -10695,7 +10704,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_spg_solution_beyond_projectile_lifetime_is_rejected(self):
         descriptor = _combat_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), ballistic_solution_probe=lambda *unused: {
                 'aim_position': (0.0, 1.0, 500.0),
                 'yaw': 0.0, 'pitch': -0.1, 'flight_time': 20.001,
@@ -10749,8 +10758,10 @@ class BotRuntimeTests(unittest.TestCase):
                 target['position'][2] - velocity[2] * flight_time,
             )
             receipt = {
-                'proof_key': ('exact', fire_seq, muzzle,
-                              shot_yaw, shot_pitch),
+                'proof_key': _launch_proof_key(
+                    state, target, shell_index, fire_seq, muzzle,
+                    shot_yaw, shot_pitch, speed, 10.0, 5000.0,
+                    flight_time),
                 'fire_seq': fire_seq, 'shell_index': shell_index,
                 'origin': muzzle,
                 'velocity': velocity,
@@ -10761,11 +10772,10 @@ class BotRuntimeTests(unittest.TestCase):
             proofs.append(receipt)
             return receipt
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ballistic_solution_probe=lambda *unused: {
                 'aim_position': (0.0, 1.0, 100.0),
@@ -10794,12 +10804,21 @@ class BotRuntimeTests(unittest.TestCase):
         }
         player = _admit_player(player)
 
-        # The first callback acquires the target; the second is long enough
-        # for the gunner to spend its tier reaction.  The SPG is stationary,
-        # so its aiming circle is already converged.
-        runtime.update(0.04, 1.0, players=[player])
+        # The first callback that sees the target acquires it; the next two
+        # spend the gunner's tier reaction. A callback refreshes control
+        # once, so the trigger is next pulled 0.40 later. The SPG is
+        # stationary, so its aiming circle is already converged.
+        frames = []
+
+        def acquire(attempt):
+            frames.append(1.0 + 0.04 * attempt)
+            runtime.update(0.04, frames[-1], players=[player])
+        native_host.until_seen(runtime.sight_owner, acquire, [(11, 2)])
+        self.assertEqual([], calls)
+        acquired = frames[-1]
+        runtime.update(0.20, acquired + 0.20, players=[player])
         pending = bot_state_rows.bots(runtime.update(
-            0.40, 1.40, players=[player])[0])[0]
+            0.20, acquired + 0.40, players=[player])[0])[0]
         self.assertEqual(0, pending['fire_seq'])
         self.assertEqual((1, 1), (
             pending['shell_index'], pending['next_shell_index']))
@@ -10807,7 +10826,8 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(1, calls[0][3])
         self.assertEqual(1, calls[0][2])
 
-        fired_message = runtime.update(0.04, 1.44, players=[player])[0]
+        fired_message = runtime.update(
+            0.04, acquired + 0.44, players=[player])[0]
         fired = bot_state_rows.bots(fired_message)[0]
         launch = fired_message['launches'][0]
         self.assertEqual(1, fired['fire_seq'])
@@ -10824,9 +10844,10 @@ class BotRuntimeTests(unittest.TestCase):
     def test_spg_final_proof_waits_for_exact_nominal_alignment(self):
         descriptor = bot_descriptor_resolvers.fitted(_combat_descriptor(dispersion=0.03))
         calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), artillery_launch_probe=lambda *args: calls.append(args))
         runtime.round_id = 7
+        native_host.open_simulation(self, runtime)
         gun_state = self.module._BotGunState(descriptor)
         state = {
             'id': 11, 'fire_seq': 0, 'aim_yaw': 0.000001,
@@ -10859,7 +10880,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_spg_malformed_final_proof_fails_closed(self):
         descriptor = _combat_descriptor(dispersion=0.03)
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         receipt = {
             'proof_key': ('exact',),
             'fire_seq': 'not-an-integer', 'shell_index': 0,
@@ -10885,7 +10906,9 @@ class BotRuntimeTests(unittest.TestCase):
             speed = 1000.0
             horizontal = math.cos(shot_pitch)
             return {
-                'proof_key': ('exact-world-path', fire_seq),
+                'proof_key': _launch_proof_key(
+                    state, target, shell_index, fire_seq, (25.0, 6.0, 0.0),
+                    shot_yaw, shot_pitch, speed, 10.0, 5000.0, flight_time),
                 'fire_seq': fire_seq, 'shell_index': shell_index,
                 # This origin deliberately puts the proved parabola far to the
                 # right of the target. The world proof is still legal: random
@@ -10900,7 +10923,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'max_time_ms': 20000, 'flight_time': flight_time,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), artillery_launch_probe=final_proof)
         runtime.round_id = 7
         gun_state = self.module._BotGunState(descriptor)
@@ -10912,6 +10935,10 @@ class BotRuntimeTests(unittest.TestCase):
             'critical': {}, 'profile': {'class_tag': 'SPG'},
             'shell_index': 0,
         }
+        _install_weapon_states(
+            self.module, runtime, state, descriptor, gun_state)
+        native_host.open_simulation(self, runtime)
+        gun_state = runtime._gun_states[11]
         target = {
             'kind': 'human', 'network_id': 2, 'alive': True,
             'position': (0.0, 0.0, 100.0),
@@ -10936,7 +10963,6 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertGreater(abs(terminal_x - target['position'][0]), 20.0)
         self.assertNotIn('compensation_offset', receipt)
 
-        _install_weapon_states(self.module, runtime, state, descriptor)
         self.assertTrue(runtime._fire(
             state, gun_state, 1.0, descriptor, launch_receipt=receipt))
         self.assertEqual(1, state['fire_seq'])
@@ -10959,7 +10985,7 @@ class BotRuntimeTests(unittest.TestCase):
             'yaw': 0.08, 'pitch': -0.12,
             'flight_time': 0.6, 'arc': 'low',
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(),
             ballistic_solution_probe=lambda *unused: (
                 strategic_calls.append(True) or fresh),
@@ -10967,6 +10993,7 @@ class BotRuntimeTests(unittest.TestCase):
                 launch_calls.append(args) or None),
             artillery_launch_cancel=lambda source: cancel_calls.append(source))
         runtime.round_id = 9
+        native_host.open_simulation(self, runtime)
         gun_state = self.module._BotGunState(descriptor)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
@@ -11015,10 +11042,11 @@ class BotRuntimeTests(unittest.TestCase):
     def test_spg_pending_intent_invalidates_on_shell_seq_pose_and_deadline(self):
         descriptor = bot_descriptor_resolvers.fitted(_combat_descriptor(dispersion=0.03))
         cancelled = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), artillery_launch_probe=lambda *unused: None,
             artillery_launch_cancel=lambda source: cancelled.append(source))
         runtime.round_id = 10
+        native_host.open_simulation(self, runtime)
         gun_state = self.module._BotGunState(descriptor)
         base_state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
@@ -11068,10 +11096,11 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor = bot_descriptor_resolvers.fitted(_combat_descriptor(dispersion=0.03))
         cancelled = []
         launches = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), artillery_launch_probe=lambda *args: launches.append(args),
             artillery_launch_cancel=lambda source: cancelled.append(source))
         runtime.round_id = 12
+        native_host.open_simulation(self, runtime)
         gun_state = self.module._BotGunState(descriptor)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
@@ -11107,10 +11136,11 @@ class BotRuntimeTests(unittest.TestCase):
     def test_spg_reproof_attempts_never_extend_absolute_lifetime(self):
         descriptor = bot_descriptor_resolvers.fitted(_combat_descriptor(dispersion=0.03))
         cancelled = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), artillery_launch_probe=lambda *unused: None,
             artillery_launch_cancel=lambda source: cancelled.append(source))
         runtime.round_id = 12
+        native_host.open_simulation(self, runtime)
         gun_state = self.module._BotGunState(descriptor)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
@@ -11158,7 +11188,9 @@ class BotRuntimeTests(unittest.TestCase):
             speed = 1000.0
             horizontal = math.cos(shot_pitch)
             return {
-                'proof_key': ('exact-world-path', len(calls), fire_seq),
+                'proof_key': _launch_proof_key(
+                    state, target, shell_index, fire_seq, (25.0, 6.0, 0.0),
+                    shot_yaw, shot_pitch, speed, 10.0, 5000.0, flight_time),
                 'fire_seq': fire_seq, 'shell_index': shell_index,
                 # The origin preserves a large natural random miss. Aim
                 # staleness is evaluated from the undispersed solution only.
@@ -11172,7 +11204,7 @@ class BotRuntimeTests(unittest.TestCase):
                 'max_time_ms': 20000, 'flight_time': flight_time,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), artillery_launch_probe=exact_world_proof)
         runtime.round_id = 17
         gun_state = self.module._BotGunState(descriptor)
@@ -11183,6 +11215,11 @@ class BotRuntimeTests(unittest.TestCase):
             'gun_aligned': True, 'fire_seq': 0, 'speed': 0.0,
             'critical': {}, 'profile': {'class_tag': 'SPG'},
         }
+        _install_weapon_states(
+            self.module, runtime, state, descriptor, gun_state)
+        native_host.open_simulation(self, runtime)
+        gun_state = runtime._gun_states[11]
+        scatter = runtime._native_simulation.weapons.scattered_angles
         moved_target = {
             'kind': 'human', 'network_id': 2, 'alive': True,
             'position': (10.0, 0.0, 100.0),
@@ -11204,7 +11241,9 @@ class BotRuntimeTests(unittest.TestCase):
             reproof['last_aim_staleness'],
             self.module.ARTILLERY_AIM_STALENESS_METRES)
         self.assertNotIn('compensation_offset', reproof)
-        expected = self.module._dispersed_barrel_angles(
+        # The proof receives the undispersed stale aim, scattered once by the
+        # native law with the frozen sequence's entropy.
+        expected = scatter(
             state['id'], runtime.round_id, 1,
             stale['yaw'], stale['pitch'],
             self.module._effective_shot_dispersion(
@@ -11222,7 +11261,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         self.assertIsNotNone(receipt)
         self.assertEqual([1, 1], [call[0] for call in calls])
-        refreshed_expected = self.module._dispersed_barrel_angles(
+        refreshed_expected = scatter(
             state['id'], runtime.round_id, 1,
             refreshed['yaw'], refreshed['pitch'],
             self.module._effective_shot_dispersion(
@@ -11230,7 +11269,6 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(refreshed_expected, calls[1][1:3])
         self.assertNotIn('compensation_offset', receipt)
         self.assertEqual(0, state['fire_seq'])
-        _install_weapon_states(self.module, runtime, state, descriptor)
         self.assertTrue(runtime._fire(
             state, gun_state, 1.0, descriptor,
             launch_receipt=receipt))
@@ -11256,7 +11294,7 @@ class BotRuntimeTests(unittest.TestCase):
         )
         for name, motion, intended_impact, expected_staleness in cases:
             with self.subTest(name=name):
-                runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
                 state = {
                     'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
                     'yaw': 0.0, 'fire_seq': 0,
@@ -11298,7 +11336,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor = _combat_descriptor(dispersion=0.03)
         for field in ('proof_chords', 'proof_maximum_step'):
             with self.subTest(field=field):
-                runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
                 state = {
                     'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
                     'yaw': 0.0, 'fire_seq': 0,
@@ -11374,7 +11412,7 @@ class BotRuntimeTests(unittest.TestCase):
                         source_id = int(source['id'])
                         proof_calls.append((
                             source_id, fire_seq, shot_yaw, shot_pitch))
-                        expected = self.module._dispersed_barrel_angles(
+                        expected = runtime._native_simulation.weapons.scattered_angles(
                             source_id, 77, fire_seq,
                             source['aim_yaw'], source['gun_pitch'],
                             self.module._effective_shot_dispersion(
@@ -11389,7 +11427,7 @@ class BotRuntimeTests(unittest.TestCase):
                             origin, shot_yaw, shot_pitch, flight_time, now)
                         return receipt
 
-                    runtime = self.module.BotRuntime(
+                    runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                         1, **bot_descriptor_resolvers.resolvers(), ballistic_solution_probe=strategic,
                         artillery_launch_probe=exact_launch,
                         artillery_launch_cancel=controller.cancel_launch)
@@ -11408,6 +11446,11 @@ class BotRuntimeTests(unittest.TestCase):
                         states.append(state)
                         gun = self.module._BotGunState(descriptor)
                         gun.elapsed = 100.0
+                        _install_weapon_states(
+                            self.module, runtime, state, descriptor, gun)
+                    native_host.open_simulation(self, runtime)
+                    for state in states:
+                        gun = runtime._gun_states[state['id']]
                         guns.append(gun)
                         gun_by_id[state['id']] = gun
 
@@ -11465,8 +11508,6 @@ class BotRuntimeTests(unittest.TestCase):
                             self.assertEqual(1, receipt['fire_seq'])
                             self.assertNotIn(
                                 'compensation_offset', receipt)
-                            _install_weapon_states(
-                                self.module, runtime, state, descriptor)
                             self.assertTrue(runtime._fire(
                                 state, gun, 1.0, descriptor,
                                 launch_receipt=receipt))
@@ -11531,7 +11572,7 @@ class BotRuntimeTests(unittest.TestCase):
             source_id = int(source['id'])
             proof_calls.append((
                 source_id, fire_seq, shot_yaw, shot_pitch))
-            expected = self.module._dispersed_barrel_angles(
+            expected = runtime._native_simulation.weapons.scattered_angles(
                 source_id, 5, fire_seq,
                 source['aim_yaw'], source['gun_pitch'],
                 self.module._effective_shot_dispersion(
@@ -11543,7 +11584,7 @@ class BotRuntimeTests(unittest.TestCase):
                 shot_yaw, shot_pitch, flight_time, now)
             return receipt
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), ballistic_solution_probe=strategic,
             artillery_launch_probe=exact_launch,
             artillery_launch_cancel=controller.cancel_launch)
@@ -11562,6 +11603,11 @@ class BotRuntimeTests(unittest.TestCase):
             states.append(state)
             gun = self.module._BotGunState(descriptor)
             gun.elapsed = 100.0
+            _install_weapon_states(
+                self.module, runtime, state, descriptor, gun)
+        native_host.open_simulation(self, runtime)
+        for state in states:
+            gun = runtime._gun_states[state['id']]
             guns.append(gun)
             gun_by_id[state['id']] = gun
 
@@ -11633,7 +11679,6 @@ class BotRuntimeTests(unittest.TestCase):
                     continue
                 self.assertEqual(1, receipt['fire_seq'])
                 self.assertNotIn('compensation_offset', receipt)
-                _install_weapon_states(self.module, runtime, state, descriptor)
                 self.assertTrue(runtime._fire(
                     state, gun, 1.0, descriptor,
                     launch_receipt=receipt))
@@ -11677,41 +11722,26 @@ class BotRuntimeTests(unittest.TestCase):
                     self.assertTrue(all(
                         value >= 1 for value in reproofed.values()))
 
-    def test_bot_dispersion_expands_for_move_hull_and_turret_motion(self):
-        descriptor = _combat_descriptor(dispersion=0.01)
-        descriptor.chassis.shotDispersionFactors = (0.2, 0.4)
-        descriptor.gun.shotDispersionFactors = {
-            'afterShot': 3.0, 'afterShotInBurst': 1.5,
-            'turretRotation': 0.5,
-        }
-        descriptor.gun.aimingTime = 2.0
-        gun_state = self.module._BotGunState(descriptor)
-
-        gun_state.tick_dispersion(
-            0.04, move_speed=5.0, rotation_speed=0.25,
-            turret_speed=0.4)
-
-        self.assertAlmostEqual(
-            gun_state.fully_aimed_dispersion *
-            math.sqrt(1.0 + 1.0 ** 2 + 0.1 ** 2 + 0.2 ** 2),
-            gun_state.dispersion)
-
     def test_bot_first_high_fps_tick_keeps_exact_turret_angular_speed(self):
+        # Bot 11 spawns at (0, 0, 100) facing -z. Its target sits about
+        # 0.1 rad off the hull axis, so the turret traverses in the tick.
         command = {
             'target_yaw': 0.0, 'throttle': 0.0, 'turn': 0.0,
             'shell_index': 0, 'fire_allowed': False,
             'target_id': self.module.HUMAN_TARGET_ID_BASE + 2,
             'fire_range': 1000.0, 'combat_mode': 'engage',
-            'aim_position': (0.0, 1.0, 100.0),
-            'face_position': (0.0, 1.0, 100.0),
+            'aim_position': (10.0, 1.0, 0.0),
+            'face_position': (10.0, 1.0, 0.0),
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
+        descriptor = _combat_descriptor()
+        # A turret-rotation bloom makes the turret term observable.
+        descriptor.gun.shotDispersionFactors = {'turretRotation': 0.5}
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -11721,75 +11751,54 @@ class BotRuntimeTests(unittest.TestCase):
         runtime._next_shot_lane_refresh = 100.0
         runtime._next_cover_refresh = 100.0
         state = runtime.states[11]
-        state['turret_yaw'] = -0.001
-        state['aim_yaw'] = -0.001
-        gun_state = runtime._gun_states[11]
+        weapons = runtime._native_simulation.weapons
+        after_motion = weapons.after_motion
         recorded = []
-        gun_state.tick_dispersion = lambda *args: recorded.append(args)
-        step = 1.0 / 240.0
 
-        runtime.update(step, 1.0, players=[{
+        def record_after_motion(*args):
+            if args[0] == 11:
+                recorded.append(args)
+            return after_motion(*args)
+        weapons.after_motion = record_after_motion
+        frame = 1.0 / 240.0
+        player = {
             'id': 2, 'team': 1, 'alive': True,
-            'x': 0.0, 'y': 0.0, 'z': 100.0,
+            'x': 10.0, 'y': 0.0, 'z': 0.0,
             'effective_params': _effective_params_snapshot(),
-        }])
+        }
+        yaws = []
 
-        self.assertEqual(1, len(recorded))
+        # At 240 FPS seven frames bank their time and the eighth completes
+        # one 30 Hz control period: one native tick over the banked step.
+        # The asserted tick is the first one in which the Bot sees its target.
+        def update(index):
+            del recorded[:]
+            # The native aim owns the turret; this is its installed yaw.
+            yaws.append(state['turret_yaw'])
+            runtime.update(frame, 1.0 + index * frame, players=[player])
+            self.assertEqual(int(index % 8 == 7), len(recorded))
+        native_host.until_seen(runtime.sight_owner, update, [(11, 2)])
+        previous_yaw = yaws[-1]
+        step = sum([frame] * 8)
+
+        # after_motion(bot id, step, speed, turn speed, ...) advances the aim
+        # and derives the turret speed from that advance over the step.
+        self.assertEqual((step, 0.0, 0.0), recorded[0][1:4])
         turret_delta = abs(self.module._angle_delta(
-            state['turret_yaw'], -0.001))
+            state['turret_yaw'], previous_yaw))
         self.assertGreater(turret_delta, 0.0)
+        # The stationary Bot's only motion term is the turret's.
+        gun = weapons.actors[11].gun
+        self.assertGreater(gun.turret_dispersion_factor, 0.0)
         self.assertAlmostEqual(
-            turret_delta, recorded[0][3] * step)
-
-    def test_bot_dispersion_converges_with_1513_exponential_aiming_law(self):
-        descriptor = _combat_descriptor(dispersion=0.01)
-        descriptor.chassis.shotDispersionFactors = (0.2, 0.4)
-        descriptor.gun.shotDispersionFactors = {
-            'afterShot': 3.0, 'afterShotInBurst': 1.5,
-            'turretRotation': 0.5,
-        }
-        descriptor.gun.aimingTime = 2.0
-        gun_state = self.module._BotGunState(descriptor)
-        gun_state.current_dispersion_factor = 8.0
-        gun_state.aiming_start_factor = 8.0
-        gun_state.aiming_elapsed = 0.0
-        gun_state.dispersion = gun_state.fully_aimed_dispersion * 8.0
-
-        gun_state.tick_dispersion(
-            0.5, move_speed=0.0, rotation_speed=0.0,
-            turret_speed=0.0)
-
-        self.assertAlmostEqual(
-            max(gun_state.fully_aimed_dispersion,
-                gun_state.fully_aimed_dispersion * 8.0 *
-                math.exp(-0.5 / gun_state.aiming_time)),
-            gun_state.dispersion)
-
-    def test_bot_shot_bloom_expands_to_after_shot_ideal_without_stacking(self):
-        descriptor = _combat_descriptor(dispersion=0.01)
-        descriptor.gun.shotDispersionFactors = {
-            'afterShot': 3.0, 'afterShotInBurst': 1.5,
-            'turretRotation': 0.0,
-        }
-        descriptor.gun.aimingTime = 2.0
-        descriptor.gun.burst = (1, 0.0)
-        gun_state = self.module._BotGunState(descriptor)
-        expected = (gun_state.fully_aimed_dispersion *
-                    math.sqrt(1.0 + 3.0 ** 2))
-
-        gun_state.commit_shot_bloom()
-        self.assertAlmostEqual(expected, gun_state.dispersion)
-
-        # #1513 clamps the current aiming factor to the shot ideal. A second
-        # event before any convergence does not add another independent jump.
-        gun_state.commit_shot_bloom()
-        self.assertAlmostEqual(expected, gun_state.dispersion)
+            turret_delta / step * gun.turret_dispersion_factor,
+            math.sqrt(gun.motion_dispersion_squared))
 
     def test_unaligned_trigger_never_debits_or_starts_a_burst(self):
         descriptor = _combat_descriptor()
         gun = self.module._BotGunState(descriptor)
         gun.elapsed = 10.
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         state = {'id': 11, 'fire_seq': 0, 'gun_aligned': False,
                  'aim_yaw': 0., 'gun_pitch': 0., 'critical': {}, 'profile': {}}
         before = gun.clip
@@ -11808,7 +11817,7 @@ class BotRuntimeTests(unittest.TestCase):
             'afterShot': 4.0, 'afterShotInBurst': 1.0,
             'turretRotation': 0.0,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), friendly_lane_probe=lambda *unused: True)
         runtime.round_id = 5
         runtime._descriptors[11] = descriptor
@@ -11830,6 +11839,10 @@ class BotRuntimeTests(unittest.TestCase):
         runtime._gun_states[11] = gun_state
         runtime._ammo_states[11] = ammo_state
         runtime._burst_states[11] = self.module.burst_mechanics.BurstClock()
+        runtime.states[11] = state
+        native_host.open_simulation(self, runtime)
+        gun_state = runtime._gun_states[11]
+        ammo_state = runtime._ammo_states[11]
         initial_ammo = ammo_state.remaining[ammo_state.loaded]
         preview = runtime._direct_launch_preview(
             state, descriptor, ammo_state.loaded, gun_state, solution)
@@ -11842,7 +11855,8 @@ class BotRuntimeTests(unittest.TestCase):
         clip = gun_state.clip
         self.assertEqual(0, runtime._advance_active_burst(
             state, gun_state, ammo_state, 1.0, descriptor,
-            target, solution, 0.2, set()))
+            target, solution, set(), 0, 200000,
+            _native_due_edges(runtime, 11, 0.2)))
         self.assertEqual(remaining, ammo_state.remaining)
         self.assertEqual(clip, gun_state.clip)
         self.assertEqual(1, state['fire_seq'])
@@ -11858,7 +11872,7 @@ class BotRuntimeTests(unittest.TestCase):
             'afterShot': 4.0, 'afterShotInBurst': 1.0,
             'turretRotation': 0.0,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), friendly_lane_probe=lambda *unused: True)
         runtime.round_id = 5
         runtime._descriptors[11] = descriptor
@@ -11880,6 +11894,10 @@ class BotRuntimeTests(unittest.TestCase):
         runtime._gun_states[11] = gun_state
         runtime._ammo_states[11] = ammo_state
         runtime._burst_states[11] = self.module.burst_mechanics.BurstClock()
+        runtime.states[11] = state
+        native_host.open_simulation(self, runtime)
+        gun_state = runtime._gun_states[11]
+        ammo_state = runtime._ammo_states[11]
         initial_ammo = ammo_state.remaining[ammo_state.loaded]
         preview = runtime._direct_launch_preview(
             state, descriptor, ammo_state.loaded, gun_state, solution)
@@ -11910,7 +11928,7 @@ class BotRuntimeTests(unittest.TestCase):
             'afterShot': 4.0, 'afterShotInBurst': 1.0,
             'turretRotation': 0.0,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), friendly_lane_probe=lambda *unused: True)
         runtime.round_id = 5
         runtime._descriptors[11] = descriptor
@@ -11932,6 +11950,10 @@ class BotRuntimeTests(unittest.TestCase):
         runtime._gun_states[11] = gun_state
         runtime._ammo_states[11] = ammo_state
         runtime._burst_states[11] = self.module.burst_mechanics.BurstClock()
+        runtime.states[11] = state
+        native_host.open_simulation(self, runtime)
+        gun_state = runtime._gun_states[11]
+        ammo_state = runtime._ammo_states[11]
         initial_ammo = ammo_state.remaining[ammo_state.loaded]
         preview = runtime._direct_launch_preview(
             state, descriptor, ammo_state.loaded, gun_state, solution)
@@ -11941,13 +11963,16 @@ class BotRuntimeTests(unittest.TestCase):
             ammo_state=ammo_state, launch_preview=preview))
         self.assertEqual(0, runtime._advance_active_burst(
             state, gun_state, ammo_state, 1.0, descriptor,
-            target, solution, 0.099, set()))
+            target, solution, set(), 0, 99000,
+            _native_due_edges(runtime, 11, 0.099)))
         self.assertEqual(1, runtime._advance_active_burst(
             state, gun_state, ammo_state, 1.0, descriptor,
-            target, solution, 0.001, set()))
+            target, solution, set(), 99000, 100000,
+            _native_due_edges(runtime, 11, 0.001)))
         self.assertEqual(1, runtime._advance_active_burst(
             state, gun_state, ammo_state, 1.0, descriptor,
-            target, solution, 0.1, set()))
+            target, solution, set(), 100000, 200000,
+            _native_due_edges(runtime, 11, 0.1)))
 
         self.assertEqual([1, 2, 3], [
             launch['fire_seq'] for launch in runtime._pending_launches])
@@ -11975,7 +12000,7 @@ class BotRuntimeTests(unittest.TestCase):
                     'afterShot': 4.0, 'afterShotInBurst': 1.0,
                     'turretRotation': 0.0,
                 }
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(), friendly_lane_probe=lambda *unused: True,
                     direct_launch_origin_probe=lambda source, *unused: (
                         source['x'], source['y'] + 1.0, source['z']))
@@ -11987,7 +12012,7 @@ class BotRuntimeTests(unittest.TestCase):
                 state = {
                     'id': 11, 'alive': True, 'health': 1000,
                     'fire_seq': 0, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-                    'yaw': 0.0, 'pitch': 0.0, 'roll': 0.0,
+                    'yaw': 0.0, 'pitch': 0.0, 'roll': 0.0, 'speed': 0.0,
                     'aim_yaw': 0.0, 'turret_yaw': 0.0,
                     'gun_pitch': -0.01, 'critical': {}, 'profile': {}, 'gun_aligned': True,
                 }
@@ -12004,6 +12029,10 @@ class BotRuntimeTests(unittest.TestCase):
                 runtime._ammo_states[11] = ammo_state
                 runtime._burst_states[11] = (
                     self.module.burst_mechanics.BurstClock())
+                runtime.states[11] = state
+                native_host.open_simulation(self, runtime)
+                gun_state = runtime._gun_states[11]
+                ammo_state = runtime._ammo_states[11]
                 preview = runtime._direct_launch_preview(
                     state, descriptor, ammo_state.loaded, gun_state,
                     solution)
@@ -12023,7 +12052,8 @@ class BotRuntimeTests(unittest.TestCase):
                     substeps.append(step)
                     runtime._advance_active_burst(
                         state, gun_state, ammo_state, 1.0, descriptor,
-                        target, solution, step, set(), start_us, end_us)
+                        target, solution, set(), start_us, end_us,
+                        _native_due_edges(runtime, 11, step))
                     runtime._sample_time_us = end_us
                     return []
 
@@ -12058,7 +12088,7 @@ class BotRuntimeTests(unittest.TestCase):
                     'afterShot': 4.0, 'afterShotInBurst': 1.0,
                     'turretRotation': 0.0,
                 }
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(), friendly_lane_probe=lambda *unused: True,
                     direct_launch_origin_probe=lambda source, *unused: (
                         source['x'], source['y'] + 1.0, source['z']),
@@ -12071,7 +12101,7 @@ class BotRuntimeTests(unittest.TestCase):
                 state = {
                     'id': 11, 'alive': True, 'health': 1000,
                     'fire_seq': 0, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-                    'yaw': 0.0, 'pitch': 0.0, 'roll': 0.0,
+                    'yaw': 0.0, 'pitch': 0.0, 'roll': 0.0, 'speed': 0.0,
                     'aim_yaw': 0.0, 'turret_yaw': 0.0,
                     'gun_pitch': -0.01, 'critical': {}, 'profile': {}, 'gun_aligned': True,
                 }
@@ -12088,6 +12118,10 @@ class BotRuntimeTests(unittest.TestCase):
                 runtime._ammo_states[11] = ammo_state
                 runtime._burst_states[11] = (
                     self.module.burst_mechanics.BurstClock())
+                runtime.states[11] = state
+                native_host.open_simulation(self, runtime)
+                gun_state = runtime._gun_states[11]
+                ammo_state = runtime._ammo_states[11]
                 preview = runtime._direct_launch_preview(
                     state, descriptor, ammo_state.loaded, gun_state,
                     solution)
@@ -12111,7 +12145,8 @@ class BotRuntimeTests(unittest.TestCase):
                         getattr(runtime, '_refresh_control_this_step', True)))
                     runtime._advance_active_burst(
                         state, gun_state, ammo_state, 1.0, descriptor,
-                        target, solution, step, set(), start_us, end_us)
+                        target, solution, set(), start_us, end_us,
+                        _native_due_edges(runtime, 11, step))
                     runtime._sample_time_us = end_us
                     return []
 
@@ -12196,7 +12231,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         self.module._bot_physics_params = bot_physics
         try:
-            runtime = self.module.BotRuntime(
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                 1, **bot_descriptor_resolvers.resolvers(lambda unused: composite),
                 adapter_factory=lambda *args, **kwargs: _Adapter(*args),
                 direction_probe=lambda *unused: {
@@ -12343,10 +12378,13 @@ class BotRuntimeTests(unittest.TestCase):
         original_random = self.module.random.Random
         self.module.random.Random = RecordingRandom
         try:
-            runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
-            _install_weapon_states(self.module, runtime, state, descriptor)
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+            _install_weapon_states(
+                self.module, runtime, state, descriptor, gun_state)
+            native_host.open_simulation(self, runtime)
+            # The native gun keeps the dynamic circle it was installed with.
             self.assertTrue(runtime._fire(
-                state, gun_state, 1.0, descriptor))
+                state, runtime._gun_states[11], 1.0, descriptor))
         finally:
             self.module.random.Random = original_random
 
@@ -12395,12 +12433,14 @@ class BotRuntimeTests(unittest.TestCase):
         original_random = self.module.random.Random
         self.module.random.Random = RecordingRandom
         gun_state.elapsed = 10.0
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.round_id = 5
         try:
-            _install_weapon_states(self.module, runtime, state, descriptor)
+            _install_weapon_states(
+                self.module, runtime, state, descriptor, gun_state)
+            native_host.open_simulation(self, runtime)
             self.assertTrue(runtime._fire(
-                state, gun_state, 1.0, descriptor))
+                state, runtime._gun_states[11], 1.0, descriptor))
         finally:
             self.module.random.Random = original_random
 
@@ -12416,9 +12456,12 @@ class BotRuntimeTests(unittest.TestCase):
     def test_bot_clip_scatter_never_leaves_the_presented_aiming_circle(self):
         dispersion = 0.0046
         nominal = self.module.ai_driver.barrel_direction(0.2, -0.05)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        scatter = native_host.open_simulation(
+            self, runtime).weapons.scattered_angles
 
         for fire_seq in range(1, 31):
-            shot_yaw, shot_pitch = self.module._dispersed_barrel_angles(
+            shot_yaw, shot_pitch = scatter(
                 24, 7, fire_seq, 0.2, -0.05, dispersion)
             physical = (
                 math.sin(shot_yaw) * math.cos(shot_pitch),
@@ -12430,36 +12473,32 @@ class BotRuntimeTests(unittest.TestCase):
 
             self.assertLessEqual(offset, dispersion + 1.0e-12)
 
-    def test_live_reload_penalty_preserves_completed_reload_fraction(self):
-        gun_state = self.module._BotGunState(_combat_descriptor())
-        gun_state.reload_duration = 4.0
-        gun_state.elapsed = 2.0
-
-        self.assertTrue(gun_state.rescale_reload(2.0))
-        self.assertAlmostEqual(4.0, gun_state.elapsed)
-        self.assertAlmostEqual(4.0, gun_state.remaining(2.0))
-
-        self.assertTrue(gun_state.rescale_reload(1.0))
-        self.assertAlmostEqual(2.0, gun_state.elapsed)
-        self.assertAlmostEqual(2.0, gun_state.remaining(1.0))
-
-        gun_state.elapsed = 5.0
-        self.assertTrue(gun_state.rescale_reload(2.0))
-        self.assertAlmostEqual(9.0, gun_state.elapsed)
-        self.assertTrue(gun_state.ready(2.0))
-
     def test_bot_intra_clip_interval_ignores_live_reload_penalty(self):
-        gun_state = self.module._BotGunState(
-            _combat_descriptor(reload_time=4.0, clip=(3, 0.2)))
+        descriptor = _combat_descriptor(reload_time=4.0, clip=(3, 0.2))
+        gun_state = self.module._BotGunState(descriptor)
         gun_state.elapsed = 20.0
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        _install_weapon_states(
+            self.module, runtime, {'id': 11}, descriptor, gun_state)
+        native_host.open_simulation(self, runtime)
+        # The native gun owns the clip and reload clocks.
+        from test_port_0922_bot_ammo import _native_launch
+        gun_state = runtime._gun_states[11]
+        weapons = runtime._native_simulation.weapons
 
-        self.assertTrue(gun_state.fire(2.0))
+        # A trigger at reload factor 2.0 arms the loaded round; the store
+        # debits it with the launch frozen from its edge.
+        edges = weapons.begin(11, 1, 0.0, 2.0)
+        self.assertTrue(edges and weapons.commit(
+            11, _native_launch(self.module, weapons, 11, edges[0]),
+            edges[0], 1.0))
         self.assertEqual(2, gun_state.clip)
         self.assertEqual('intra', gun_state.reload_kind)
         self.assertEqual(0.2, gun_state.duration(2.0))
 
-        gun_state.tick(0.1)
-        self.assertTrue(gun_state.rescale_reload(3.0))
+        # The reload phase ticks 0.1 s at the live factor 3.0.
+        weapons.prepare(11, 0.1, 3.0, 0)
+        self.assertEqual(3.0, gun_state.reload_factor)
         self.assertEqual(0.1, gun_state.elapsed)
         self.assertAlmostEqual(0.1, gun_state.remaining(3.0))
 
@@ -12503,7 +12542,15 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(4.0 * 0.5, gun_state.reload_full)
 
         gun_state.elapsed = 10.0
-        self.assertTrue(gun_state.fire())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
+        _install_weapon_states(
+            self.module, runtime, {'id': 11}, descriptor, gun_state)
+        native_host.open_simulation(self, runtime)
+        # The native gun fires with the installed base values.
+        from test_port_0922_bot_ammo import _native_shot
+        gun_state = runtime._gun_states[11]
+        self.assertTrue(_native_shot(
+            self.module, runtime._native_simulation.weapons, 11))
         self.assertAlmostEqual(0.2, gun_state.reload_intra)
         self.assertAlmostEqual(0.2, gun_state.duration(7.0))
 
@@ -12526,11 +12573,10 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             friendly_lane_probe=friendly_lane,
             ground_probe=lambda *unused: 0.0,
@@ -12583,14 +12629,13 @@ class BotRuntimeTests(unittest.TestCase):
     def test_blocked_friendly_lane_repositions_through_safe_driver(self):
         final_probes = []
 
-        def direction(position, yaw, speed, unused_descriptor):
+        def direction(position, yaw, speed, unused_descriptor, *unused_args):
             final_probes.append((tuple(position), float(yaw), float(speed)))
             return {'clear': True, 'collision': False, 'slope': 0.0}
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             direction_probe=direction,
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             friendly_lane_probe=lambda *unused: {
                 'clear': False, 'blocker_kind': 'bot', 'blocker_id': 12,
@@ -12656,11 +12701,10 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             direction_probe=lambda *unused: {
                 'clear': False, 'collision': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             friendly_lane_probe=lambda *unused: {
                 'clear': False, 'blocker_kind': 'bot', 'blocker_id': 12,
@@ -12739,11 +12783,10 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             friendly_lane_probe=lambda *unused: verdicts.pop(0),
             ground_probe=lambda *unused: 0.0,
@@ -12787,11 +12830,10 @@ class BotRuntimeTests(unittest.TestCase):
         def lane(*unused):
             lane_calls.append(True)
             return {'clear': True}
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             friendly_lane_probe=lane,
             direct_launch_origin_probe=lambda *unused: (_ for _ in ()).throw(
@@ -12862,7 +12904,10 @@ class BotRuntimeTests(unittest.TestCase):
                 terminal[2] - velocity[2] * flight_time,
             )
             return {
-                'proof_key': ('exact', fire_seq),
+                'proof_key': _launch_proof_key(
+                    source, target, shell_index, fire_seq, origin,
+                    shot_yaw, shot_pitch, speed, gravity, 5000.0,
+                    flight_time),
                 'fire_seq': fire_seq, 'shell_index': shell_index,
                 'origin': origin, 'velocity': velocity,
                 'shot_yaw': shot_yaw, 'shot_pitch': shot_pitch,
@@ -12883,11 +12928,10 @@ class BotRuntimeTests(unittest.TestCase):
                 'blocker_radius': 1.7,
             }
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ballistic_solution_probe=strategic,
             artillery_launch_probe=exact_launch,
@@ -12913,17 +12957,28 @@ class BotRuntimeTests(unittest.TestCase):
         }
         player = _admit_player(player)
 
-        # The first callback acquires the target; the second is long enough
-        # for the gunner to spend its tier reaction.  The SPG is stationary,
-        # so its aiming circle is already converged.
-        runtime.update(.04, 1.0, players=[player])
-        blocked = bot_state_rows.bots(runtime.update(.40, 1.40, players=[player])[0])[0]
+        # The first callback that sees the target acquires it; the next two
+        # spend the gunner's tier reaction. A callback refreshes control
+        # once, so the trigger is next pulled 0.40 later. The SPG is
+        # stationary, so its aiming circle is already converged.
+        frames = []
+
+        def acquire(attempt):
+            frames.append(1.0 + .04 * attempt)
+            runtime.update(.04, frames[-1], players=[player])
+        native_host.until_seen(runtime.sight_owner, acquire, [(11, 2)])
+        self.assertEqual([], probes)
+        acquired = frames[-1]
+        runtime.update(.20, acquired + .20, players=[player])
+        blocked = bot_state_rows.bots(runtime.update(
+            .20, acquired + .40, players=[player])[0])[0]
         self.assertEqual(0, blocked['fire_seq'])
         self.assertNotIn(11, runtime._artillery_intents)
         self.assertNotIn(11, runtime._artillery_reproofs)
         destination = runtime._friendly_repositions[11]['destination']
         state['x'], state['y'], state['z'] = destination
-        fired = bot_state_rows.bots(runtime.update(.15, 1.55, players=[player])[0])[0]
+        fired = bot_state_rows.bots(runtime.update(
+            .15, acquired + .55, players=[player])[0])[0]
         self.assertEqual(1, fired['fire_seq'])
         self.assertEqual(2, len(probes))
 
@@ -12931,11 +12986,10 @@ class BotRuntimeTests(unittest.TestCase):
         def broken_lane(unused_source, unused_target):
             raise RuntimeError('native lane probe failed')
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=broken_lane,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -12973,11 +13027,10 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
         adapter = _FixedAdapter(command)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -13000,25 +13053,33 @@ class BotRuntimeTests(unittest.TestCase):
         seen_commands = []
         original_update_aim = runtime._update_gun_aim
 
-        def record_update_aim(state, live_command, target, step):
+        def record_update_aim(state, live_command, target, step, *weapon_tick):
             seen_commands.append(dict(live_command))
-            return original_update_aim(state, live_command, target, step)
+            return original_update_aim(
+                state, live_command, target, step, *weapon_tick)
 
         runtime._update_gun_aim = record_update_aim
         first_pose = (0.0, 1.0, 100.0)
         moved_pose = (80.0, 2.0, 20.0)
+        frames = []
         try:
-            runtime.update(.04, 1.0, players=[{
-                'id': 2, 'team': 1, 'alive': True,
-                'x': first_pose[0], 'y': first_pose[1], 'z': first_pose[2],
-                'effective_params': _effective_params_snapshot(),
-            }])
-            runtime.update(.04, 1.04, players=[{
+            def first(attempt):
+                frames.append(1.0 + .04 * attempt)
+                runtime.update(.04, frames[-1], players=[{
+                    'id': 2, 'team': 1, 'alive': True,
+                    'x': first_pose[0], 'y': first_pose[1],
+                    'z': first_pose[2],
+                    'effective_params': _effective_params_snapshot(),
+                }])
+            # The decision that first sees the human caches its order.
+            native_host.until_seen(runtime.sight_owner, first, [(11, 2)])
+            decisions = len(adapter.calls)
+            runtime.update(.04, frames[-1] + .04, players=[{
                 'id': 2, 'team': 1, 'alive': True,
                 'x': moved_pose[0], 'y': moved_pose[1], 'z': moved_pose[2],
                 'effective_params': _effective_params_snapshot(),
             }])
-            runtime.update(.10, 1.14, players=[{
+            runtime.update(.10, frames[-1] + .14, players=[{
                 'id': 2, 'team': 1, 'alive': True,
                 'x': moved_pose[0], 'y': moved_pose[1], 'z': moved_pose[2],
                 'effective_params': _effective_params_snapshot(),
@@ -13026,9 +13087,10 @@ class BotRuntimeTests(unittest.TestCase):
         finally:
             runtime._update_gun_aim = original_update_aim
 
-        # The second frame reuses the cached decision but not its stale pose.
-        self.assertEqual(1, len(adapter.calls))
-        self.assertEqual(first_pose, adapter.server_orders[0]['aim_position'])
+        # The next frames reuse the cached decision but not its stale pose.
+        self.assertEqual(decisions, len(adapter.calls))
+        self.assertEqual(first_pose,
+                         adapter.server_orders[decisions - 1]['aim_position'])
         self.assertEqual(moved_pose, seen_commands[-1]['aim_position'])
         self.assertEqual(moved_pose, seen_commands[-1]['face_position'])
         self.assertEqual(moved_pose, seen_commands[-1]['move_position'])
@@ -13085,12 +13147,11 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
         adapter = _FixedAdapter(command)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.01, clip=(1,))),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -13120,32 +13181,43 @@ class BotRuntimeTests(unittest.TestCase):
         seen = []
         original_update_aim = runtime._update_gun_aim
 
-        def record_update_aim(state, live_command, target, step):
+        def record_update_aim(state, live_command, target, step, *weapon_tick):
             if state['id'] == 11:
-                seen.append((dict(live_command), dict(target)))
-            return original_update_aim(state, live_command, target, step)
+                seen.append((dict(live_command),
+                             None if target is None else dict(target)))
+            return original_update_aim(
+                state, live_command, target, step, *weapon_tick)
 
         runtime._refresh_target_poses = record_full_refresh
         runtime._update_gun_aim = record_update_aim
+        frames = []
         try:
-            runtime.update(.04, 1.0)
+            def first(attempt):
+                # seen[0] is the tick whose decision first sees Bot 12.
+                del seen[:]
+                frames.append(1.0 + .04 * attempt)
+                runtime.update(.04, frames[-1])
+            native_host.until_seen(runtime.sight_owner, first, [(11, 12)])
+            decisions = sum(call[0]['id'] == 11 for call in adapter.calls)
             cached_target = runtime._decision_cache[11][5][12]
             cached_snapshot = dict(cached_target)
 
             moved = (60.0, 2.0, 80.0)
             runtime.states[12].update(
                 x=moved[0], y=moved[1], z=moved[2], health=321)
-            runtime.update(.04, 1.04)
+            runtime.update(.04, frames[-1] + .04)
             fire_before_death = runtime.states[11]['fire_seq']
 
             runtime.states[12].update(alive=False, health=0)
-            runtime.update(.04, 1.08)
+            runtime.update(.04, frames[-1] + .08)
         finally:
             runtime._refresh_target_poses = original_refresh
             runtime._update_gun_aim = original_update_aim
 
         self.assertEqual([], full_refreshes)
-        self.assertEqual(2, len(adapter.calls))
+        self.assertEqual(decisions, sum(
+            call[0]['id'] == 11 for call in adapter.calls))
+        self.assertEqual(3, len(seen))
         self.assertEqual(moved, seen[1][0]['aim_position'])
         self.assertEqual(moved, seen[1][0]['face_position'])
         self.assertEqual(moved, seen[1][0]['move_position'])
@@ -13168,12 +13240,11 @@ class BotRuntimeTests(unittest.TestCase):
             'move_position': (0.0, 0.0, 0.0),
             'recovery_mode': 'arrived', 'movement_intent': False,
         }
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.5, clip=(1,))),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
@@ -13259,7 +13330,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_bot_consumables_use_independent_inventory_and_cooldowns(self):
         contracts = _bot_equipment_contracts(self.module)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13324,7 +13395,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_trusted_equipment_projection_reuses_rows_between_edges(self):
         contracts = _bot_equipment_contracts(self.module, reuse_count=-1)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13383,7 +13454,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_equipment_contract_change_is_a_projection_edge(self):
         contracts = _bot_equipment_contracts(self.module)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13408,7 +13479,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_equipment_uses_change_is_a_projection_edge(self):
         contracts = _bot_equipment_contracts(self.module)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13437,7 +13508,7 @@ class BotRuntimeTests(unittest.TestCase):
                 name='removedRpmLimiter', tags=('trigger',),
                 reuseCount=-1, cooldownSeconds=0.0,
                 enginePowerFactor=1.1, engineHpLossPerSecond=1.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13464,7 +13535,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_pending_start_and_clear_are_projection_edges(self):
         contracts = _bot_equipment_contracts(self.module)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13506,7 +13577,7 @@ class BotRuntimeTests(unittest.TestCase):
                 name='removedRpmLimiter', tags=('trigger',),
                 reuseCount=-1, cooldownSeconds=0.0,
                 enginePowerFactor=1.1, engineHpLossPerSecond=1.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13576,7 +13647,7 @@ class BotRuntimeTests(unittest.TestCase):
         contracts = _bot_equipment_contracts(self.module)
         factors = {name: (1.5 if name in __import__('gui.mods.offline_lan_0922.stun_mechanics', fromlist=['INCREASING_STATS']).INCREASING_STATS else 0.8)
                    for name in __import__('gui.mods.offline_lan_0922.stun_mechanics', fromlist=['STAT_CONFIG']).STAT_CONFIG}
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13613,7 +13684,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_bot_medkit_restores_crew_and_clears_same_stun_once(self):
         contracts = _bot_equipment_contracts(self.module)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _critical_descriptor()),
             adapter_factory=lambda *unused: _Adapter(),
             direction_probe=lambda *unused: {'clear': True},
@@ -13644,7 +13715,7 @@ class BotRuntimeTests(unittest.TestCase):
         from gui.mods.offline_lan_0922 import device_damage
         descriptor = _critical_descriptor()
         contracts = _bot_equipment_contracts(self.module)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -13668,7 +13739,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_destroyed_bot_track_repairs_to_regen_cap(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -13710,7 +13781,7 @@ class BotRuntimeTests(unittest.TestCase):
             'throttle': 1.0, 'turn': 1.0,
             'combat_mode': 'route', 'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -13782,16 +13853,14 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_bot_fire_decays_and_ends_at_calibrated_ten_seconds(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
-        with mock.patch.object(self.module.native_simulation.NativeSimulation,
-                               'create', return_value=None):
-            runtime.battle_start(self.start)
+        runtime.battle_start(self.start)
         burning = _critical_payload({
             'name': 'fuelTankHealth', 'hp': 0.0, 'max_hp': 100.0,
             'state': 'destroyed'}, destroyed=['fuelTankHealth'], fire=True)
@@ -13818,15 +13887,13 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_bot_strong_ignition_survives_ten_seconds_and_draws_only_once(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             ground_probe=lambda *unused: 0.0, physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
-        with mock.patch.object(self.module.native_simulation.NativeSimulation,
-                               'create', return_value=None):
-            runtime.battle_start(self.start)
+        runtime.battle_start(self.start)
         burning = _critical_payload({'name':'fuelTankHealth','hp':0.,'max_hp':100.,
             'state':'destroyed'},destroyed=['fuelTankHealth'],fire=True)
         runtime.apply_snapshot({'server_tick':1,'bots':[_snapshot_bot(
@@ -13844,7 +13911,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.type = types.SimpleNamespace(crewRoles=(
             ('commander',), ('driver',), ('gunner',),
             ('loader',), ('radioman',)))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {
@@ -13888,7 +13955,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_delayed_server_echo_cannot_rewind_bot_fire_or_repair_publication(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -13959,7 +14026,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_external_hit_before_publication_ack_replays_unacked_fire_once(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -13967,13 +14034,13 @@ class BotRuntimeTests(unittest.TestCase):
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
         manifest_message = runtime.battle_start(self.start)[0]
-        server = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 100000
         server.round_id = self.start['round_id']
         server.players[1] = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster = list(bot_state_rows.bots(self.start))
         self.assertTrue(server.update_bot_manifest(
@@ -14074,7 +14141,7 @@ class BotRuntimeTests(unittest.TestCase):
         acknowledge and the Bot's combat state is frozen for the round.
         """
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14082,13 +14149,13 @@ class BotRuntimeTests(unittest.TestCase):
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
         manifest_message = runtime.battle_start(self.start)[0]
-        server = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.tick = 100000
         server.round_id = self.start['round_id']
         server.players[1] = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster = list(bot_state_rows.bots(self.start))
         self.assertTrue(server.update_bot_manifest(
@@ -14157,7 +14224,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_external_base_replay_waits_for_wire_before_reserving_sequence(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14197,7 +14264,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_second_external_base_replays_unpublished_lineage_without_gap(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14236,7 +14303,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_external_hit_after_publication_ack_does_not_double_apply_fire(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14270,7 +14337,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_external_ignition_does_not_replay_pre_hit_time_as_fire(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14306,7 +14373,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_same_authority_same_sequence_signature_mismatch_raises(self):
         descriptor = _critical_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14381,7 +14448,7 @@ class BotRuntimeTests(unittest.TestCase):
         command = self._stationary_command()
         command.update(turn=1.0, target_yaw=1.0)
         clear = mock.Mock(return_value=False)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14409,7 +14476,7 @@ class BotRuntimeTests(unittest.TestCase):
         command.update(turn=1.0, target_yaw=1.0)
         rotation = mock.Mock(return_value=False)
         motion = mock.Mock(return_value='clear')
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14442,7 +14509,7 @@ class BotRuntimeTests(unittest.TestCase):
         motion.assert_not_called()
 
         clear_rotation = mock.Mock(return_value=True)
-        clear_runtime = self.module.BotRuntime(
+        clear_runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused: _FixedAdapter(command),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -14611,14 +14678,14 @@ class BotRuntimeTests(unittest.TestCase):
         direction probe, which ranks a driving direction fifteen to twenty
         metres ahead. A rock or wall inside that corridor cancelled the
         separation entirely, so two hulls wedged near an obstacle could never
-        push apart - a commonly reported case in a spawn with a rock.
+        push apart - a commonly reported case in a spawn with a rock. The
+        exact hull sweep now proves only the space the nudge enters.
         """
         requested = []
+        swept = []
 
         def probe(position, yaw, speed, descriptor, maximum_distance=None,
-                  corridor_half_width=None):
-            self.assertIsNone(descriptor)
-            self.assertAlmostEqual(3.5, corridor_half_width)
+                  *unused_args):
             requested.append(maximum_distance)
             # An obstacle eight metres away: inside the driving corridor,
             # well outside the space this nudge actually enters.
@@ -14627,11 +14694,20 @@ class BotRuntimeTests(unittest.TestCase):
             return {'clear': not blocked, 'collision': blocked,
                     'water': False, 'slope': 0.0}
 
-        runtime = self.module.BotRuntime(
+        def motion(unused_bot_id, position, unused_yaw, speed,
+                   unused_descriptor, dt, unused_now, commit_enabled=True,
+                   motion_yaw=None):
+            swept.append((motion_yaw, abs(speed) * dt, commit_enabled))
+            # The same obstacle, against the hull's side face.
+            reach = (position[0] + runtime.states[11]['half_width'] +
+                     math.sin(motion_yaw) * abs(speed) * dt)
+            return 'hard' if reach >= 8.0 else 'clear'
+
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
-            direction_probe=probe,
+            direction_probe=probe, motion_resolver=motion,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
@@ -14645,20 +14721,27 @@ class BotRuntimeTests(unittest.TestCase):
             state, {'delta_velocity': (2.0, 0.0),
                     'correction': (0.25, 0.0)}, 0.1)
 
-        self.assertTrue(requested)
-        self.assertNotIn(None, requested)
-        self.assertLessEqual(max(requested), 8.0)
+        # No driving corridor is consulted. One committed sweep covers the
+        # nudge's own heading and length.
+        self.assertEqual([], requested)
+        self.assertEqual(1, len(swept))
+        motion_yaw, distance, committed = swept[0]
+        self.assertAlmostEqual(math.pi / 2.0, motion_yaw)
+        self.assertTrue(committed)
+        self.assertAlmostEqual(distance, state['x'])
         self.assertGreater(state['x'], 0.0)
 
     def test_tank_separation_still_refuses_to_push_into_geometry(self):
         """Shortening the query must not license crossing static world."""
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {
                 'clear': False, 'collision': True,
                 'water': False, 'slope': 0.0},
+            # The static world touches the hull on every side.
+            motion_resolver=lambda *unused, **unused_keywords: 'hard',
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
@@ -14674,52 +14757,6 @@ class BotRuntimeTests(unittest.TestCase):
 
         self.assertEqual(0.0, state['x'])
         self.assertEqual(0.0, state['push_x'])
-
-    def test_tank_separation_probe_reaches_diagonal_leading_corner(self):
-        """An oblique nudge must probe past the OBB's leading corner."""
-        requested = []
-        wall_distance = 4.0
-
-        def probe(position, yaw, speed, descriptor, maximum_distance=None):
-            requested.append(maximum_distance)
-            # Model an infinite wall transverse to the nudge. All three
-            # lateral rays miss it when their common axial endpoint is short.
-            blocked = bool(maximum_distance is not None and
-                           float(maximum_distance) >= wall_distance)
-            return {'clear': not blocked, 'collision': blocked,
-                    'water': False, 'slope': 0.0}
-
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-            adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
-                self._stationary_command()),
-            direction_probe=probe,
-            ground_probe=lambda *unused: 0.0,
-            physics_ground_probe=lambda *unused: 0.0,
-            spawn_resolver=_spawn_resolver, baked_graph=_graph())
-        runtime.battle_start(self.start)
-        state = runtime.states[11]
-        half_length = 3.5
-        half_width = 1.7
-        support = math.sqrt(
-            half_length * half_length + half_width * half_width)
-        nudge = 0.25
-        state.update(x=0.0, y=0.0, z=0.0, yaw=0.0, speed=0.0,
-                     half_length=half_length, half_width=half_width,
-                     grounded_once=True, push_x=0.0, push_z=0.0)
-
-        runtime._apply_tank_contact_response(
-            state, {'delta_velocity': (0.0, 0.0),
-                    'correction': (nudge * half_width / support,
-                                   nudge * half_length / support)}, 0.1)
-
-        old_axial_reach = half_length + nudge
-        expected_reach = support + nudge
-        self.assertLess(old_axial_reach, wall_distance)
-        self.assertLess(wall_distance, expected_reach)
-        self.assertEqual(1, len(requested))
-        self.assertAlmostEqual(expected_reach, requested[0])
-        self.assertEqual((0.0, 0.0), (state['x'], state['z']))
 
     @staticmethod
     def _ford_graph(size=5, shallow_column=2):
@@ -14749,7 +14786,7 @@ class BotRuntimeTests(unittest.TestCase):
         return graph
 
     def _ford_runtime(self, graph=None):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -14895,7 +14932,7 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'drive' if turning else 'arrived',
             'movement_intent': turning,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -15020,7 +15057,7 @@ class BotRuntimeTests(unittest.TestCase):
             'combat_mode': 'route', 'move_position': (8.0, 0.0, 4.0),
             'recovery_mode': 'drive', 'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -15030,11 +15067,13 @@ class BotRuntimeTests(unittest.TestCase):
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=self._ford_graph())
         runtime.battle_start(self.start)
+        native_host.hold_navigation(self, runtime.navigator)
         planning_start = (4.0, 0.0, 4.0)
         goal = (16.0, 0.0, 4.0)
         route_key = ('route', 1, 'only-ford')
         runtime.navigator.next_target(
             11, planning_start, goal, route_key, 1.0)
+        native_host.settle_navigation(runtime.navigator, 1.0)
         selected = runtime.navigator.next_target(
             11, planning_start, goal, route_key, 1.1)
         self.assertEqual((8.0, 0.0, 4.0), selected)
@@ -15082,7 +15121,7 @@ class BotRuntimeTests(unittest.TestCase):
             {'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot'},
             {'id': 12, 'team': 2, 'slot': 1, 'name': 'Bot'},
         ]
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15136,7 +15175,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor = _combat_descriptor()
         descriptor.chassis.hitTester = _HitTester1513(
             (-2.0, -0.8, -6.0), (2.0, 0.8, 6.0))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(), player_descriptor_resolver=lambda unused: descriptor,
             vehicle_selector=bot_descriptor_resolvers.vehicles())
         player = _admit_player({
@@ -15170,7 +15209,7 @@ class BotRuntimeTests(unittest.TestCase):
             'recovery_mode': 'drive',
             'movement_intent': True,
         })
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(command),
             direction_probe=lambda *unused: {
@@ -15187,7 +15226,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(math.atan(0.2), state['last_drive_pitch'])
 
     def test_reverse_coast_cannot_launch_from_unproved_corridor_grade(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15220,7 +15259,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15250,7 +15289,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15275,26 +15314,28 @@ class BotRuntimeTests(unittest.TestCase):
             abs(runtime.states[11]['x'] - runtime.states[12]['x']), 2.0)
 
     def test_contact_broadphase_skips_distant_bodies_and_keeps_residual_push(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime._clear = lambda *unused: True
         state = {
             'id': 11, 'team': 1, 'slot': 0, 'alive': True,
             'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
             'mass': 25000.0,
-            'collision_shape': self.module.tank_collision.DEFAULT_SHAPE,
+            'half_length': 3.5, 'half_width': 1.7,
+            'collision_shape': bot_descriptor_resolvers.SHAPE,
             'speed': 0.0, 'push_x': 2.0, 'push_z': -1.0,
         }
         peer = dict(state, id=12, team=2, x=20.0, push_x=0.0, push_z=0.0)
         runtime.states = {11: state, 12: peer}
+        runtime._descriptors.update({11: _combat_descriptor(), 12: _combat_descriptor()})
         runtime._ram_contacts = frozenset(((11, 12),))
         calls = []
-        original = self.module.tank_collision.resolve_tank
+        original = self.module.tank_collision.finalize_contact_row
 
-        def resolve(own, others, **kwargs):
-            calls.append((own['id'], tuple(other['id'] for other in others)))
-            return original(own, others, **kwargs)
+        def settle(own, by_id, row, **kwargs):
+            calls.append(own['id'])
+            return original(own, by_id, row, **kwargs)
 
-        self.module.tank_collision.resolve_tank = resolve
+        self.module.tank_collision.finalize_contact_row = settle
         try:
             self.assertEqual([], runtime._resolve_tank_contacts([], 1.0, 0.1))
             self.assertEqual([], calls)
@@ -15310,34 +15351,39 @@ class BotRuntimeTests(unittest.TestCase):
             # The wreck resolves too: a live neighbour in reach can shove it.
             peer.update(alive=False, collision_shape=(20.0, 3.5, -0.8, 2.0))
             runtime._resolve_tank_contacts([], 1.1, 0.1)
-            self.assertEqual([(11, (12,)), (12, (11,))], calls)
+            self.assertEqual([11, 12], calls)
         finally:
-            self.module.tank_collision.resolve_tank = original
+            self.module.tank_collision.finalize_contact_row = original
 
     def test_bot_push_decay_is_equal_across_render_rates(self):
         def run_for_one_second(frame_rate):
-            runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
             runtime._clear = lambda *unused: True
             state = {
                 'id': 11, 'team': 1, 'slot': 0, 'alive': True,
                 'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
                 'mass': 25000.0,
-                'collision_shape': self.module.tank_collision.DEFAULT_SHAPE,
+                'half_length': 3.5, 'half_width': 1.7,
+                'collision_shape': bot_descriptor_resolvers.SHAPE,
                 'speed': 0.0, 'push_x': 10.0, 'push_z': -4.0,
             }
             runtime.states = {11: state}
+            runtime._descriptors[11] = _combat_descriptor()
             dt = 1.0 / float(frame_rate)
             first_push = None
             for frame in range(frame_rate):
                 runtime._resolve_tank_contacts([], frame * dt, dt)
                 if first_push is None:
                     first_push = state['push_x']
+            grips.append(self.module.vehicle_physics.contact_push_decel(
+                runtime._physics_params_for(11), False)[1])
             return first_push, state['push_x']
 
+        grips = []
         results = dict((frame_rate, run_for_one_second(frame_rate))
                        for frame_rate in (20, 30, 60))
-        grip = self.module.vehicle_physics.contact_push_decel(
-            self.module.vehicle_physics.derive_params({}), False)[1]
+        grip = grips[0]
+        self.assertEqual([grip] * 3, grips)
         expected = max(0.0, 10.0-grip)
 
         self.assertAlmostEqual(10.0-grip/60., results[60][0], places=12)
@@ -15349,7 +15395,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_current_human_contact_applies_both_mass_shares_without_receipt(self):
         descriptor = _combat_descriptor()
         descriptor.physics['weight'] = 25000.0
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15401,7 +15447,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 10000.0
         for human_mass in (10000.0, 25000.0, 180000.0):
             with self.subTest(human_mass=human_mass):
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
                     adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                         self._stationary_command()),
@@ -15441,11 +15487,13 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {'clear': False, 'collision': True, 'slope': 0.0},
+            # The world geometry touches both hulls on every side.
+            motion_resolver=lambda *unused, **unused_keywords: 'hard',
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver,
@@ -15474,7 +15522,7 @@ class BotRuntimeTests(unittest.TestCase):
             probes.append((first['id'], second['id'], contact))
             return 45.0, 80.0
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15526,7 +15574,7 @@ class BotRuntimeTests(unittest.TestCase):
             probes.append((first['id'], second['id'], contact))
             return 45.0, 80.0
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15561,7 +15609,7 @@ class BotRuntimeTests(unittest.TestCase):
             probes.append((dict(first), dict(second), contact))
             return 45.0, 80.0
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15598,7 +15646,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15677,7 +15725,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15750,7 +15798,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15839,7 +15887,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15906,7 +15954,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -15980,7 +16028,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -16040,7 +16088,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_human_ram_ledger_does_not_overtake_missing_history(self):
         descriptor = _combat_descriptor()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -16084,7 +16132,7 @@ class BotRuntimeTests(unittest.TestCase):
         descriptor.physics['weight'] = 25000.0
         descriptor.hull.hitTester = _HitTester1513(
             (-1.5, -1.0, -3.5), (1.5, 1.0, 3.5))
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
@@ -16210,7 +16258,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_visibility_probes_are_cached_and_staggered(self):
         calls = []
-        self.runtime.visibility_probe = lambda source, target: (
+        self.runtime.sight_owner.sees = lambda source, target: (
             calls.append((source['id'], target['network_id'])) or True)
         self.runtime.battle_start(self.start)
         state = self.runtime.states[11]
@@ -16218,103 +16266,25 @@ class BotRuntimeTests(unittest.TestCase):
                     'x': state['x'] + 100,
                     'y': state['y'], 'z': state['z']}]
         players = [_admit_player(value) for value in players]
+        frames = []
 
+        def update(attempt):
+            frames.append(1.8 + .04 * attempt)
+            self.runtime.update(.04, frames[-1], players=players)
+
+        # The first callback asks for both pairs; the frontier answers in a
+        # later one. A pair still pending once its job is 0.75 s old is
+        # prepared afresh and answered when next asked, so the callback
+        # 0.8 s later samples both; the next, inside both sample periods,
+        # reuses them.
         self.runtime.update(.04, 1.0, players=players)
-        self.runtime.update(.04, 1.04, players=players)
+        self.assertEqual([], calls)
+        native_host.until_seen(
+            self.runtime.sight_owner, update, [(2, 11), (11, 2)])
+        self.runtime.update(.04, frames[-1] + .04, players=players)
 
         self.assertEqual(set(((2, 11), (11, 2))), set(calls))
         self.assertEqual(2, len(calls))
-
-    def test_visibility_fixed_cadence_and_fire_edge_invalidation(self):
-        calls = []
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-            visibility_probe=lambda source, target, fired=False: (
-                calls.append((source['id'], target['network_id'], fired)) or
-                True))
-        source = {
-            'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        target = _admit_player({
-            'id': self.module.HUMAN_TARGET_ID_BASE + 2,
-            'kind': 'human', 'network_id': 2,
-            'vehicle': 'ussr:R11_MS-1',
-            'position': (0.0, 0.0, 100.0),
-            'speed': 0.0, 'fire_seq': 0,
-        }, base_moving=0.0, base_still=0.0)
-
-        self.assertTrue(runtime._visible(source, target, 1.0))
-        self.assertTrue(runtime._visible(
-            source, target,
-            1.0 + self.module.VISIBILITY_SAMPLE_SECONDS - 0.000001))
-        self.assertEqual(1, len(calls))
-        self.assertTrue(runtime._visible(
-            source, target,
-            1.0 + self.module.VISIBILITY_SAMPLE_SECONDS + 0.000001))
-        self.assertEqual(2, len(calls))
-
-        target['fire_seq'] = 1
-        self.assertTrue(runtime._visible(
-            source, target,
-            1.0 + self.module.VISIBILITY_SAMPLE_SECONDS + 0.01))
-        self.assertEqual(3, len(calls))
-        self.assertTrue(calls[-1][2])
-
-    def test_visibility_tick_projection_matches_uncached_observer_order(self):
-        calls = [[], []]
-
-        def build(index):
-            return self.module.BotRuntime(
-                1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-                visibility_probe=lambda source, target, fired=False: (
-                    calls[index].append((
-                        source['id'], target['network_id'], bool(fired))) or
-                    {'line_of_sight': (source['id'] +
-                                       target['network_id']) % 3 != 0,
-                     'foliage_bonus': (0.05 if source['id'] % 2 else 0.0)}))
-
-        cached_runtime = build(0)
-        baseline_runtime = build(1)
-        sources = [
-            {'id': bot_id, 'x': float(bot_id - 11) * 3.0,
-             'y': 0.0, 'z': 0.0, 'view_range': 445.0}
-            for bot_id in range(11, 16)
-        ]
-        target = _admit_player({
-            'id': self.module.HUMAN_TARGET_ID_BASE + 2,
-            'kind': 'human', 'network_id': 2,
-            'vehicle': 'ussr:R11_MS-1',
-            'position': (0.0, 0.0, 300.0),
-            'speed': 0.0, 'fire_seq': 0,
-        }, base_moving=0.05, base_still=0.10)
-        generator = random.Random(1513)
-        events = (
-            (1.00, 0.0, 0),
-            (1.04, 0.0, 0),
-            (1.08, 8.0, 0),
-            (1.12, 0.0, 1),
-            (1.32, 0.0, 1),
-        )
-        for now, speed, fire_seq in events:
-            target['speed'] = speed
-            target['fire_seq'] = fire_seq
-            order = list(sources)
-            generator.shuffle(order)
-            order.append(order[0])
-            tick_cache = {}
-            cached_values = [cached_runtime._visible(
-                source, target, now, tick_cache) for source in order]
-            baseline_values = [baseline_runtime._visible(
-                source, target, now) for source in order]
-            self.assertEqual(baseline_values, cached_values)
-            self.assertEqual(baseline_runtime._visibility_fire,
-                             cached_runtime._visibility_fire)
-            self.assertEqual(baseline_runtime._visibility_still,
-                             cached_runtime._visibility_still)
-            self.assertEqual(baseline_runtime._visibility_cache,
-                             cached_runtime._visibility_cache)
-        self.assertEqual(calls[1], calls[0])
 
     def test_player_effective_params_are_canonicalized_once_per_tick_source(self):
         first = _admit_player({'id': 2})
@@ -16343,539 +16313,6 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(first_result, second_result)
         self.assertEqual(first_result, next_tick)
         self.assertEqual(3, len(calls))
-
-    def test_contacts_compute_source_view_range_once_per_decision(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-            visibility_probe=lambda *unused: True)
-        source = {
-            'id': 11, 'team': 1,
-            'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        players = [_admit_player({
-            'id': player_id, 'team': 2, 'alive': True,
-            'vehicle': 'ussr:R11_MS-1',
-            'x': 0.0, 'y': 0.0, 'z': float(distance),
-            'speed': 0.0, 'fire_seq': 0,
-        }, base_moving=0.0, base_still=0.0)
-                   for player_id, distance in ((2, 100), (3, 150), (4, 200))]
-        calls = []
-        original = runtime._source_view_range
-
-        def source_view_range(*args):
-            calls.append(args)
-            return original(*args)
-
-        runtime._source_view_range = source_view_range
-        runtime._contacts_for(
-            source, players, 1.0, visibility_tick={})
-        self.assertEqual(1, len(calls))
-
-    def test_visibility_upper_bound_skips_only_impossible_native_probes(self):
-        descriptor = _combat_descriptor()
-        descriptor.type = types.SimpleNamespace(
-            invisibility=(0.30, 0.40))
-        descriptor.miscAttrs = {'invisibilityFactor': 1.0}
-        descriptor.gun.invisibilityFactorAtShot = 0.10
-        probes = []
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
-            visibility_probe=lambda source, target, fired=False: (
-                probes.append(target['network_id']) or True))
-        source = {
-            'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-
-        targets = [
-            {'id': self.module.HUMAN_TARGET_ID_BASE + target_id,
-             'kind': 'human', 'network_id': target_id,
-             'vehicle': 'ussr:R11_MS-1',
-             'position': (0.0, 0.0, distance),
-             'speed': 0.0, 'fire_seq': 0,
-             'effective_params': _effective_params_snapshot()}
-            for target_id, distance in ((2, 300.0), (3, 400.0),
-                                        (4, 325.0))
-        ]
-
-        visible = [runtime._visible(source, target, 1.0)
-                   for target in targets]
-
-        self.assertEqual([True, False, True], visible)
-        # The baseline probe order is 2, 3, 4. The fast path removes only the
-        # impossible middle ray and leaves the remaining order unchanged.
-        self.assertEqual([2, 4], probes)
-        self.assertEqual(2, runtime.probe_totals()[0])
-
-    def test_visibility_upper_bound_keeps_native_aspect_pairs(self):
-        for additive, multiplier, distance, visible in (
-                (0.1, 0.25, 380.0, True),
-                (0.1, 1.0, 280.0, False)):
-            with self.subTest(additive=additive, multiplier=multiplier):
-                probes = []
-                runtime = self.module.BotRuntime(
-                    1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-                    visibility_probe=lambda source, target, fired=False: (
-                        probes.append(target['network_id']) or True))
-                source = {
-                    'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-                    'view_range': 445.0,
-                }
-                target = _admit_player({
-                    'id': self.module.HUMAN_TARGET_ID_BASE + 2,
-                    'kind': 'human', 'network_id': 2,
-                    'vehicle': 'ussr:R11_MS-1',
-                    'position': (0.0, 0.0, distance),
-                    'speed': 0.0, 'fire_seq': 0,
-                }, base_moving=0.4, base_still=0.4)
-                dynamic = target['effective_params']['crew']['dynamic_spotting']
-                for row in dynamic['states'].values():
-                    row['invisibility_moving'] = [additive, multiplier]
-                    row['invisibility_still'] = [additive, multiplier]
-
-                # The 0.25 multiplier permits the first ray. The additive
-                # term makes the second pair impossible even with clear LOS.
-                self.assertEqual(visible, runtime._visible(source, target, 1.0))
-                self.assertEqual([2] if visible else [], probes)
-
-    def test_visibility_upper_bound_retains_24_fps_cache_and_shot_refresh(self):
-        descriptor = _combat_descriptor()
-        descriptor.type = types.SimpleNamespace(
-            invisibility=(0.30, 0.40))
-        descriptor.miscAttrs = {'invisibilityFactor': 1.0}
-        descriptor.gun.invisibilityFactorAtShot = 0.10
-        probes = []
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
-            visibility_probe=lambda source, target, fired=False: (
-                probes.append((target['network_id'], bool(fired))) or True))
-        source = {
-            'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        target = {
-            'id': self.module.HUMAN_TARGET_ID_BASE + 2,
-            'kind': 'human', 'network_id': 2,
-            'vehicle': 'ussr:R11_MS-1',
-            'position': (0.0, 0.0, 400.0),
-            'speed': 0.0, 'fire_seq': 0,
-        }
-        target = _admit_player(target)
-
-        for frame in range(12):
-            self.assertFalse(runtime._visible(
-                source, target, 1.0 + frame / 24.0))
-        self.assertEqual([], probes)
-        target['fire_seq'] = 1
-        self.assertTrue(runtime._visible(source, target, 1.5))
-        self.assertTrue(runtime._visible(source, target, 1.5 + 1.0 / 24.0))
-        self.assertEqual([(2, True)], probes)
-
-    def test_visibility_upper_bound_preserves_descriptor_failure_fallback(self):
-        descriptor_calls = []
-        probes = []
-
-        def descriptor_resolver(vehicle_name):
-            descriptor_calls.append(vehicle_name)
-            raise RuntimeError('descriptor unavailable')
-
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(descriptor_resolver),
-            visibility_probe=lambda source, target, fired=False: (
-                probes.append(target['network_id']) or True))
-        source = {
-            'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        target = {
-            'id': self.module.HUMAN_TARGET_ID_BASE + 2,
-            'kind': 'human', 'network_id': 2,
-            'vehicle': 'missing:vehicle',
-            'position': (0.0, 0.0, 400.0),
-            'speed': 0.0, 'fire_seq': 0,
-        }
-        target = _admit_player(
-            target, base_moving=0.0, base_still=0.0)
-
-        self.assertTrue(runtime._visible(source, target, 1.0))
-        self.assertEqual(['missing:vehicle'], descriptor_calls)
-        self.assertEqual([2], probes)
-
-    def test_bot_spotting_applies_target_camouflage_and_shot_penalty(self):
-        descriptor = _combat_descriptor()
-        descriptor.type = types.SimpleNamespace(
-            invisibility=(0.30, 0.40))
-        descriptor.miscAttrs = {'invisibilityFactor': 1.0}
-        descriptor.gun.invisibilityFactorAtShot = 0.10
-        camouflage_calls = []
-
-        def base_invisibility(crew_factor, camouflage_id):
-            camouflage_calls.append((crew_factor, camouflage_id))
-            return (0.30 * crew_factor, 0.40 * crew_factor)
-
-        descriptor.computeBaseInvisibility = base_invisibility
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
-            adapter_factory=lambda *args, **kwargs: _Adapter(*args),
-            direction_probe=lambda *unused: {
-                'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
-            firing_lane_probe=lambda *unused: True,
-            ground_probe=lambda *unused: 0.0,
-            physics_ground_probe=lambda *unused: 0.0,
-            spawn_resolver=_spawn_resolver,
-            baked_graph=_graph())
-        runtime.battle_start(self.start)
-        source = runtime.states[11]
-        source.update(x=0.0, y=0.0, z=0.0)
-        player = {
-            'id': 2, 'team': 1, 'alive': True,
-            'vehicle': 'ussr:R11_MS-1',
-            'camouflage_id': 37,
-            'x': 0.0, 'y': 0.0, 'z': 400.0,
-            'speed': 0.0, 'fire_seq': 0,
-        }
-        player = _admit_player(player)
-
-        contacts, unused_lookup = runtime._contacts_for(
-            source, [player], 1.0)
-        self.assertFalse(contacts[0]['visible'])
-        self.assertEqual([], camouflage_calls)
-
-        player['fire_seq'] = 1
-        contacts, unused_lookup = runtime._contacts_for(
-            source, [player], 1.01)
-        self.assertTrue(contacts[0]['visible'])
-
-        contacts, unused_lookup = runtime._contacts_for(
-            source, [player], 1.80)
-        self.assertTrue(contacts[0]['visible'])
-        self.assertFalse(contacts[0]['fresh_visible'])
-
-        player.update(z=365.0, speed=10.0)
-        contacts, unused_lookup = runtime._contacts_for(
-            source, [player], 2.10)
-        self.assertTrue(contacts[0]['visible'])
-
-    def test_hidden_human_and_bot_targets_keep_last_visible_pose(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
-        visible = [True]
-        runtime._visible = lambda *unused: visible[0]
-        source = {
-            'id': 11, 'team': 1, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        player = _admit_player({
-            'id': 2, 'team': 2, 'alive': True,
-            'vehicle': 'ussr:R11_MS-1',
-            'x': 10.0, 'y': 1.0, 'z': 100.0,
-            'yaw': 0.2, 'pitch': 0.1, 'roll': -0.1,
-            'turret_yaw': 0.4, 'speed': 4.0, 'health': 900,
-            'max_health': 1000,
-        })
-        unused_contacts, lookup = runtime._contacts_for(
-            source, [player], 1.0)
-        planner_id = self.module.HUMAN_TARGET_ID_BASE + 2
-        self.assertEqual((10.0, 1.0, 100.0),
-                         lookup[planner_id]['position'])
-        self.assertEqual((0.1, -0.1, 0.4), tuple(
-            lookup[planner_id][name] for name in ('pitch', 'roll', 'turret_yaw')))
-
-        visible[0] = False
-        player.update(x=80.0, y=2.0, z=240.0, yaw=1.2,
-                      pitch=0.3, roll=0.2, turret_yaw=-0.5,
-                      speed=20.0, health=700)
-        contacts, lookup = runtime._contacts_for(source, [player], 1.1)
-        hidden_human = lookup[planner_id]
-        self.assertTrue(contacts[0]['visible'])
-        self.assertFalse(contacts[0]['direct_visible'])
-        self.assertFalse(contacts[0]['fresh_visible'])
-        self.assertEqual((10.0, 1.0, 100.0),
-                         hidden_human['position'])
-        refreshed_human = runtime._refresh_target_pose(
-            planner_id, hidden_human, runtime._index_live_players([player]))
-        self.assertEqual((10.0, 1.0, 100.0),
-                         refreshed_human['position'])
-        self.assertEqual((10.0, 1.0, 100.0, 0.2, 4.0), (
-            refreshed_human['x'], refreshed_human['y'],
-            refreshed_human['z'], refreshed_human['yaw'],
-            refreshed_human['speed']))
-        self.assertEqual(700, refreshed_human['health'])
-        self.assertEqual((0.1, -0.1, 0.4), tuple(
-            refreshed_human[name] for name in ('pitch', 'roll', 'turret_yaw')))
-        visible[0] = True
-        unused, fresh_lookup = runtime._contacts_for(source, [player], 1.15)
-        self.assertEqual((0.3, 0.2, -0.5), tuple(
-            fresh_lookup[planner_id][name]
-            for name in ('pitch', 'roll', 'turret_yaw')))
-
-        bot = {
-            'id': 12, 'team': 2, 'alive': True,
-            'x': -20.0, 'y': 0.5, 'z': 90.0,
-            'yaw': -0.4, 'speed': 3.0,
-            'health': 800, 'max_health': 1000,
-            'profile': {'class_tag': 'mediumTank', 'armor': 80.0},
-        }
-        runtime.states = {12: bot}
-        visible[0] = True
-        runtime._contacts_for(source, [], 1.2)
-        visible[0] = False
-        bot.update(x=-90.0, y=3.0, z=260.0, yaw=-1.0,
-                   speed=18.0, health=600)
-        contacts, lookup = runtime._contacts_for(source, [], 1.3)
-        hidden_bot = lookup[12]
-        refreshed_bot = runtime._refresh_target_pose(12, hidden_bot, {})
-        self.assertTrue(contacts[0]['visible'])
-        self.assertFalse(contacts[0]['fresh_visible'])
-        self.assertEqual((-20.0, 0.5, 90.0),
-                         refreshed_bot['position'])
-        self.assertEqual((-20.0, 0.5, 90.0, -0.4, 3.0), (
-            refreshed_bot['x'], refreshed_bot['y'], refreshed_bot['z'],
-            refreshed_bot['yaw'], refreshed_bot['speed']))
-        self.assertEqual(600, refreshed_bot['health'])
-
-    def test_worker_owned_spot_memory_expires_without_pose_refresh(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
-        visible = [True]
-        runtime._visible = lambda *unused: visible[0]
-        source = {
-            'id': 11, 'team': 1, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        player = _admit_player({
-            'id': 2, 'team': 2, 'alive': True,
-            'vehicle': 'ussr:R11_MS-1',
-            'x': 10.0, 'y': 1.0, 'z': 100.0,
-            'health': 900, 'max_health': 1000,
-        })
-
-        runtime._contacts_for(source, [player], 1.0)
-        visible[0] = False
-        player.update(x=80.0, z=240.0)
-        remembered, lookup = runtime._contacts_for(source, [player], 5.0)
-        self.assertTrue(remembered[0]['visible'])
-        self.assertEqual((10.0, 1.0, 100.0),
-                         lookup[self.module.HUMAN_TARGET_ID_BASE + 2][
-                             'position'])
-
-        expired, lookup = runtime._contacts_for(source, [player], 11.01)
-        self.assertFalse(expired[0]['visible'])
-        self.assertNotIn(self.module.HUMAN_TARGET_ID_BASE + 2, lookup)
-
-    def test_designated_target_uses_completed_carrier_and_five_degree_sector(self):
-        snapshot = _effective_params_snapshot()
-        snapshot['crew']['members'] = [{
-            'instance': 'gunner', 'roles': ['gunner'],
-            'skills': [{
-                'name': 'gunner_rancorous',
-                'active': True, 'enabled': True, 'level': 100.0,
-            }],
-        }]
-        snapshot['skills']['designated_target'] = True
-        source = {
-            'x': 0.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
-            'aim_yaw': 0.0, 'critical': {'crew_ko': []},
-        }
-        target = {'position': (0.0, 0.0, 100.0)}
-
-        self.assertEqual(
-            12.0, self.module.BotRuntime._designated_spot_duration(
-                source, target, snapshot))
-        source['aim_yaw'] = math.radians(5.01)
-        self.assertEqual(
-            10.0, self.module.BotRuntime._designated_spot_duration(
-                source, target, snapshot))
-        source['aim_yaw'] = 0.0
-        snapshot['crew']['members'][0]['skills'][0]['enabled'] = False
-        self.assertEqual(
-            10.0, self.module.BotRuntime._designated_spot_duration(
-                source, target, snapshot))
-        snapshot['crew']['members'][0]['skills'][0]['enabled'] = True
-        source['critical'] = {'crew_ko': ['gunner']}
-        self.assertEqual(
-            10.0, self.module.BotRuntime._designated_spot_duration(
-                source, target, snapshot))
-
-    def test_last_effort_reuses_only_the_alive_direct_target_set(self):
-        params = _effective_params_snapshot()
-        params['crew']['members'] = [{
-            'instance': 'radioman', 'roles': ['radioman'],
-            'skills': [{
-                'name': 'radioman_lasteffort',
-                'active': True, 'enabled': True, 'level': 100.0,
-            }],
-        }]
-        params['skills']['last_effort'] = True
-        params['crew']['dynamic_spotting']['crew'] = ['radioman']
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
-            visibility_probe=lambda *unused: self.fail(
-                'a destroyed observer must not acquire new LOS'))
-        runtime.states = {11: {
-            'id': 11, 'team': 2, 'alive': True,
-            'x': 0.0, 'y': 0.0, 'z': 100.0,
-            'health': 100, 'max_health': 100,
-        }}
-        alive = {
-            'id': 1, 'team': 1, 'alive': True,
-            'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'critical': {'crew_ko': []},
-            'effective_params': params,
-        }
-        runtime._track_human_observer_lifecycle([alive], 1.0)
-        runtime._human_direct_targets[1] = set((('bot', 11),))
-        dead = dict(alive, alive=False,
-                    critical={'crew_ko': ['radioman']})
-        runtime._track_human_observer_lifecycle([dead], 2.0)
-
-        aggregate = {}
-        runtime._append_human_observations(
-            [dead], 2.0, aggregate, {})
-        self.assertEqual(set((1,)), aggregate[(1, 'bot', 11)][3])
-
-        runtime._track_human_observer_lifecycle([dead], 4.01)
-        aggregate = {}
-        runtime._append_human_observations(
-            [dead], 4.01, aggregate, {})
-        self.assertEqual(set(), aggregate[(1, 'bot', 11)][3])
-
-    def test_first_hidden_target_has_no_live_pose_in_local_lookup(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
-        runtime._visible = lambda *unused: False
-        source = {
-            'id': 11, 'team': 1, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
-        player = _admit_player({
-            'id': 2, 'team': 2, 'alive': True,
-            'vehicle': 'ussr:R11_MS-1',
-            'x': 37.0, 'y': 2.0, 'z': 211.0,
-            'health': 1000, 'max_health': 1000,
-        })
-
-        contacts, lookup = runtime._contacts_for(source, [player], 1.0)
-
-        self.assertNotIn(self.module.HUMAN_TARGET_ID_BASE + 2, lookup)
-        self.assertFalse(contacts[0]['visible'])
-        self.assertEqual((0.0, 0.0, 0.0), contacts[0]['position'])
-
-    def test_shot_camouflage_invalidates_every_observer_cache(self):
-        descriptor = _combat_descriptor()
-        descriptor.type = types.SimpleNamespace(
-            invisibility=(0.30, 0.40))
-        descriptor.miscAttrs = {'invisibilityFactor': 1.0}
-        descriptor.gun.invisibilityFactorAtShot = 0.10
-        probes = []
-
-        def visibility(source, target, fired_recently=False):
-            probes.append((source['id'], target['network_id'],
-                           bool(fired_recently)))
-            return True
-
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
-            visibility_probe=visibility)
-        sources = [
-            {'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-             'view_range': 445.0},
-            {'id': 12, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-             'view_range': 445.0},
-        ]
-        target = {
-            'id': self.module.HUMAN_TARGET_ID_BASE + 2,
-            'kind': 'human', 'network_id': 2,
-            'vehicle': 'ussr:R11_MS-1',
-            'position': (0.0, 0.0, 400.0),
-            'speed': 0.0, 'fire_seq': 0,
-        }
-        target = _admit_player(target)
-
-        self.assertEqual(
-            [False, False],
-            [runtime._visible(source, target, 1.0) for source in sources])
-        target['fire_seq'] = 1
-        self.assertEqual(
-            [True, True],
-            [runtime._visible(source, target, 1.01) for source in sources])
-        # The stationary target is mathematically undetectable before firing,
-        # so those two native rays are skipped. The fire-sequence change still
-        # invalidates both observer caches and admits the same two shot probes.
-        self.assertEqual([(11, 2, True), (12, 2, True)], probes)
-
-        self.assertEqual(
-            [True, True],
-            [runtime._visible(source, target, 1.02) for source in sources])
-        self.assertEqual(2, len(probes))
-
-    def test_bot_spotting_applies_foliage_without_breaking_proximity(self):
-        descriptor = _combat_descriptor()
-        descriptor.type = types.SimpleNamespace(
-            invisibility=(0.0, 0.0))
-        descriptor.miscAttrs = {'invisibilityFactor': 1.0}
-        descriptor.gun.invisibilityFactorAtShot = 0.10
-        calls = []
-
-        def visibility(unused_source, target, fired_recently=False):
-            target_id = target['network_id']
-            calls.append((target_id, bool(fired_recently)))
-            foliage_bonus = (
-                0.60 if target_id == 3 and not fired_recently else 0.0)
-            return {
-                'line_of_sight': target_id != 4,
-                'foliage_bonus': foliage_bonus,
-            }
-
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
-            adapter_factory=lambda *args, **kwargs: _Adapter(*args),
-            direction_probe=lambda *unused: {
-                'clear': True, 'slope': 0.0},
-            visibility_probe=visibility,
-            firing_lane_probe=lambda *unused: True,
-            ground_probe=lambda *unused: 0.0,
-            physics_ground_probe=lambda *unused: 0.0,
-            spawn_resolver=_spawn_resolver,
-            baked_graph=_graph())
-        runtime.battle_start(self.start)
-        source = runtime.states[11]
-        source.update(x=0.0, y=0.0, z=0.0)
-        players = [
-            {'id': 2, 'team': 1, 'alive': True,
-             'vehicle': 'ussr:R11_MS-1',
-             'x': 0.0, 'y': 0.0, 'z': 300.0,
-             'speed': 0.0, 'fire_seq': 0},
-            {'id': 3, 'team': 1, 'alive': True,
-             'vehicle': 'ussr:R11_MS-1',
-             'x': 0.0, 'y': 0.0, 'z': 300.0,
-             'speed': 0.0, 'fire_seq': 0},
-            {'id': 4, 'team': 1, 'alive': True,
-             'vehicle': 'ussr:R11_MS-1',
-             'x': 0.0, 'y': 0.0, 'z': 40.0,
-             'speed': 0.0, 'fire_seq': 0},
-        ]
-        players = [
-            _admit_player(value, base_moving=0.0, base_still=0.0)
-            for value in players]
-
-        contacts, unused_lookup = runtime._contacts_for(
-            source, players, 1.0)
-        visible = dict((contact['network_id'], contact['visible'])
-                       for contact in contacts)
-        self.assertEqual({2: True, 3: False, 4: True}, visible)
-        self.assertFalse(any(target_id == 4
-                             for target_id, unused_fired in calls))
-
-        players[1]['fire_seq'] = 1
-        contacts, unused_lookup = runtime._contacts_for(
-            source, players, 1.01)
-        visible = dict((contact['network_id'], contact['visible'])
-                       for contact in contacts)
-        self.assertTrue(visible[3])
-        self.assertIn((3, True), calls)
 
     def test_driver_decisions_are_cached_and_staggered_but_physics_ticks(self):
         self.runtime.battle_start(self.start)
@@ -17271,7 +16708,7 @@ class BotRuntimeTests(unittest.TestCase):
         for probe_result in unavailable:
             with self.subTest(probe_result=probe_result):
                 adapter = _FixedAdapter(command)
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1,
                     **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: adapter,
@@ -17285,26 +16722,21 @@ class BotRuntimeTests(unittest.TestCase):
                 state = runtime.states[11]
                 start_z = state['z']
                 positions = [start_z]
-                deferred = bool(probe_result and probe_result.get('deferred'))
 
                 for index in range(4):
                     runtime.update(.04, 1.00 + index * .04)
-                    self.assertEqual(0 if deferred else 1, state['movement_dir'])
+                    self.assertEqual(1, state['movement_dir'])
                     positions.append(state['z'])
 
-                if deferred:
-                    # A known budget deferral provides no corridor. Keep the
-                    # cached plan, but without an exact resolver it cannot
-                    # authorize even the first slice of horizontal motion.
-                    self.assertEqual([start_z] * len(positions), positions)
-                    self.assertEqual(0.0, state['speed'])
-                else:
-                    self.assertGreater(abs(state['z'] - start_z), 0.0)
-                    self.assertTrue(all(
-                        abs(current - previous) > 0.0
-                        for previous, current in zip(
-                            positions[:-1], positions[1:])))
-                    self.assertGreater(state['speed'], 0.0)
+                # Neither a missing nor a budget-deferred sample is a wall,
+                # and neither leaves a cached corridor: the plan is kept and
+                # the exact hull sweep admits every slice.
+                self.assertGreater(abs(state['z'] - start_z), 0.0)
+                self.assertTrue(all(
+                    abs(current - previous) > 0.0
+                    for previous, current in zip(
+                        positions[:-1], positions[1:])))
+                self.assertGreater(state['speed'], 0.0)
                 self.assertIn(11, runtime._decision_cache)
                 self.assertEqual(1.0, runtime._decision_cache[11][3]['throttle'])
                 self.assertNotIn(11, runtime._motion_probe_cache)
@@ -17338,7 +16770,7 @@ class BotRuntimeTests(unittest.TestCase):
             result.update(changes)
             return result
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.assertTrue(runtime._apply_orders({
             'bot_order_revision': 1, 'bot_orders': [order()],
         }))
@@ -17375,7 +16807,7 @@ class BotRuntimeTests(unittest.TestCase):
                 ('shell_index', 1),
                 ('combat_mode', 'engage')):
             with self.subTest(field=field):
-                runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
                 self.assertTrue(runtime._apply_orders({
                     'bot_order_revision': 1, 'bot_orders': [dict(base)],
                 }))
@@ -17395,7 +16827,7 @@ class BotRuntimeTests(unittest.TestCase):
                     token + 1, runtime._server_order_tokens[11])
 
     def test_server_order_revision_invalidates_only_semantically_changed_bot(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter({
                 'target_yaw': 0.0, 'throttle': 1.0, 'turn': 0.0,
@@ -17409,7 +16841,6 @@ class BotRuntimeTests(unittest.TestCase):
             }),
             direction_probe=lambda *unused: {
                 'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
@@ -17459,7 +16890,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_distant_firing_lane_is_ready_without_native_probe_or_budget(self):
         calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), firing_lane_probe=lambda *unused: calls.append(1) or True)
         source = {'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0}
         target = {
@@ -17485,7 +16916,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_selected_target_keeps_the_independent_lane_freshness_gate(self):
         calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), firing_lane_probe=lambda *unused: calls.append(1) or True)
         source = {'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0}
         target = {
@@ -17500,12 +16931,11 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(2, len(calls))
 
     def test_render_frame_reuses_probe_geometry_by_target_pose_phase(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -17535,8 +16965,18 @@ class BotRuntimeTests(unittest.TestCase):
             return result
 
         runtime._probe_target_pose = record_probe_pose
+
+        def update(attempt):
+            # The asserted render frame is the first observation after both
+            # observers have seen both targets.
+            del probe_geometries[:]
+            return runtime.update(.04, 1.0 + .04 * attempt, players=[player])
         try:
-            runtime.update(.04, 1.0, players=[player])
+            native_host.until_seen(
+                runtime.sight_owner, update,
+                [(11, 2), (12, 2), (11, 13), (12, 13)],
+                lambda outgoing: any(message['type'] == 'bot_observation'
+                                     for message in outgoing))
         finally:
             runtime._probe_target_pose = original_probe_pose
 
@@ -17551,12 +16991,11 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_due_observation_builds_one_lane_key_per_pair(self):
         lane_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda source, target: lane_calls.append(
                 (source['id'], target['network_id'])) or True,
             ground_probe=lambda *unused: 0.0,
@@ -17575,21 +17014,30 @@ class BotRuntimeTests(unittest.TestCase):
             return original_key(source, target)
 
         runtime._shot_los_key = counted_key
-        outgoing = runtime.update(.04, 1.0)
 
-        self.assertEqual([(11, 12), (12, 11)], key_calls)
+        def observed(outgoing):
+            # Each pair's lane runs at its own phase once its target is
+            # team-visible; the next due observation follows both.
+            return len(lane_calls) >= 2 and any(
+                message['type'] == 'bot_observation' for message in outgoing)
+        outgoing = native_host.until_seen(
+            runtime.sight_owner,
+            lambda attempt: runtime.update(.04, 1.0 + .04 * attempt),
+            [(11, 12), (12, 11)], observed)
+
+        # The phases, not the roster, order the two lanes.
+        self.assertEqual([(11, 12), (12, 11)], sorted(key_calls))
         self.assertEqual(key_calls, lane_calls)
         observation = next(message for message in outgoing
                            if message['type'] == 'bot_observation')
         self.assertEqual(2, len(observation['contacts']))
 
     def test_due_observation_deduplicates_pair_serialisation(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -17615,7 +17063,17 @@ class BotRuntimeTests(unittest.TestCase):
                 planner_id, cached, live_players))
 
         runtime._refresh_target_pose = counted_refresh
-        outgoing = runtime.update(.04, 1.0)
+
+        def update(attempt):
+            # Count the serialisation of the first due observation after
+            # every observer has seen its enemies.
+            del calls[:]
+            return runtime.update(.04, 1.0 + .04 * attempt)
+        outgoing = native_host.until_seen(
+            runtime.sight_owner, update,
+            [(11, 13), (12, 13), (13, 11), (13, 12)],
+            lambda outgoing: any(message['type'] == 'bot_observation'
+                                 for message in outgoing))
 
         observation = next(message for message in outgoing
                            if message['type'] == 'bot_observation')
@@ -17625,13 +17083,12 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(3, len(calls))
 
     def test_fire_range_uses_one_target_distance_per_cached_frame(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(dict(
                 self._stationary_command(), target_id=12,
                 fire_allowed=False, fire_range=500.0)),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -17643,7 +17100,13 @@ class BotRuntimeTests(unittest.TestCase):
         ]))
         runtime.states[11].update(x=0.0, y=0.0, z=0.0)
         runtime.states[12].update(x=0.0, y=0.0, z=100.0)
-        runtime.update(.04, 1.0)
+        frames = []
+
+        def update(attempt):
+            frames.append(1.0 + .04 * attempt)
+            runtime.update(.04, frames[-1])
+        # Bot 11 caches the decision that first sees its target.
+        native_host.until_seen(runtime.sight_owner, update, [(11, 12)])
         runtime._next_observation = 100.0
         runtime._next_shot_lane_refresh = 100.0
         runtime._next_cover_refresh = 100.0
@@ -17656,7 +17119,7 @@ class BotRuntimeTests(unittest.TestCase):
 
         self.module._distance = counted_distance
         try:
-            runtime.update(.04, 1.04)
+            runtime.update(.04, frames[-1] + .04)
         finally:
             self.module._distance = original_distance
 
@@ -17672,13 +17135,12 @@ class BotRuntimeTests(unittest.TestCase):
 
         self.module.ai_driver.gun_yaw_limits = counted_limits
         try:
-            runtime = self.module.BotRuntime(
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                 1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                 adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                     self._stationary_command()),
                 direction_probe=lambda *unused: {
                     'clear': True, 'slope': 0.0},
-                visibility_probe=lambda *unused: True,
                 firing_lane_probe=lambda *unused: True,
                 ground_probe=lambda *unused: 0.0,
                 physics_ground_probe=lambda *unused: 0.0,
@@ -17704,6 +17166,7 @@ class BotRuntimeTests(unittest.TestCase):
                 id=100 + index, slot=index, x=float(index * 100),
                 z=float(index * 100))
             self.runtime.states[state['id']] = state
+            self.runtime._descriptors[state['id']] = self.runtime._descriptors[11]
 
         pose_fields = ('x', 'y', 'z', 'yaw', 'speed', 'push_x', 'push_z')
         poses_before = dict(
@@ -17743,11 +17206,18 @@ class BotRuntimeTests(unittest.TestCase):
                 'fire_allowed': False, 'shell_index': 1,
                 'fire_range': 400}],
             'bots': []})
-
-        self.runtime.update(.04, 1.0, players=[
+        players = [
             {'id': 2, 'team': 1, 'alive': True,
              'x': 5, 'y': 0, 'z': 5,
-             'effective_params': _effective_params_snapshot()}])
+             'effective_params': _effective_params_snapshot()}]
+
+        # The sight frontier answers the Bot's pair in a later decision; the
+        # decision that first sees the human receives its live pose.
+        native_host.until_seen(
+            self.runtime.sight_owner,
+            lambda attempt: self.runtime.update(
+                .04, 1.0 + .04 * attempt, players=players),
+            [(11, 2)])
 
         order = self.adapters[0].server_orders[-1]
         self.assertEqual(self.module.HUMAN_TARGET_ID_BASE + 2,
@@ -17783,11 +17253,10 @@ class BotRuntimeTests(unittest.TestCase):
         for sequence, case in enumerate(cases, 1):
             command, mode, start, goal, defense, extra = case
             with self.subTest(command=command):
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     direction_probe=lambda *unused: {
                         'clear': True, 'slope': 0.0},
-                    visibility_probe=lambda *unused: True,
                     firing_lane_probe=lambda *unused: True,
                     ground_probe=lambda *unused: 0.0,
                     physics_ground_probe=lambda *unused: 0.0,
@@ -17846,10 +17315,9 @@ class BotRuntimeTests(unittest.TestCase):
                 self.assertLess(min(distances), initial_distance - 0.5)
 
     def test_radio_stop_reaches_the_driver_as_zero_throttle(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -17927,14 +17395,14 @@ class BotRuntimeTests(unittest.TestCase):
             bot_states = {}
 
             def next_target(self, bot_id, position, goal, path_key, now,
-                            anchor, avoid, lookahead_distance=None,
+                            anchor, lookahead_distance=None,
                             movement_intent=True, native_capability=None):
                 calls.append((bot_id, goal, path_key, anchor))
                 # The navigation result is deliberately unrelated to the
                 # macro goal. A post-A* translation would change this tuple.
                 return (1.0, 0.0, 24.0)
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = Navigator()
         runtime.adapter = _installed_adapter(runtime)
         # The fixture grid has no baked cells for the occupied-route bypass.
@@ -18017,7 +17485,7 @@ class BotRuntimeTests(unittest.TestCase):
         }
 
         def bindings(insertion_order, first_bot):
-            runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
             runtime.states = {}
             for bot_id in insertion_order:
                 position = positions[bot_id]
@@ -18048,7 +17516,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual({0.0}, set(value[1] for value in forward.values()))
 
     def test_route_lane_cohort_prefers_authoritative_server_route(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         local_route = {'id': 'old-local-route', 'waypoints': (
             (0.0, 0.0, False), (80.0, 0.0, False))}
         runtime.states = {
@@ -18121,7 +17589,7 @@ class BotRuntimeTests(unittest.TestCase):
         }
 
         def bind(first_gate_order):
-            runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
             runtime.states = dict((bot_id, {
                 'id': bot_id, 'team': 1, 'slot': bot_id - 11,
                 'x': position[0], 'y': position[1], 'z': position[2],
@@ -18192,7 +17660,7 @@ class BotRuntimeTests(unittest.TestCase):
             def dry_segment_clear(*unused):
                 return True
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid(), bot_states={})
         runtime.baked_graph = {
             'bounds': (-100.0, -100.0, 100.0, 120.0)}
@@ -18288,7 +17756,7 @@ class BotRuntimeTests(unittest.TestCase):
             def dry_segment_clear(*unused, **unused_keywords):
                 return True
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid(), bot_states={})
         runtime.baked_graph = {
             'bounds': (-100.0, -100.0, 120.0, 120.0)}
@@ -18388,7 +17856,7 @@ class BotRuntimeTests(unittest.TestCase):
         for mode in ('ground', 'shallow', 'fatal', 'segment', 'bounds'):
             with self.subTest(mode=mode):
                 grid = Grid(mode)
-                runtime = module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+                runtime = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
                 runtime.navigator = types.SimpleNamespace(
                     grid=grid, bot_states={})
                 runtime.baked_graph = {
@@ -18454,7 +17922,7 @@ class BotRuntimeTests(unittest.TestCase):
                 super().__init__(grid=Grid())
 
             def next_target(self, bot_id, position, goal, path_key, now,
-                            anchor, avoid, lookahead_distance=None,
+                            anchor, lookahead_distance=None,
                             movement_intent=True, native_capability=None):
                 calls.append((goal, path_key))
                 self.bot_states[bot_id] = {
@@ -18463,7 +17931,7 @@ class BotRuntimeTests(unittest.TestCase):
                 }
                 return tuple(goal)
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = Navigator()
         runtime.adapter = _installed_adapter(runtime)
         runtime.baked_graph = {
@@ -18513,7 +17981,7 @@ class BotRuntimeTests(unittest.TestCase):
             def dry_segment_clear(*unused):
                 return True
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(grid=Grid(), bot_states={})
         runtime.baked_graph = {
             'bounds': (-500.0, -100.0, 500.0, 300.0)}
@@ -18573,7 +18041,7 @@ class BotRuntimeTests(unittest.TestCase):
         graph = json.loads(
             (PORT_ROOT / 'navgraphs' /
              '86_himmelsdorf_winter.json').read_text())
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = self.module.TerrainNavigator(
             lambda *unused: None, baked_graph=graph)
         runtime.baked_graph = graph
@@ -18645,9 +18113,9 @@ class BotRuntimeTests(unittest.TestCase):
                         state['_route_lane_forward'][0],
                         state['_route_lane_forward'][1]))
                 self.assertFalse(any(value > 1.0e-6 for value in overflow))
-                path = runtime.navigator.grid.plan(
-                    position, lane_goal, max_expansions=20000, now=1.0,
-                    prefer_clearance=False)
+                path = native_host.native_path(
+                    runtime.navigator, position, lane_goal, 1.0,
+                    max_expansions=20000)
                 self.assertTrue(path)
                 self.assertLessEqual(
                     math.hypot(path[-1][0] - lane_goal[0],
@@ -18667,14 +18135,17 @@ class BotRuntimeTests(unittest.TestCase):
         state = {'id': 11, 'half_length': 3.5, 'half_width': 1.7}
         outside = (506.0, 0.0, -316.0)
         inside = (494.0, 0.0, -316.0)
-        unguarded = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        unguarded = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         unguarded.baked_graph = graph
 
         self.assertFalse(any(value > 1.0e-6 for value in
                              unguarded._baked_boundary_overflow(
                                  state, outside, 0.0)))
 
-        runtime = self.module.BotRuntime(
+        # BattleRuntime narrows the graph to the arena before it builds the
+        # Bot runtime.
+        self.module.prebaked_navigation.clip_graph_to_arena(graph, arena)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
             baked_graph=graph, arena_bounds=arena)
@@ -18718,7 +18189,7 @@ class BotRuntimeTests(unittest.TestCase):
                 return end[0] >= self.block_before_x
 
         grid = Grid()
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = _NavigatorStandIn(grid=grid)
         runtime.baked_graph = {
             'bounds': (-100.0, -100.0, 100.0, 100.0)}
@@ -18776,7 +18247,7 @@ class BotRuntimeTests(unittest.TestCase):
             def dry_segment_clear(*unused):
                 return True
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = _NavigatorStandIn(grid=Grid())
         runtime.baked_graph = {
             'bounds': (-500.0, -500.0, 500.0, 500.0)}
@@ -18823,7 +18294,7 @@ class BotRuntimeTests(unittest.TestCase):
             checked.append((bot_id, end))
             return end[0] < -8.0
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(
             grid=Grid(), bot_states={},
             bot_segment_penalized=bot_edges_penalized)
@@ -18851,7 +18322,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_malinovka_route_lanes_allow_navigable_water_and_reject_fatal_hazards(self):
         graph = json.loads(
             (PORT_ROOT / 'navgraphs' / '02_malinovka.json').read_text())
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = self.module.TerrainNavigator(
             lambda *unused: None, baked_graph=graph)
         runtime.baked_graph = graph
@@ -18926,7 +18397,7 @@ class BotRuntimeTests(unittest.TestCase):
                 return True
 
         selected = (0.0, 0.0, 40.0)
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = types.SimpleNamespace(
             grid=Grid(), bot_states={11: {
                 'controlled_shallow_target': selected,
@@ -18968,7 +18439,7 @@ class BotRuntimeTests(unittest.TestCase):
                 self.penalty_calls = []
 
             def next_target(self, bot_id, position, goal, path_key, now,
-                            anchor, avoid, lookahead_distance=None,
+                            anchor, lookahead_distance=None,
                             movement_intent=True, native_capability=None):
                 calls.append(('planned', bot_id, path_key))
                 if self.grid.allow_direct and not self.penalized:
@@ -18984,19 +18455,19 @@ class BotRuntimeTests(unittest.TestCase):
                 self.penalty_calls.append((bot_id, start, end, now))
                 return self.penalized
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = Navigator()
         runtime.adapter = _installed_adapter(runtime)
         # The fixture grid has no baked cells for the occupied-route bypass.
         runtime._occupied_route_target = lambda *unused, **unused_keywords: None
-        runtime.states = {11: {'team': 1}}
+        runtime.states = {11: {'team': 1, 'half_length': 3.5, 'half_width': 1.7}}
         strategic = {
             'combat_mode': 'route', 'route_id': 'shore', 'route_index': 2,
         }
 
         selected = runtime._navigation_target(
             11, (0.0, 0.0, 0.0), (8.0, 0.0, 0.0), strategic,
-            {'now': 3.0})
+            {'now': 3.0, 'half_length': 3.5, 'half_width': 1.7})
 
         self.assertEqual((4.0, 0.0, 8.0), selected)
         self.assertEqual('planned', calls[-1][0])
@@ -19050,15 +18521,15 @@ class BotRuntimeTests(unittest.TestCase):
                 return None
 
             def next_target(self, bot_id, position, goal, path_key, now,
-                            anchor, avoid, lookahead_distance=None,
+                            anchor, lookahead_distance=None,
                             movement_intent=True, native_capability=None):
                 calls.append(path_key)
                 return goal
 
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.navigator = Navigator(grid=Grid())
         runtime.adapter = _installed_adapter(runtime)
-        runtime.states = {11: {'team': 1}}
+        runtime.states = {11: {'team': 1, 'half_length': 3.5, 'half_width': 1.7}}
         for target_id in (21, 22, None):
             runtime._navigation_target(
                 11, (0.0, 0.0, 0.0), (100.0, 0.0, 0.0), {
@@ -19074,11 +18545,11 @@ class BotRuntimeTests(unittest.TestCase):
         ], calls)
 
     def test_artillery_proof_hold_does_not_accumulate_macro_stall_time(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), baked_graph=_graph())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), baked_graph=_graph())
         runtime.navigator = self.module.TerrainNavigator(
             lambda *unused: None, baked_graph=_graph())
         runtime.adapter = _installed_adapter(runtime)
-        runtime.states = {11: {'id': 11, 'team': 1}}
+        runtime.states = {11: {'id': 11, 'team': 1, 'half_length': 3.5, 'half_width': 1.7}}
         current = (0.0, 0.0, 0.0)
         goal = (0.0, 0.0, 100.0)
         strategic = {'combat_mode': 'artillery_deploy', 'target_id': 21}
@@ -19223,6 +18694,9 @@ class BotRuntimeTests(unittest.TestCase):
             'shootable_by_bot_ids': [11],
             'x': 120.0, 'y': 0.0, 'z': 0.0,
             'health': 1000, 'max_health': 1000,
+            'radio_recipients': [
+                {'kind': 'bot', 'id': 11, 'time_left': 10.0},
+                {'kind': 'bot', 'id': 12, 'time_left': 10.0}],
         }], planner.known_targets(states, [enemy]), 1.0))
         defense = {
             'bases': {'1': [
@@ -19367,6 +18841,10 @@ class BotRuntimeTests(unittest.TestCase):
                 'visible': True, 'shootable_by_bot_ids': [11, 12],
                 'x': 0.0, 'y': 0.0, 'z': z,
                 'health': 1000, 'max_health': 1000,
+                'radio_recipients': [
+                    {'kind': 'bot', 'id': 11, 'time_left': 10.0},
+                    {'kind': 'bot', 'id': 12, 'time_left': 10.0},
+                    {'kind': 'bot', 'id': 13, 'time_left': 10.0}],
             }], known, 1.0))
         defense = {
             'bases': {'1': [
@@ -19403,7 +18881,7 @@ class BotRuntimeTests(unittest.TestCase):
         # default graph's spawn at z=100 is outside its z=0-only corridor;
         # using the old anchor as a private start used to hide that fixture.
         live_start = (-24.0, 0.0, 0.0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             ground_probe=lambda unused_x, unused_z, unused_hint: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -19452,12 +18930,27 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_authority_publishes_deduplicated_visibility_observations(self):
         self.runtime.battle_start(self.start)
-
-        outgoing = self.runtime.update(.04, 1.0, players=[
+        players = [
             {'id': 2, 'team': 1, 'alive': True,
              'x': 5, 'y': 0, 'z': 5,
              'health': 100, 'max_health': 100,
-             'effective_params': _effective_params_snapshot()}])
+             'effective_params': _effective_params_snapshot()}]
+        # One control period per callback.
+        period = self.module.PUBLICATION_SECONDS
+
+        def update(attempt):
+            return self.runtime.update(
+                period, 1.0 + period * attempt, players=players)
+
+        def direct(outgoing):
+            # A human's sighting is direct in an observation that falls
+            # inside the sample period of its frontier answer.
+            return any(contact['visible_by_player_ids']
+                       for value in outgoing
+                       if value['type'] == 'bot_observation'
+                       for contact in value['contacts'])
+        outgoing = native_host.until_seen(
+            self.runtime.sight_owner, update, [(2, 11), (11, 2)], direct)
 
         observation = [value for value in outgoing
                        if value['type'] == 'bot_observation'][0]
@@ -19478,7 +18971,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_bot_without_any_server_order_holds_without_fire_permission(self):
         adapter = _Adapter()
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
@@ -19496,7 +18989,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertFalse(hold['fire_allowed'])
 
     def test_live_bot_missing_from_a_batch_keeps_its_last_valid_order(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         runtime.states = {11: {'id': 11, 'alive': True}, 12: {'id': 12, 'alive': True},
                           13: {'id': 13, 'alive': False}}
         first = [{'id': bot_id, 'combat_mode': 'route', 'move_position': (bot_id, 0.0, 10.0)}
@@ -19520,7 +19013,7 @@ class BotRuntimeTests(unittest.TestCase):
                 raise ValueError('descriptor rebuild failed')
             return heavy
 
-        runtime = self.module.BotRuntime(1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(), player_descriptor_resolver=resolve,
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(), player_descriptor_resolver=resolve,
                                          vehicle_selector=bot_descriptor_resolvers.vehicles())
         raw = _admit_player({'id': 2, 'team': 2, 'alive': True, 'vehicle': 'test:heavy',
                              'x': 0.0, 'y': 0.0, 'z': 100.0})
@@ -19549,13 +19042,20 @@ class BotRuntimeTests(unittest.TestCase):
                 tags=(class_tag,), name=vehicle_name)
             return descriptor
 
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(target_descriptor),
-            visibility_probe=lambda *unused: True)
-        source = {
-            'id': 11, 'team': 1, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'view_range': 445.0,
-        }
+        # Only the human vehicles resolve through target_descriptor.
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, bot_descriptor_resolver=bot_descriptor_resolvers.bot(
+                lambda unused: _combat_descriptor()),
+            player_descriptor_resolver=bot_descriptor_resolvers.player(
+                target_descriptor),
+            vehicle_selector=bot_descriptor_resolvers.vehicles(),
+            ground_probe=lambda *unused: 0.0,
+            physics_ground_probe=lambda *unused: 0.0,
+            spawn_resolver=_spawn_resolver, baked_graph=_graph())
+        runtime.battle_start(dict(self.start, bots=[
+            {'id': 11, 'team': 1, 'slot': 0, 'name': 'Observer'}]))
+        source = runtime.states[11]
+        source.update(x=0.0, y=0.0, z=0.0)
         players = [
             {'id': 2, 'team': 2, 'alive': True,
              'vehicle': 'test:soft', 'x': 10.0, 'y': 0.0, 'z': 100.0,
@@ -19565,9 +19065,14 @@ class BotRuntimeTests(unittest.TestCase):
              'health': 1000, 'max_health': 1000},
         ]
         players = [_admit_player(value) for value in players]
-        contacts, unused_lookup = runtime._contacts_for(
-            source, players, 1.0)
-        runtime._contacts_for(source, players, 1.1)
+        contacts, unused_lookup = _native_contacts(
+            runtime, source, 1.0, players)
+        # The sight frontier answers both pairs in a later frame.
+        native_host.until_seen(
+            runtime.sight_owner,
+            lambda attempt: _native_contacts(
+                runtime, source, 1.1 + 0.01 * attempt, players),
+            [(11, 2), (11, 3)])
         by_network_id = dict((contact['network_id'], contact)
                              for contact in contacts)
 
@@ -19577,18 +19082,12 @@ class BotRuntimeTests(unittest.TestCase):
             by_network_id[3]['armor'], by_network_id[3]['class_tag']))
         self.assertEqual(['test:soft', 'test:hard'], descriptor_calls)
 
+        # The native control wrote each spotted target's team lease and pose.
         aggregate = {}
         for target_id, target in by_network_id.items():
             key = (1, 'human', target_id)
             aggregate[key] = (
                 True, set((11,)), target, set(), set((11,)))
-            runtime._renew_team_spot(key, 1.0)
-            runtime._visible_target_poses[key] = {
-                'position': target['position'],
-                'x': target['x'], 'y': target['y'], 'z': target['z'],
-                'yaw': target.get('yaw', 0.0),
-                'speed': target.get('speed', 0.0),
-            }
         observations = runtime._pack_observations(aggregate, 1.0)
         planner = BotPlanner()
         known = planner.known_targets([], players)
@@ -19620,11 +19119,10 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_cached_observation_uses_current_bot_pose_and_health(self):
         adapter = _FixedAdapter(self._stationary_command())
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -19639,7 +19137,14 @@ class BotRuntimeTests(unittest.TestCase):
             x=0.0, y=1.0, z=100.0, yaw=0.0,
             health=900, max_health=900, alive=True)
 
-        runtime.update(.04, 1.0)
+        frames = []
+
+        def first(attempt):
+            frames.append(1.0 + .04 * attempt)
+            runtime.update(.04, frames[-1])
+        # Bot 11 caches the decision that first sees Bot 12.
+        native_host.until_seen(runtime.sight_owner, first, [(11, 12)])
+        decisions = len(adapter.calls)
         cached_target = runtime._decision_cache[11][5][12]
         cached_snapshot = dict(cached_target)
         moved = (45.0, 2.0, 70.0)
@@ -19647,8 +19152,8 @@ class BotRuntimeTests(unittest.TestCase):
             x=moved[0], y=moved[1], z=moved[2],
             health=321, max_health=900)
         # Force the next publish frame to collect an observation while both
-        # bots still reuse their first decision/perception cache.
-        runtime._next_observation = 1.04
+        # bots still reuse their decision/perception cache.
+        runtime._next_observation = frames[-1] + .04
         indexed_players = []
         full_refreshes = []
         original_index = runtime._index_live_players
@@ -19665,7 +19170,7 @@ class BotRuntimeTests(unittest.TestCase):
         runtime._index_live_players = record_index
         runtime._refresh_target_poses = record_full_refresh
         try:
-            outgoing = runtime.update(.04, 1.04)
+            outgoing = runtime.update(.04, frames[-1] + .04)
         finally:
             runtime._index_live_players = original_index
             runtime._refresh_target_poses = original_refresh
@@ -19679,7 +19184,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(moved, (contact['x'], contact['y'], contact['z']))
         self.assertEqual(321, contact['health'])
         self.assertEqual(900, contact['max_health'])
-        self.assertEqual(2, len(adapter.calls))
+        self.assertEqual(decisions, len(adapter.calls))
         self.assertEqual([1], indexed_players)
         self.assertEqual([1, 1], full_refreshes)
         self.assertIs(cached_target, runtime._decision_cache[11][5][12])
@@ -19695,7 +19200,7 @@ class BotRuntimeTests(unittest.TestCase):
         def visibility(source, unused_target):
             return source['id'] == 11
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.05, clip=(1,))),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
@@ -19703,7 +19208,7 @@ class BotRuntimeTests(unittest.TestCase):
             # Bot 11 spots for the team, while only bot 12 owns the clear
             # barrel lane. Team visibility and per-bot shootability are
             # deliberately different facts.
-            visibility_probe=visibility,
+            sees=visibility,
             firing_lane_probe=firing_lane,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -19722,8 +19227,25 @@ class BotRuntimeTests(unittest.TestCase):
             'health': 1000, 'max_health': 1000,
         }
         enemy = _admit_player(enemy)
+        frames = []
 
-        outgoing = runtime.update(.04, 1.0, players=[enemy])
+        def update(attempt):
+            # Both guns are still in their opening reload when the first
+            # observation reports the spot: hold that reload at its start.
+            for bot_id in (11, 12):
+                runtime._gun_states[bot_id].elapsed = 0.0
+            frames.append(1.0 + .04 * attempt)
+            return runtime.update(.04, frames[-1], players=[enemy])
+
+        def published(outgoing):
+            # Team visibility queues both lanes, which run at their own
+            # phases; the observation that follows them reports both.
+            return len(lane_calls) >= 2 and any(
+                message['type'] == 'bot_observation' for message in outgoing)
+        # Each Bot casts its own ray at the enemy; only Bot 11's is clear.
+        outgoing = native_host.until_seen(
+            runtime.sight_owner, update, [(11, 2), (12, 2)], published)
+        observed = frames[-1]
         bot_states = next(bot_state_rows.bots(message) for message in outgoing
                           if message['type'] == 'bot_state')
         observation = next(message for message in outgoing
@@ -19739,10 +19261,10 @@ class BotRuntimeTests(unittest.TestCase):
         planner = BotPlanner()
         known = planner.known_targets(bot_states, [enemy])
         self.assertEqual(1, planner.report_contacts(
-            observation['contacts'], known, 1.0))
+            observation['contacts'], known, observed))
         orders = dict((order['id'], order) for order in
                       planner.build_orders(
-                          manifest, bot_states, [enemy], 1.0)['orders'])
+                          manifest, bot_states, [enemy], observed)['orders'])
         self.assertIsNone(orders[11]['target_id'])
         # Bot 11 keeps its own lane; it already holds that short lane's end.
         self.assertEqual(('hold', LANE),
@@ -19753,7 +19275,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertFalse(orders[12]['fire_allowed'])
 
         payload = planner.build_orders(
-            manifest, bot_states, [enemy], 1.0)
+            manifest, bot_states, [enemy], observed)
         self.assertTrue(runtime._apply_orders({
             'bot_order_revision': payload['revision'],
             'bot_orders': payload['orders'],
@@ -19761,7 +19283,7 @@ class BotRuntimeTests(unittest.TestCase):
         # Team spotting does not pull bot 11 off its route. Bot 12 owns the
         # current firing lane and becomes the sole shooter after reloading.
         for index in range(4):
-            now = 1.21 + index * .21
+            now = observed + .21 + index * .21
             runtime.update(.06, now, players=[enemy])
             payload = planner.build_orders(
                 manifest, list(runtime.states.values()), [enemy], now)
@@ -19773,13 +19295,12 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertGreater(runtime.states[12]['fire_seq'], 0)
 
     def test_low_health_support_keeps_facing_and_firing_without_retreat(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=8.0, clip=(1,),
                 turret_yaw_limits=(-0.1, 0.1))),
             direction_probe=lambda *unused: {
                 'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -19816,6 +19337,7 @@ class BotRuntimeTests(unittest.TestCase):
             'visible': True, 'shootable_by_bot_ids': [11],
             'x': 0.0, 'y': 0.0, 'z': 20.0,
             'health': 1000, 'max_health': 1000,
+            'radio_recipients': [{'kind': 'bot', 'id': 11, 'time_left': 10.0}],
         }], planner.known_targets(bot_states, [enemy]), 1.0))
         payload = planner.build_orders(
             manifest, bot_states, [enemy], 1.0)
@@ -19842,6 +19364,8 @@ class BotRuntimeTests(unittest.TestCase):
                     'visible': True, 'shootable_by_bot_ids': [11],
                     'x': 0.0, 'y': 0.0, 'z': 20.0,
                     'health': 1000, 'max_health': 1000,
+                    'radio_recipients': [
+                        {'kind': 'bot', 'id': 11, 'time_left': 10.0}],
                 }], planner.known_targets(bot_states, [enemy]), now)
                 payload = planner.build_orders(manifest, bot_states, [enemy], now)
                 runtime._apply_orders({
@@ -19893,6 +19417,7 @@ class BotRuntimeTests(unittest.TestCase):
             'visible': True, 'shootable_by_bot_ids': [11],
             'x': 0.0, 'y': 0.0, 'z': 150.0,
             'health': 1000, 'max_health': 1000,
+            'radio_recipients': [{'kind': 'bot', 'id': 11, 'time_left': 10.0}],
         }], planner.known_targets(bot_states, [enemy]), 1.0))
 
         order = planner.build_orders(
@@ -19904,11 +19429,11 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(0.0, order['throttle_override'])
 
     def test_far_detail_observation_keeps_all_bots_and_explicit_lane_list(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: False,
+            sees=lambda *unused: False,
             firing_lane_probe=lambda *unused: False,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -19969,14 +19494,13 @@ class BotRuntimeTests(unittest.TestCase):
                     clear_id = 11 if source['team'] == 1 else 25
                     return source['id'] == clear_id
 
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1,
                     **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                         self._stationary_command()),
                     direction_probe=lambda *unused: {
                         'clear': True, 'slope': 0.0},
-                    visibility_probe=lambda *unused: True,
                     firing_lane_probe=firing_lane,
                     ground_probe=lambda *unused: 0.0,
                     physics_ground_probe=lambda *unused: 0.0,
@@ -19990,7 +19514,11 @@ class BotRuntimeTests(unittest.TestCase):
                 per_frame = []
                 observations = []
                 lane_complete_at = [None]
-                for frame in range(int(fps * 0.6) + 1):
+                # The worker's supplemental scan samples at most
+                # MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME pairs per control
+                # frame, so the 435 pairs need 28 of them: 1.4 seconds at
+                # 40 FPS, where every second frame completes a period.
+                for frame in range(int(fps * 2.0) + 1):
                     now = 1.0 + frame / float(fps)
                     frame_time[0] = now
                     before = sum(len(values)
@@ -20008,9 +19536,11 @@ class BotRuntimeTests(unittest.TestCase):
                             continue
                         observations.append((now, message))
 
-                # The one-second tactical scan obeys one global render-frame
-                # budget, while the first visibility observation publishes
-                # immediately with only the lane samples already available.
+                # The tactical scan obeys one global render-frame budget,
+                # while the first visibility observation publishes on the
+                # first authority tick with only the lane samples already
+                # available. Observations follow control frames, which are
+                # at most one control period plus one render frame apart.
                 self.assertLessEqual(
                     max(per_frame),
                     self.module.MAX_SHOT_LANE_PAIRS_PER_FRAME)
@@ -20018,7 +19548,8 @@ class BotRuntimeTests(unittest.TestCase):
                 self.assertIsNotNone(lane_complete_at[0])
                 self.assertTrue(observations)
                 self.assertLessEqual(
-                    observations[0][0], 1.0 + 1.0 / fps + 1e-9)
+                    observations[0][0],
+                    1.0 + self.module.PUBLICATION_SECONDS + 1e-9)
                 self.assertTrue(any(
                     contact['shootable_by_bot_ids'] != (
                         [11] if contact['target_team'] == 2 else [25])
@@ -20027,18 +19558,28 @@ class BotRuntimeTests(unittest.TestCase):
                     max(later[0] - earlier[0]
                         for earlier, later in zip(
                             observations, observations[1:])),
-                    self.module.OBSERVATION_SECONDS + 1.0 / fps + 1e-9)
+                    self.module.OBSERVATION_SECONDS +
+                    self.module.PUBLICATION_SECONDS + 1.0 / fps + 1e-9)
                 complete_observations = [
                     observation for sample_time, observation in observations
                     if sample_time + 1e-9 >= lane_complete_at[0]]
                 self.assertTrue(complete_observations)
+                # A clear lane is published while its receipt is fresh (one
+                # tactical cycle plus one control period). The worker's
+                # bounded scan can return to a pair after its receipt
+                # expired, so a clear shooter may be missing; a blocked
+                # shooter is never published.
+                published = 0
                 for observation in complete_observations:
                     self.assertEqual(30, len(observation['contacts']))
                     for contact in observation['contacts']:
                         expected = (
                             [11] if contact['target_team'] == 2 else [25])
-                        self.assertEqual(
-                            expected, contact['shootable_by_bot_ids'])
+                        self.assertLessEqual(
+                            set(contact['shootable_by_bot_ids']),
+                            set(expected))
+                        published += len(contact['shootable_by_bot_ids'])
+                self.assertGreater(published, 0)
 
     def test_worker_supplemental_lanes_are_bounded_fair_and_selected_first(self):
         command = self._stationary_command()
@@ -20069,13 +19610,12 @@ class BotRuntimeTests(unittest.TestCase):
                                int(target['network_id'])))
             return True
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **unused_kwargs:
                 HoldAdapter(command),
             direction_probe=lambda *unused: {
                 'clear': True, 'collision': False, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=firing_lane,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -20093,11 +19633,16 @@ class BotRuntimeTests(unittest.TestCase):
         first_complete = None
         completed_snapshot = None
         saw_pending = False
+        selected_seen = None
         for frame_index in range(80):
             frame[0] = frame_index
+            rays = len(runtime.sight_owner.rays)
             runtime.update(
                 self.module.WORKER_CONTROL_SECONDS,
                 1.0 + frame_index * self.module.WORKER_CONTROL_SECONDS)
+            if (selected_seen is None and
+                    (11, 25) in runtime.sight_owner.rays[rays:]):
+                selected_seen = frame_index
             calls_before_diagnostics = len(lane_calls)
             diagnostics = runtime.diagnostic_totals()
             self.assertEqual(calls_before_diagnostics, len(lane_calls))
@@ -20118,7 +19663,18 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertLessEqual(
             max(per_frame),
             self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
-        self.assertEqual((11, 25), lane_calls[0][1:])
+        # Team-mates may spot Bot 25 first, and their lanes run at their
+        # phases. Once Bot 11 has its selected target in view, every frame
+        # that services that lane services it ahead of the roster.
+        self.assertIsNotNone(selected_seen)
+        selected_frames = sorted(set(
+            call[0] for call in lane_calls
+            if call[1:] == (11, 25) and call[0] >= selected_seen))
+        self.assertTrue(selected_frames)
+        for selected_frame in selected_frames:
+            self.assertEqual((11, 25), next(
+                call[1:] for call in lane_calls
+                if call[0] == selected_frame))
         expected = set(
             (source['id'], target['id'])
             for source in roster for target in roster
@@ -20162,13 +19718,12 @@ class BotRuntimeTests(unittest.TestCase):
         ]
         frame = [0]
         lane_samples = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {
                 'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=lambda source, target: lane_samples.append((
                 frame[0], int(source['id']), int(target['network_id']),
                 tuple(target['position']))) or True,
@@ -20186,18 +19741,31 @@ class BotRuntimeTests(unittest.TestCase):
             return original_live_records(*args, **kwargs)
 
         runtime._shot_lane_live_records = counted_live_records
-        runtime.update(self.module.WORKER_CONTROL_SECONDS, 1.0)
-        self.assertLessEqual(
-            materialized.count(0),
-            self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
-        self.assertTrue(runtime._shot_lane_work_set)
+
+        def update(frame_index):
+            frame[0] = frame_index
+            runtime.update(
+                self.module.WORKER_CONTROL_SECONDS,
+                1.0 + frame_index * self.module.WORKER_CONTROL_SECONDS)
+            self.assertLessEqual(
+                materialized.count(frame_index),
+                self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
+
+        def selectable():
+            # A queued Bot pair whose source holds that target in view.
+            return [key for key in sorted(runtime._shot_lane_work_set)
+                    if key[1] == 'bot' and
+                    key[2] in runtime._decision_cache[key[0]][5]]
+        # Lane identities are queued once the frontier's answers make their
+        # targets team-visible.
+        native_host.until_seen(
+            runtime.sight_owner, update, [],
+            lambda unused: bool(selectable()))
         self.assertTrue(all(
             isinstance(key, tuple) and len(key) == 3
             for key in runtime._shot_lane_work))
 
-        selected_key = next(
-            key for key in runtime._shot_lane_work_set
-            if key[1] == 'bot')
+        selected_key = selectable()[0]
         source_id, unused_kind, target_id = selected_key
         target = runtime.states[target_id]
         target.update(x=321.0, y=4.0, z=-123.0)
@@ -20208,146 +19776,30 @@ class BotRuntimeTests(unittest.TestCase):
         cached[3] = command
         runtime._decision_cache[source_id] = tuple(cached)
 
-        frame[0] = 1
-        runtime.update(self.module.WORKER_CONTROL_SECONDS, 1.1)
-        self.assertLessEqual(
-            materialized.count(1),
-            self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
+        # The queued pair is serviced at its phase of the current cycle and
+        # reads the pose the target has in that frame; airborne at y=4 it
+        # falls from frame to frame.
+        start = len(lane_samples)
+        poses = {}
+
+        def moved(attempt):
+            poses[frame[0] + 1] = (target['x'], target['y'], target['z'])
+            update(frame[0] + 1)
+        native_host.until_seen(
+            runtime.sight_owner, moved, [],
+            lambda unused: any(sample[1:3] == (source_id, target_id)
+                               for sample in lane_samples[start:]))
         selected_samples = [
-            sample for sample in lane_samples
-            if sample[0] == 1 and sample[1:3] ==
-            (source_id, target_id)]
+            sample for sample in lane_samples[start:]
+            if sample[1:3] == (source_id, target_id)]
         self.assertTrue(selected_samples)
         self.assertEqual(
-            (321.0, 4.0, -123.0), selected_samples[0][3])
-
-    def test_compact_target_template_is_reused_per_pose_phase(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
-        target = {
-            'id': 25, 'team': 2, 'alive': True,
-            'x': 10.0, 'y': 1.0, 'z': 20.0, 'yaw': 0.2,
-            'speed': 3.0, 'health': 800, 'max_health': 1000,
-            'velocity': (1.0, 0.0, 2.0), 'fire_seq': 4,
-            'critical': {'crew_ko': ['commander']},
-            'profile': {'class_tag': 'mediumTank', 'armor': 80.0},
-            'unused_full_state_payload': list(range(200)),
-        }
-        runtime.states = {25: target}
-        runtime._visible = lambda *unused: True
-        copies = []
-        original_copy = runtime._copy_target_fields
-
-        def counted_copy(raw, names):
-            copies.append((raw['id'], tuple(names)))
-            return original_copy(raw, names)
-
-        runtime._copy_target_fields = counted_copy
-        tick = {}
-        first, unused_lookup = runtime._contacts_for(
-            {'id': 11, 'team': 1}, [], 1.0,
-            visibility_tick=tick, processed_bot_ids=set())
-        second, unused_lookup = runtime._contacts_for(
-            {'id': 12, 'team': 1}, [], 1.0,
-            visibility_tick=tick, processed_bot_ids=set())
-
-        self.assertEqual(1, len(copies))
-        self.assertNotIn('unused_full_state_payload', first[0])
-        self.assertNotIn('unused_full_state_payload', second[0])
-        self.assertEqual((1.0, 0.0, 2.0),
-                         runtime._target_velocity(first[0]))
-        self.assertEqual({'crew_ko': ['commander']},
-                         first[0]['critical'])
-        self.assertEqual('mediumTank',
-                         first[0]['profile']['class_tag'])
-        self.assertIs(
-            tick['target_templates'][('bot', 25, False)],
-            runtime._bot_observation_target(
-                25, target, tick, set()))
-
-        target.update(x=40.0, z=50.0)
-        post_phase, unused_lookup = runtime._contacts_for(
-            {'id': 13, 'team': 1}, [], 1.0,
-            visibility_tick=tick, processed_bot_ids=set((25,)))
-        self.assertEqual(2, len(copies))
-        self.assertEqual((40.0, 1.0, 50.0),
-                         post_phase[0]['position'])
-        self.assertEqual(
-            set((('bot', 25, False), ('bot', 25, True))),
-            set(tick['target_templates']))
-
-    def test_contact_pose_reuse_preserves_observer_and_motion_boundaries(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
-        bot = {'id': 25, 'team': 2, 'alive': True,
-               'x': 10.0, 'y': 1.0, 'z': 20.0, 'yaw': 0.2,
-               'velocity': (1.0, 0.0, 2.0), 'gun_pitch': 0.3}
-        player = _admit_player(dict(bot, id=2))
-        runtime.states = {25: bot}
-        sight_calls = []
-
-        def visible(source, target, *unused):
-            sight_calls.append((source['id'], target['kind']))
-            return source['id'] != 13
-
-        runtime._visible = visible
-        tick = {}
-        first, unused = runtime._contacts_for(
-            {'id': 11, 'team': 1}, [player], 1.0,
-            visibility_tick=tick, processed_bot_ids=set())
-        remembered = dict(runtime._visible_target_poses)
-        # Observer-local edits must never contaminate the shared projection.
-        first[0].update(x=999.0, gun_pitch=2.0)
-        second, unused = runtime._contacts_for(
-            {'id': 12, 'team': 1}, [player], 1.0,
-            visibility_tick=tick, processed_bot_ids=set())
-        for target in second:
-            key = (1, target['kind'], target['network_id'])
-            self.assertIs(remembered[key], runtime._visible_target_poses[key])
-            self.assertEqual((10.0, 1.0, 20.0), target['position'])
-            self.assertEqual(0.3, target['gun_pitch'])
-
-        # This observer previously received these poses before losing contact.
-        # A global team pose alone is no longer an observer's visibility lease.
-        for key, pose in remembered.items():
-            runtime._radio_network.observe(('bot', 13), key[1:], 0.0, 10.0, pose)
-        bot.update(x=40.0, gun_pitch=0.6)
-        player.update(x=70.0, gun_pitch=0.9)
-        hidden, unused = runtime._contacts_for(
-            {'id': 13, 'team': 1}, [player], 1.0,
-            visibility_tick=tick, processed_bot_ids=set((25,)))
-        for target in hidden:
-            self.assertFalse(target['direct_visible'])
-            self.assertFalse(target['fresh_visible'])
-            self.assertEqual((10.0, 1.0, 20.0), target['position'])
-            self.assertEqual(0.3, target['gun_pitch'])
-        hidden[0].update(x=999.0, gun_pitch=2.0,
-                         direct_visible=True, fresh_visible=True)
-        hidden_again, unused = runtime._contacts_for(
-            {'id': 13, 'team': 1}, [player], 1.0,
-            visibility_tick=tick, processed_bot_ids=set((25,)))
-        for target in hidden_again:
-            self.assertFalse(target['direct_visible'])
-            self.assertFalse(target['fresh_visible'])
-            self.assertEqual(10.0, target['x'])
-            self.assertEqual(0.3, target['gun_pitch'])
-        post_motion, unused = runtime._contacts_for(
-            {'id': 14, 'team': 1}, [player], 1.0,
-            visibility_tick=tick, processed_bot_ids=set((25,)))
-        self.assertEqual([10.0, 40.0], [target['x'] for target in post_motion])
-        self.assertEqual([0.3, 0.6],
-                         [target['gun_pitch'] for target in post_motion])
-        next_tick, unused = runtime._contacts_for(
-            {'id': 15, 'team': 1}, [player], 1.1,
-            visibility_tick={}, processed_bot_ids=set())
-        self.assertEqual([70.0, 40.0], [target['x'] for target in next_tick])
-        self.assertEqual(12, len(sight_calls))
-        for pose in remembered.values():
-            self.assertEqual(10.0, pose['x'])
-            self.assertEqual(0.3, pose['gun_pitch'])
+            poses[selected_samples[0][0]], selected_samples[0][3])
+        self.assertEqual((321.0, -123.0), (
+            selected_samples[0][3][0], selected_samples[0][3][2]))
 
     def test_compact_human_target_keeps_dynamic_spotting_contract(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
         player = _admit_player({
             'id': 2, 'team': 2, 'alive': True,
@@ -20376,100 +19828,8 @@ class BotRuntimeTests(unittest.TestCase):
         profile = runtime._spotting_profile(target)
         self.assertEqual(3, len(profile))
 
-    def test_shared_radio_pose_stays_separate_from_post_motion_direct_pose(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
-        bot = {
-            'id': 25, 'team': 2, 'alive': True,
-            'x': 10.0, 'y': 1.0, 'z': 20.0, 'yaw': 0.2,
-            'pitch': 0.1, 'roll': -0.1, 'aim_yaw': 0.4,
-            'turret_yaw': 0.3, 'gun_pitch': 0.5,
-            'speed': 3.0, 'velocity': (1.0, 0.0, 2.0),
-        }
-        runtime.states = {25: bot}
-        sources = dict((key, {'id': key, 'team': 1})
-                       for key in (11, 12, 13, 14))
-        runtime._radio_network.configure({
-            ('bot', key): (1, (0.0 if key != 14 else 5000.0, 0.0, 0.0), 100.0)
-            for key in sources}, 1.0)
-        runtime._visible = lambda source, *unused: source['id'] in (11, 13)
-        tick = {}
-        before, unused = runtime._contacts_for(
-            sources[11], [], 1.0, visibility_tick=tick,
-            processed_bot_ids=set())
-        before_pose = dict(runtime._visible_target_poses[(1, 'bot', 25)])
-        # A same-timestamp radio donor retains its old pose after integration.
-        bot.update(x=40.0, yaw=0.7, gun_pitch=0.9,
-                   velocity=(4.0, 0.0, 5.0))
-        shared, unused = runtime._contacts_for(
-            sources[12], [], 1.0, visibility_tick=tick,
-            processed_bot_ids={25})
-        self.assertTrue(shared[0]['visible'])
-        self.assertTrue(shared[0]['fresh_visible'])
-        self.assertFalse(shared[0]['direct_visible'])
-        for name, value in before_pose.items():
-            self.assertEqual(value, shared[0][name], name)
-        shared[0].update(x=999.0, gun_pitch=9.0)
-
-        direct, unused = runtime._contacts_for(
-            sources[13], [], 1.0, visibility_tick=tick,
-            processed_bot_ids={25})
-        self.assertTrue(direct[0]['direct_visible'])
-        self.assertEqual((40.0, 1.0, 20.0), direct[0]['position'])
-        self.assertEqual(0.9, direct[0]['gun_pitch'])
-        self.assertEqual((4.0, 0.0, 5.0), direct[0]['velocity'])
-        self.assertEqual(10.0, before[0]['x'])
-        self.assertEqual(before_pose,
-                         runtime._radio_network.observations[
-                             ('bot', 11)][('bot', 25)][2])
-
-        # The disconnected observer gets no optional live or donated pose,
-        # even though another hidden observer used this exact template first.
-        unknown, lookup = runtime._contacts_for(
-            sources[14], [], 1.0, visibility_tick=tick,
-            processed_bot_ids={25})
-        self.assertEqual({}, lookup)
-        self.assertFalse(unknown[0]['visible'])
-        self.assertFalse(unknown[0]['fresh_visible'])
-        self.assertEqual((0.0, 0.0, 0.0), unknown[0]['position'])
-        for name in ('pitch', 'roll', 'aim_yaw', 'turret_yaw',
-                     'gun_pitch', 'velocity'):
-            self.assertNotIn(name, unknown[0])
-
-    def test_human_observation_visits_each_enemy_target_once(self):
-        runtime = self.module.BotRuntime(
-            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
-        runtime.states = {11: {
-            'id': 11, 'team': 2, 'alive': True,
-            'x': 0.0, 'y': 0.0, 'z': 100.0,
-            'health': 100, 'max_health': 100,
-        }}
-        player = _admit_player({
-            'id': 2, 'team': 1, 'alive': True,
-            'x': 0.0, 'y': 0.0, 'z': 0.0,
-        })
-        visible_calls = []
-        key_calls = []
-        runtime._visible = lambda source, target, *unused: (
-            visible_calls.append((source['id'], target['network_id'])) or
-            True)
-        original_key = runtime._observer_target_key
-
-        def counted_key(target):
-            key_calls.append(target['network_id'])
-            return original_key(target)
-
-        runtime._observer_target_key = counted_key
-        aggregate = {}
-        runtime._append_human_observations(
-            [player], 1.0, aggregate, {}, {})
-
-        self.assertEqual([(2, 11)], visible_calls)
-        self.assertEqual([11], key_calls)
-        self.assertEqual(set((2,)), aggregate[(1, 'bot', 11)][3])
-
     def test_lane_identity_is_removed_when_target_dies_or_changes_team(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             firing_lane_probe=lambda *unused: self.fail(
                 'an invalid identity must not reach the lane probe'))
@@ -20495,7 +19855,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertNotIn(key, runtime._shot_lane_work_set)
 
     def test_confirmed_empty_source_retires_lane_but_reload_and_unknown_do_not(self):
-        runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), firing_lane_probe=lambda *args:
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), firing_lane_probe=lambda *args:
             self.fail('empty inventory cannot require a firing lane'))
         runtime.states = {11:dict(id=11,team=1,alive=True,ammo_remaining=[0,0]),
                           25:dict(id=25,team=2,alive=True)}
@@ -20518,7 +19878,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_lane_range_rejects_leave_service_slots_for_nearby_targets(self):
         calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), firing_lane_probe=lambda source, target: calls.append(
                 (source['id'], target['network_id'], target['position'])) or True)
         runtime.states = {11: {
@@ -20565,7 +19925,7 @@ class BotRuntimeTests(unittest.TestCase):
                 for offset in (-0.001, 0.0, 0.001):
                     with self.subTest(kind=kind, class_tag=class_tag, offset=offset):
                         calls = []
-                        runtime = self.module.BotRuntime(
+                        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                             1, **bot_descriptor_resolvers.resolvers(), firing_lane_probe=lambda *args:
                                 calls.append(args) or True)
                         runtime.states = {11: {
@@ -20593,12 +19953,11 @@ class BotRuntimeTests(unittest.TestCase):
                                        (0.5, False, 'cover')):
             with self.subTest(ready=ready, stale=stale):
                 calls = []
-                runtime = self.module.BotRuntime(
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                     1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                     adapter_factory=lambda *args, **kwargs:
                         _FixedAdapter(self._stationary_command()),
                     direction_probe=lambda *args: {'clear': True, 'slope': 0.0},
-                    visibility_probe=lambda *args: True,
                     firing_lane_probe=lambda *args: True,
                     cover_probe=lambda *args: calls.append('cover') or (),
                     ground_probe=lambda *args: 0.0,
@@ -20611,8 +19970,11 @@ class BotRuntimeTests(unittest.TestCase):
                 source = dict(runtime.states[11], team=2 if stale else 1)
                 target = {'kind': 'bot', 'network_id': 12}
                 key = (source['team'], 'bot', 12)
+                # The team lease and pose the native control writes when
+                # this team spots the target at 1.0.
                 runtime._visible_target_poses[key] = dict(runtime.states[12])
-                runtime._renew_team_spot(key, 1.0)
+                runtime._spot_until[key] = (
+                    1.0 + self.module.spotting.SPOT_MEMORY_SECONDS)
                 runtime._cover_queue = [(ready, 11, source, target, (0, 0, 0), ())]
                 runtime._next_cover_refresh = 100.0
                 runtime._service_shot_lane_work = lambda *args: (
@@ -20623,7 +19985,7 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_lane_budget_debt_counts_only_due_native_work(self):
         native_calls = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             firing_lane_probe=lambda *args: native_calls.append(args) or True)
         runtime.states = {
@@ -20665,7 +20027,7 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual([], native_calls)
 
     def test_old_lane_sample_needs_a_current_fresh_team_spot(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()))
         runtime.states = {11: {
             'id': 11, 'team': 1, 'alive': True,
@@ -20688,14 +20050,14 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_unspotted_team_targets_do_not_spend_static_lane_rays(self):
         lane_pairs = []
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1,
             **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {
                 'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: False,
+            sees=lambda *unused: False,
             firing_lane_probe=lambda source, target: lane_pairs.append((
                 source['id'], target['network_id'])) or True,
             ground_probe=lambda *unused: 0.0,
@@ -20731,14 +20093,14 @@ class BotRuntimeTests(unittest.TestCase):
             visibility_pairs.append((source['id'], target['network_id']))
             return source['id'] == 11
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1,
             **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {
                 'clear': True, 'slope': 0.0},
-            visibility_probe=visibility,
+            sees=visibility,
             firing_lane_probe=lambda source, target: lane_pairs.append((
                 source['id'], target['network_id'])) or True,
             ground_probe=lambda *unused: 0.0,
@@ -20752,18 +20114,26 @@ class BotRuntimeTests(unittest.TestCase):
         ]
         runtime.battle_start(dict(self.start, bots=roster))
 
-        observations = []
-        for frame in range(30):
-            observations.extend(
-                message for message in runtime.update(
-                    1.0 / 60.0, 1.0 + frame / 60.0)
-                if message['type'] == 'bot_observation')
+        def contact_of(outgoing):
+            return next((
+                contact for message in outgoing
+                if message['type'] == 'bot_observation'
+                for contact in message['contacts']
+                if contact['observing_team'] == 1 and
+                contact['target_id'] == 13), None)
 
-        contact = next(
-            contact for observation in observations
-            for contact in observation['contacts']
-            if contact['observing_team'] == 1 and
-            contact['target_id'] == 13)
+        def credited(outgoing):
+            # Both shooters' lanes run at their own phases once Bot 11's
+            # spot makes the target team-visible. A Bot is credited with a
+            # direct sighting in an observation after a decision that the
+            # frontier answered.
+            contact = contact_of(outgoing)
+            return bool((11, 13) in lane_pairs and (12, 13) in lane_pairs and
+                        contact is not None and contact['visible_by_bot_ids'])
+        contact = contact_of(native_host.until_seen(
+            runtime.sight_owner,
+            lambda attempt: runtime.update(1.0 / 60.0, 1.0 + attempt / 60.0),
+            [(11, 13), (12, 13)], credited))
         self.assertTrue(contact['visible'])
         self.assertEqual([11, 12], contact['shootable_by_bot_ids'])
         self.assertIn((11, 13), lane_pairs)
@@ -20779,14 +20149,14 @@ class BotRuntimeTests(unittest.TestCase):
             visibility_pairs.append((source['id'], target['network_id']))
             return False
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1,
             **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 self._stationary_command()),
             direction_probe=lambda *unused: {
                 'clear': True, 'slope': 0.0},
-            visibility_probe=visibility,
+            sees=visibility,
             firing_lane_probe=lambda *unused: True,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -20799,7 +20169,13 @@ class BotRuntimeTests(unittest.TestCase):
         ]
         runtime.battle_start(dict(self.start, bots=roster))
 
-        runtime.update(1.0 / 60.0, 1.0)
+        # At 60 FPS every second callback completes a control period. Each
+        # observer asks for its own pair; Bot 11's negative answer does not
+        # stand in for Bot 12's, which casts its own ray when answered.
+        native_host.until_seen(
+            runtime.sight_owner,
+            lambda attempt: runtime.update(1.0 / 60.0, 1.0 + attempt / 60.0),
+            [(11, 13), (12, 13)])
 
         self.assertIn((11, 13), visibility_pairs)
         self.assertIn((12, 13), visibility_pairs)
@@ -20812,12 +20188,11 @@ class BotRuntimeTests(unittest.TestCase):
             lane_probes[0] += 1
             return source['id'] == clear_observer[source['team']]
 
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
                 reload_time=0.5, clip=(1,))),
             adapter_factory=lambda *args, **kwargs: _Adapter(*args),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
-            visibility_probe=lambda *unused: True,
             firing_lane_probe=firing_lane,
             ground_probe=lambda *unused: 0.0,
             physics_ground_probe=lambda *unused: 0.0,
@@ -20878,8 +20253,17 @@ class BotRuntimeTests(unittest.TestCase):
             self.assertTrue(all(
                 'shootable_by_bot_ids' in contact for contact in contacts))
             known = planner.known_targets(bot_states, [])
-            self.assertEqual(29, planner.report_contacts(
-                contacts, known, now))
+            accepted = planner.report_contacts(contacts, known, now)
+            if observation_batches == 1:
+                # The first batch follows one control frame. Its native sight
+                # probes (MAX_VISIBILITY_PROBES_PER_FRAME) cover only part of
+                # the 420 pairs and a deferred pair fails closed, so the
+                # planner accepts exactly the contacts already visible.
+                self.assertEqual(sum(
+                    1 for contact in contacts if contact['visible']),
+                    accepted)
+            else:
+                self.assertEqual(29, accepted)
             orders = planner.build_orders(
                 manifest, bot_states, [], now)['orders']
             contact_by_target = dict(
@@ -20993,11 +20377,11 @@ class BotRuntimeTests(unittest.TestCase):
             ],
         }, manifest['route'])
 
-        server = BattleState(map_name='01_karelia', bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+        server = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         server.client_build = CLIENT_BUILD_0922
         server.phase = 'battle'
         server.players[1] = Player(
-            1, _CaptureSocket(), ('127.0.0.1', 1), team=1, slot=0)
+            1, _CaptureSocket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         server.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         server.bot_roster = [
             {'id': 11, 'team': 2, 'slot': 0, 'name': 'Bot'}]
@@ -21026,16 +20410,17 @@ class BotRuntimeTests(unittest.TestCase):
 
     def test_probe_rejects_water_collision_and_steep_slope(self):
         for probe in ({'clear': True, 'water': True}, {'clear': True, 'collision': True}, {'clear': True, 'slope': .7}):
-            runtime = self.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers(), direction_probe=lambda *unused, value=probe: value)
-            self.assertFalse(runtime._clear((0, 0, 0), 0.0))
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), direction_probe=lambda *unused, value=probe: value)
+            self.assertFalse(runtime._probe_is_clear(
+                runtime._probe_direction((0, 0, 0), 0.0)))
 
     def test_bot_leaving_support_enters_ballistic_fall(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda x, unused_z, unused_y: (
                 0.0 if x < 1.0 else -20.0))
         state = {
             'id': 11, 'x': 2.0, 'y': 0.0, 'z': 0.0, 'yaw': 0.0,
-            'speed': 8.0, 'half_length': 1.5,
+            'speed': 8.0, 'half_length': 1.5, 'half_width': 1.7,
             'vertical_speed': 0.0, 'airborne': False,
             'grounded_once': True, 'last_drive_pitch': 0.0,
         }
@@ -21047,12 +20432,12 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertLess(state['y'], 0.0)
 
     def test_grounded_bot_uses_real_gap_for_remote_edge_support(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda x, unused_z, unused_y: (
                 None if abs(x) < 0.1 else -20.0))
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'yaw': math.pi * 0.5, 'speed': 15.0, 'half_length': 1.5,
+            'yaw': math.pi * 0.5, 'speed': 15.0, 'half_length': 1.5, 'half_width': 1.7,
             'vertical_speed': 0.0, 'airborne': False,
             'grounded_once': True, 'last_drive_pitch': 0.0,
         }
@@ -21064,12 +20449,12 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertGreater(state['y'], -1.0)
 
     def test_grounded_bot_keeps_near_support_across_narrow_gap(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda x, unused_z, unused_y: (
                 None if abs(x) < 0.1 else 0.0))
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'yaw': math.pi * 0.5, 'speed': 0.0, 'half_length': 1.5,
+            'yaw': math.pi * 0.5, 'speed': 0.0, 'half_length': 1.5, 'half_width': 1.7,
             'vertical_speed': 0.0, 'airborne': False,
             'grounded_once': True, 'last_drive_pitch': 0.0,
         }
@@ -21080,11 +20465,11 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertEqual(0.0, state['y'])
 
     def test_high_speed_bot_does_not_snap_down_a_flat_ledge(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: -2.0)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'yaw': 0.0, 'speed': 15.0, 'half_length': 1.5,
+            'yaw': 0.0, 'speed': 15.0, 'half_length': 1.5, 'half_width': 1.7,
             'vertical_speed': 0.0, 'airborne': False,
             'grounded_once': True, 'last_drive_pitch': 0.0,
         }
@@ -21096,11 +20481,11 @@ class BotRuntimeTests(unittest.TestCase):
         self.assertGreater(state['y'], -2.0)
 
     def test_basic_departure_cannot_launch_from_stale_drive_pitch(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), physics_ground_probe=lambda *unused: -20.0)
         state = {
             'id': 11, 'x': 0.0, 'y': 0.0, 'z': 0.0,
-            'yaw': 0.0, 'speed': -12.0, 'half_length': 1.5,
+            'yaw': 0.0, 'speed': -12.0, 'half_length': 1.5, 'half_width': 1.7,
             'vertical_speed': 0.0, 'airborne': False,
             'grounded_once': True,
             'last_drive_pitch': math.radians(20.0),
@@ -21117,7 +20502,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_realised_hazard_guard_never_rewinds_an_already_fallen_bot(self):
         graph = _graph()
         graph['hazards'] = (0, 2, 0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             baked_graph=graph,
             adapter_factory=lambda *unused, **kwargs: _Adapter(),
@@ -21140,7 +20525,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_realised_hazard_guard_cancels_only_current_safe_tick(self):
         graph = _graph()
         graph['hazards'] = (0, 2, 0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             baked_graph=graph,
             adapter_factory=lambda *unused, **kwargs: _Adapter(),
@@ -21173,7 +20558,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_realised_guard_rejects_only_outward_map_boundary_progress(self):
         graph = _graph()
         graph['bounds'] = (0.0, -20.0, 8.0, 20.0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             baked_graph=graph,
             adapter_factory=lambda *unused, **kwargs: _Adapter(),
@@ -21207,7 +20592,7 @@ class BotRuntimeTests(unittest.TestCase):
     def test_realised_guard_rejects_diagonal_axis_tradeoff(self):
         graph = _graph()
         graph['bounds'] = (0.0, -20.0, 8.0, 20.0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             baked_graph=graph,
             adapter_factory=lambda *unused, **kwargs: _Adapter(),
@@ -21231,7 +20616,7 @@ class BotRuntimeTests(unittest.TestCase):
         adapter = _FixedAdapter(self._stationary_command())
         graph = _graph()
         graph['bounds'] = (0.0, -20.0, 8.0, 20.0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             baked_graph=graph,
             adapter_factory=lambda *unused, **kwargs: adapter,
@@ -21275,7 +20660,7 @@ class BotRuntimeTests(unittest.TestCase):
         adapter = _FixedAdapter(command)
         graph = _graph()
         graph['bounds'] = (0.0, -20.0, 8.0, 20.0)
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             baked_graph=graph,
             adapter_factory=lambda *unused, **kwargs: adapter,
@@ -21340,7 +20725,7 @@ class BotRuntimeTests(unittest.TestCase):
             proof = mock.Mock(return_value=None if native_clear is None else dict(clear=native_clear, proved=True,
                 status='clear' if native_clear else 'hard',
                 source='authoritative_body_sweep',reason='local_sweep_clear' if native_clear else 'local_sweep_blocked'))
-            runtime = self.module.BotRuntime(1,
+            runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1,
                 **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
                 adapter_factory=lambda *unused: PoseAdapter(self._stationary_command()),
                 direction_probe=lambda *unused: {'clear':True,'slope':0.},
@@ -21382,11 +20767,15 @@ class ShovedWreckTests(unittest.TestCase):
         probe = (lambda *unused, **kwargs: {
             'clear': clear, 'collision': not clear,
             'water': False, 'slope': 0.0})
-        runtime = self.module.BotRuntime(
+        # A blocked world is static geometry touching the hull on every
+        # side, so the exact hull sweep refuses every translation as well.
+        motion = (lambda *unused, **unused_keywords:
+                  'clear' if clear else 'hard')
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 {'throttle': 0.0, 'turn': 0.0, 'fire_allowed': False}),
-            direction_probe=probe,
+            direction_probe=probe, motion_resolver=motion,
             ground_probe=lambda *unused: ground,
             physics_ground_probe=lambda *unused: ground,
             spawn_resolver=_spawn_resolver, baked_graph=_graph())
@@ -21564,7 +20953,7 @@ class WreckPushMassTests(unittest.TestCase):
 
     def _travel(self, pusher_mass, pusher_hp, wreck_mass, ticks=180):
         module = self.module
-        runtime = module.BotRuntime(
+        runtime = native_host.bot_runtime(self, module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter({
                 'throttle': 1.0, 'turn': 0.0, 'fire_allowed': False,
@@ -21641,7 +21030,7 @@ class HumanShovedWreckTests(unittest.TestCase):
         sys.modules.update(self._modules)
 
     def _runtime(self):
-        runtime = self.module.BotRuntime(
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
             adapter_factory=lambda *unused, **kwargs: _FixedAdapter(
                 {'throttle': 0.0, 'turn': 0.0, 'fire_allowed': False}),
@@ -21713,66 +21102,3 @@ class HumanShovedWreckTests(unittest.TestCase):
 
         self.assertEqual(0.0, wreck['push_z'])
         self.assertEqual(before, wreck['z'])
-
-
-class BotOwnStationaryVisionTests(unittest.TestCase):
-    """A bot's own stereoscope was evaluated once at registration with zero
-    stationary seconds, so a bot never earned the bonus its target did."""
-
-    def setUp(self):
-        self.module = _load()
-        self.runtime = self.module.BotRuntime.__new__(self.module.BotRuntime)
-        self.runtime._vision_ranges = {7: (400.0, 500.0, 3.0)}
-        self.runtime._source_still = {}
-        self.runtime._descriptors = {}
-
-    def _state(self, speed):
-        return {'id': 7, 'kind': 'bot', 'speed': speed, 'view_range': 300.0}
-
-    def test_a_moving_bot_keeps_its_moving_range(self):
-        state = self._state(5.0)
-        self.runtime._note_source_stillness(state, 100.0)
-
-        self.assertEqual(400.0, self.runtime._source_view_range(state, 100.0))
-
-    def test_a_bot_earns_its_stereoscope_after_the_device_delay(self):
-        state = self._state(0.0)
-        self.runtime._note_source_stillness(state, 100.0)
-
-        self.assertEqual(400.0, self.runtime._source_view_range(state, 100.0))
-        self.assertEqual(400.0, self.runtime._source_view_range(state, 102.9))
-        self.assertEqual(500.0, self.runtime._source_view_range(state, 103.0))
-
-    def test_the_stamp_survives_ticks_without_an_observation(self):
-        state = self._state(0.0)
-        # The tick loop keeps stamping while nothing observes this bot.
-        for tick in range(40):
-            self.runtime._note_source_stillness(state, 100.0 + tick * 0.1)
-
-        self.assertEqual(500.0, self.runtime._source_view_range(state, 104.0))
-
-    def test_moving_again_disarms_the_device(self):
-        still = self._state(0.0)
-        self.runtime._note_source_stillness(still, 100.0)
-        self.assertEqual(500.0, self.runtime._source_view_range(still, 104.0))
-
-        moving = self._state(9.0)
-        self.runtime._note_source_stillness(moving, 105.0)
-        self.assertEqual(400.0, self.runtime._source_view_range(moving, 105.0))
-
-        self.runtime._note_source_stillness(still, 105.1)
-        self.assertEqual(400.0, self.runtime._source_view_range(still, 107.0))
-        self.assertEqual(500.0, self.runtime._source_view_range(still, 108.1))
-
-    def test_a_bot_without_the_device_keeps_one_range(self):
-        self.runtime._vision_ranges[7] = (400.0, 400.0, None)
-        state = self._state(0.0)
-        self.runtime._note_source_stillness(state, 100.0)
-
-        self.assertEqual(400.0, self.runtime._source_view_range(state, 110.0))
-
-    def test_an_unregistered_source_falls_back_to_its_published_range(self):
-        self.runtime._vision_ranges = {}
-
-        self.assertEqual(
-            300.0, self.runtime._source_view_range(self._state(0.0), 100.0))

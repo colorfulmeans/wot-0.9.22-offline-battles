@@ -9,6 +9,7 @@ from unittest import mock
 import test_port_0922_bot_runtime as fixture
 from test_port_0922_server_bot_ai import BotPlanner, _bot, _route, _state
 import bot_descriptor_resolvers
+import native_host
 
 
 class HeightOwnershipTests(unittest.TestCase):
@@ -17,14 +18,14 @@ class HeightOwnershipTests(unittest.TestCase):
         self.fx.setUp()
         self.addCleanup(self.fx.tearDown)
         from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
-        self.runtime = self.fx.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+        self.runtime = native_host.bot_runtime(self, self.fx.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         graph = json.loads((fixture.ROOT/'navgraphs/86_himmelsdorf_winter.json').read_text())
         self.nav = TerrainNavigator(lambda *a: 1.1000006198883057,
                                     lambda *a: False, baked_graph=graph)
         self.runtime.navigator = self.nav
         self.runtime.adapter = fixture._installed_adapter(self.runtime)
         self.runtime.baked_graph = graph
-        self.runtime.states[20] = dict(id=20, team=2)
+        self.runtime.states[20] = dict(id=20, team=2, half_length=3.5, half_width=1.7)
         self.runtime._occupied_route_target = lambda *a, **kwargs: None
         self.runtime._route_lane_target = lambda bot,pos,goal,target,*a: target
         def f32(value):
@@ -45,7 +46,7 @@ class HeightOwnershipTests(unittest.TestCase):
             return tuple(point)
         with mock.patch.object(self.nav, 'next_target', side_effect=choose) as query,              mock.patch.object(self.nav.grid, 'dry_segment_clear', return_value=True),              contextlib.redirect_stdout(io.StringIO()):
             target = self.runtime._navigation_target(20,self.position,self.goal,
-                self.order,dict(now=now,yaw=-1.47,speed=0.))
+                self.order,dict(now=now,yaw=-1.47,speed=0.,half_length=3.5,half_width=1.7))
         return target, query.call_count
 
     def test_recorded_height_only_correction_does_not_capture_next_path_corner(self):
@@ -126,7 +127,8 @@ class RouteTransferTests(unittest.TestCase):
         self.manifest=manifest
         bots=p._alive_bots(manifest,[_state(i,1,-100. if i<43 else 100.,0.)
                                     for i in range(41,45)])
-        contacts=[dict(position=dict(x=x,y=0.,z=z),health=weight/2.,max_health=1.)
+        contacts=[dict(position=dict(x=x,y=0.,z=z),health=weight/2.,max_health=1.,
+                       radio_bot_until=dict.fromkeys(range(41,45),1000.))
                   for x,weight in ((-100.,first),(100.,second)) for z in (200.,300.)]
         return p,bots,contacts
 
@@ -150,10 +152,12 @@ class RouteTransferTests(unittest.TestCase):
         p._route_assignments[43]=dict(route=left,until=0.)
         bots.extend(p._alive_bots([_bot(45,1,4,left,'mediumTank',{'support':.1})],
                                  [_state(45,1,-100.,0.)]))
-        contacts=[dict(position=dict(x=-100.,y=0.,z=z),health=1.,max_health=1.)
-                  for z in (200.,300.)]
+        known=dict.fromkeys(range(41,46),1000.)
+        contacts=[dict(position=dict(x=-100.,y=0.,z=z),health=1.,max_health=1.,
+                       radio_bot_until=dict(known)) for z in (200.,300.)]
         contacts.append(dict(position=dict(x=100.,y=0.,z=250.),
-                             health=.7905238095238095,max_health=1.))
+                             health=.7905238095238095,max_health=1.,
+                             radio_bot_until=dict(known)))
         p._rebalance_routes(1,bots,contacts,1.)
         self.assertEqual({},p._route_assignment_receipts)
         balance=p._route_balance_receipts[1]
@@ -174,7 +178,7 @@ class RouteTransferTests(unittest.TestCase):
         self.assertEqual(2.,balance['observed_at'])
         fx=fixture.BotRuntimeTests();fx.setUp()
         try:
-            runtime=fx.module.BotRuntime(1, **bot_descriptor_resolvers.resolvers())
+            runtime=native_host.bot_runtime(self, fx.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
             runtime._apply_orders(dict(bot_order_revision=first['revision'],
                                        bot_orders=first['orders']))
             second=p.build_orders(self.manifest,states,[],2.5)
@@ -206,7 +210,8 @@ class RouteTransferTests(unittest.TestCase):
         for index,point in enumerate(task['points']):
             donor['state'].update(point);p._task_publish(order,donor,task,2.+index)
         self.assertEqual('right',p._route_assignments[41]['route']['id'])
-        shifted=[dict(position=dict(x=-100.,y=0.,z=z),health=1.,max_health=1.) for z in (150.,200.,250.,300.)]
+        shifted=[dict(position=dict(x=-100.,y=0.,z=z),health=1.,max_health=1.,
+                      radio_bot_until=dict.fromkeys(range(41,45),1000.)) for z in (150.,200.,250.,300.)]
         p._rebalance_routes(1,bots,shifted,181.)
         self.assertEqual('right',p._route_assignments[41]['route']['id'])
         self.assertEqual('left',p._travel_tasks[41]['target_route']['id'])

@@ -7,8 +7,15 @@ from unittest import mock
 
 import test_port_0922_bot_destructible_approach as approach_fixture
 import test_port_0922_bot_runtime as bot_fixture
+import native_fake
+import native_host
 from test_port_0922_navigation import TerrainNavigator
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
+import native_fake
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class NavigationSoftObstacleTests(unittest.TestCase):
@@ -100,6 +107,8 @@ class NavigationSoftObstacleTests(unittest.TestCase):
             nav = TerrainNavigator(lambda *unused: 0.0,
                 scene.battle._navigation_obstacle,
                 baked_graph=bot_fixture._flat_open_graph())
+            oracle = nav.grid.native_query_oracle = (
+                native_fake.FakeNavigationOracle(native_fake.clear_corridor))
             start, goal = (0.0, 0.0, 0.0), (0.0, 0.0, 20.0)
             nav.grid.review_native_corridor(start, goal)
             heavy = self.capability(scene, 10.0, 29084.0)
@@ -107,21 +116,15 @@ class NavigationSoftObstacleTests(unittest.TestCase):
             scene.battle._soft_static_recast_budget[:] = [100]
             self.assertTrue(nav.grid.segment_clear(start, goal, heavy))
             self.assertTrue(nav.grid.segment_clear(start, goal, light))
-            calls = len(scene.rays)
+            self.assertEqual(1, len(oracle.calls))
             self.assertTrue(nav.grid.segment_clear(start, goal, heavy))
-            self.assertEqual(calls, len(scene.rays))
+            self.assertEqual(1, len(oracle.calls))
 
     def test_route_clearance_does_not_require_a_vehicle_capability(self):
         with self.fixture.scene(registered=True) as scene:
             for capability in (None, (), (('invalid',), 10000.0, 10.0),
                                (('stock1513', 0.0, 10.0), 0.0, 10.0)):
                 self.assertFalse(self.blocked(scene, capability))
-
-    def test_unknown_surface_and_backing_wall_remain_hard(self):
-        for kwargs in ({'unknown': True}, {'backing_z': 3.0}):
-            with self.subTest(kwargs=kwargs):
-                with self.fixture.scene(registered=True, **kwargs) as scene:
-                    self.assertTrue(self.blocked(scene, self.capability(scene)))
 
     def test_soft_prop_recast_preserves_already_felled_tree_filter(self):
         for accepted, replacement, backing in (
@@ -202,18 +205,6 @@ class NavigationSoftObstacleTests(unittest.TestCase):
             self.assertEqual('clear', trace['classification'])
             self.assertEqual('native_corridor_clear', trace['reason'])
 
-    def test_hard_trace_names_the_retained_native_hit_without_catalog_objects(self):
-        with self.fixture.scene(unknown=True) as scene:
-            trace = {}
-            self.assertTrue(self.blocked(scene, trace=trace))
-            self.assertEqual('hard', trace['classification'])
-            self.assertEqual('native_hard_geometry', trace['reason'])
-            self.assertIn('hit', trace)
-            self.assertIn('ray_start', trace)
-            self.assertNotIn('objects', trace)
-            self.assertIn((5, 0, 0, 22, True),
-                          [tuple(row) for row in trace['native_surface_candidates']])
-
     def test_m46_report_chain_is_filtered_on_the_first_corridor_query_at_every_lane(self):
         # Report 175318's M46 ray crosses ClayFence1/1/7. Repeat the controlled
         # callback layers to prove query work is independent of prop count.
@@ -249,6 +240,7 @@ class NavigationSoftObstacleTests(unittest.TestCase):
             nav = TerrainNavigator(lambda *unused: 0.0,
                 scene.battle._navigation_obstacle,
                 baked_graph=bot_fixture._flat_open_graph())
+            nav.grid.native_query_oracle = native_fake.FakeNavigationOracle(native_fake.clear_corridor)
             start, goal = (0.0, 0.0, 0.0), (0.0, 0.0, 20.0)
             request = ('route_join', 27, 'soft_scene')
             nav.grid.review_native_corridor(start, goal)

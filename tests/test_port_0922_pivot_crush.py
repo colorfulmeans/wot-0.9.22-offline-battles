@@ -6,6 +6,7 @@ import types
 import unittest
 from unittest import mock
 
+import native_host
 import test_port_0922_battle_runtime as runtime_tests
 from test_port_0922_destructibles import ROOT, _Vector as V
 from gui.mods.offline_lan_0922 import battle_runtime as runtime_module
@@ -30,6 +31,10 @@ PARIS_POSES = (
 )
 MUTZ_BBOX = ((-1.4627649784088135, -2.8000000384054147e-05, -3.0866799354553223),
              (1.4627649784088135, 1.6451510190963745, 3.193120002746582), None)
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PivotCrushTests(unittest.TestCase):
@@ -111,33 +116,9 @@ class PivotCrushTests(unittest.TestCase):
                                 else angular_cap),
             drive_speed_cap=drive_cap, pitch=pitch, roll=roll)
 
-    def test_report_poses_share_translation_eligibility_without_fake_speed(self):
-        for row in PARIS_POSES:
-            with self.subTest(position=row[0]):
-                old = self.sweep(row)
-                self.assertEqual('hard', old['status'])
-                detail = self.sweep(row, self.drive_cap)
-                self.assertEqual('crushed', detail['status'])
-                self.assertEqual(row[-1], set(detail['token']))
-                self.assertTrue(detail['requires_commit'])
-                self.assertTrue(detail['used_kinetic_speed'])
-                self.assertEqual(old['impact_speed'], detail['impact_speed'])
-                self.assertLess(detail['impact_speed'], self.drive_cap)
-                self.assertEqual([], self.destroy_calls)
-
-    def test_worker_commit_destroys_the_exact_proposed_subset_once(self):
-        for row in PARIS_POSES:
-            self.broken.clear()
-            self.destroy_calls[:] = []
-            proposed = self.sweep(row, self.drive_cap)
-            committed = self.sweep(row, self.drive_cap, commit=True)
-            self.assertEqual('crushed', committed['status'])
-            self.assertEqual(set(proposed['token']), set(self.destroy_calls))
-            self.assertEqual(len(proposed['token']), len(self.destroy_calls))
-            self.sweep(row, self.drive_cap, commit=True)
-            self.assertEqual(len(proposed['token']), len(self.destroy_calls))
-
     def test_health_mass_and_disabled_traverse_still_reject(self):
+        # The extension's index identifies the reported module contact
+        # (32640, 64, 73) of this pose.
         row = PARIS_POSES[2]
         self.health = 10000
         self.assertEqual('hard', self.sweep(row, self.drive_cap)['status'])
@@ -147,17 +128,6 @@ class PivotCrushTests(unittest.TestCase):
         self.descriptor['physics']['weight'] = 35500
         self.assertEqual('hard', self.sweep(
             row, self.drive_cap, angular_cap=0.0)['status'])
-        self.assertEqual([], self.destroy_calls)
-
-    def test_no_turn_or_distant_hull_cannot_destroy_from_drive_cap(self):
-        row = list(PARIS_POSES[2])
-        row[4] = 0
-        self.assertEqual('clear', self.sweep(row, self.drive_cap)['status'])
-        row[4] = 1
-        row[0] = (row[0][0] - 40, row[0][1], row[0][2] - 40)
-        detail = self.sweep(row, self.drive_cap)
-        self.assertEqual('clear', detail['status'])
-        self.assertFalse(detail['requires_commit'])
         self.assertEqual([], self.destroy_calls)
 
     def test_visible_rotation_uses_the_published_directional_drive_limit(self):

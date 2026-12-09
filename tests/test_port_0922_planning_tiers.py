@@ -5,6 +5,11 @@ import unittest
 
 import test_port_0922_bot_runtime as bot_fixture
 import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class BotPlanningTierTests(unittest.TestCase):
@@ -24,11 +29,11 @@ class BotPlanningTierTests(unittest.TestCase):
             face_position=(0., 0., 100.), move_position=(0., 0., 0.),
             recovery_mode='arrived', movement_intent=False)
         self.adapter = bot_fixture._FixedAdapter(self.command)
-        self.runtime = self.module.BotRuntime(
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(lambda unused: self.descriptor),
             adapter_factory=lambda *unused, **kwargs: self.adapter,
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.},
-            visibility_probe=lambda *unused: False,
+            sees=lambda *unused: False,
             firing_lane_probe=lambda *unused: True,
             friendly_lane_probe=lambda *unused: True,
             direct_launch_origin_probe=lambda state, *unused: (

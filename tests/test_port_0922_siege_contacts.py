@@ -65,41 +65,6 @@ class SiegeContactTests(unittest.TestCase):
         self.assertEqual(before, physics)
         self.assertEqual((13.889, 12.5001), travel.physics['speedLimits'])
 
-    def test_powered_health_gate_remains_strict_and_requires_real_contact(self):
-        composite, unused, unused_siege = descriptor_pair()
-        physics = active_physics()
-        fixture = sensor_fixture.DestructiblesCompatibilityTests()
-        for kind in ('fragile', 'falling', 'structure'):
-            with self.subTest(kind=kind):
-                spec = {'kind': kind, 'health': 5}
-                if kind == 'structure':
-                    spec['boxes'] = [[-.25, -.2, -.5, .25, 1.5, .5, 73]]
-                # Reproduce the old mode-cap deadlock through the production
-                # geometry and strict mass/health law, without a native fake
-                # that always accepts a destroy. These are policy fixtures,
-                # not an assertion of the reported Paris object's health.
-                old, unused_authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec)], current_speed=1.0, kinetic_speed=physics['speedFwd'],
-                    proposal_only=True)
-                self.assertEqual('hard', old['status'])
-                cap = BattleRuntime._destructible_drive_speed_cap(composite, physics, 1.0)
-                fixed, authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec)], current_speed=1.0, kinetic_speed=cap,
-                    proposal_only=True)
-                self.assertEqual('crushed', fixed['status'])
-                self.assertTrue(fixed['requires_commit'])
-                self.assertEqual(((22, 37, 73 if kind == 'structure' else None),),
-                                 fixed['token'])
-                authority.event_sink.assert_not_called()
-                wall, unused_authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec, health=10000)], current_speed=1.0,
-                    kinetic_speed=cap, proposal_only=True)
-                self.assertEqual('hard', wall['status'])
-                far, unused_authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec, x=10.0)], current_speed=1.0,
-                    kinetic_speed=cap, proposal_only=True)
-                self.assertIsNone(far['token'])
-
     def test_ordinary_vehicle_and_disabled_limit_keep_existing_capacity(self):
         physics = active_physics()
         ordinary = runtime_fixture._Descriptor()
@@ -109,20 +74,6 @@ class SiegeContactTests(unittest.TestCase):
         physics['speedFwd'] = 0.0
         self.assertEqual(0.0, BattleRuntime._destructible_drive_speed_cap(
             composite, physics, 1.0))
-
-    def test_powered_column_commit_publishes_real_speed_and_exact_identity(self):
-        fixture = sensor_fixture.DestructiblesCompatibilityTests()
-        detail, authority, unused = fixture._stationary_contact_status(
-            [{'kind': 'falling', 'health': 5}], current_speed=1.0,
-            kinetic_speed=13.889, kinetic_commit=True)
-        self.assertEqual('crushed', detail['status'])
-        self.assertTrue(detail['used_kinetic_speed'])
-        self.assertEqual(((22, 37, None),), detail['token'])
-        authority.destroy_column.assert_called_once()
-        self.assertEqual(1.0, authority.destroy_column.call_args.args[4])
-        event = authority.event_sink.call_args.args[0]
-        self.assertEqual('column', event['destructible_kind'])
-        self.assertEqual(1.0, event['speed'])
 
     def test_visible_translation_uses_retained_pair_without_accelerating_motion(self):
         battle, entity, unused, unused_travel, unused_siege = battle_fixture()

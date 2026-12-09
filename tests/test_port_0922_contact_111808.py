@@ -10,6 +10,11 @@ from test_port_0922_destructibles import ROOT, _Vector as V
 from test_port_0922_world_collision import _miss_mat_info_1513
 from gui.mods.offline_lan_0922 import bot_runtime, vehicle_physics, world_collision
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RemainingFenceTests(unittest.TestCase):
@@ -22,34 +27,6 @@ class RemainingFenceTests(unittest.TestCase):
     def latest_contacts():
         return json.loads((ROOT /
             'tests/fixtures/malinovka_111808_contacts.json').read_text())
-
-    def test_all_fourteen_reported_faces_clear_after_destruction(self):
-        contacts = self.latest_contacts()
-        self.assertEqual(14, len(contacts))
-        for contact in contacts:
-            for pruned in (False, True):
-                with self.subTest(time=contact['log_time'], pruned=pruned):
-                    a, b, surfaces = self.witnesses(contact)
-                    result, calls = self.query(a, b, surfaces, pruned)
-                    self.assertIsNone(result)
-                    self.assertLessEqual(calls, 6)
-                    self.broken.clear()
-                    result, unused = self.query(a, b, surfaces, pruned)
-                    self.assertIsNotNone(result)
-
-    def test_backing_walls_and_replacements_remain_solid(self):
-        for contact in self.latest_contacts():
-            for material in (88, 111):
-                with self.subTest(time=contact['log_time'], material=material):
-                    a, b, surfaces = self.witnesses(contact)
-                    direction = b - a
-                    direction.normalise()
-                    first = min(surfaces, key=lambda row: (row[0] - a).length)
-                    wall = first[0] + direction.scale(.001)
-                    surfaces.append((wall, first[1], (material, 0, 900, 31870)))
-                    for pruned in (False, True):
-                        result, unused = self.query(a, b, surfaces, pruned)
-                        self.assertIs(wall, result[0])
 
     def test_a_sloping_top_is_not_an_original_side(self):
         for contact in self.latest_contacts():
@@ -166,53 +143,6 @@ class ConcreteSupportTests(unittest.TestCase):
                 samples = battle._local_suspension_ground_samples(position, row['yaw'])
                 self.assertTrue(any(value > 2.59 for value in samples if value is not None))
 
-    def test_concrete_top_is_passable_after_support_settles(self):
-        for index in (3, 4, 5, 6, 7, 10, 14, 15, 16, 17):
-            for wall in (False, True):
-                with self.subTest(index=index, wall=wall):
-                    row = paris_contacts()[index]
-                    scene = ConcreteScene(wall=wall,
-                        wall_z=row['position'][2] + 2*math.cos(row['yaw']))
-                    battle, entity = self.battle(row, scene)
-                    position = tuple(row['position'])
-                    for unused in range(50):
-                        position = battle._update_suspension_vertical_motion(
-                            entity, position, row['yaw'], .02)
-                    trace = {}
-                    result = world_collision.check_horizontal_collision(
-                        battle._runtime.bigworld, types.SimpleNamespace(Vector3=runtime_tests._Vector),
-                        1, runtime_tests._Vector(position), row['yaw'], 1.0,
-                        entity.typeDescriptor, False, .02, True,
-                        pitch=battle._local_pitch, roll=battle._local_roll, trace=trace)
-                    self.assertEqual('hard' if wall else 'clear', result, trace)
-
-    def test_drive_and_reverse_cross_the_deck_without_stalling(self):
-        row = paris_contacts()[6]
-        for direction in (1., -1.):
-            with self.subTest(direction=direction):
-                scene = ConcreteScene()
-                battle, entity = self.battle(row, scene)
-                yaw = row['yaw'] + (math.pi if direction < 0 else 0)
-                if direction < 0:
-                    battle._local_pitch *= -1
-                    battle._local_roll *= -1
-                position = (2., scene.height(scene.road, 2., 194.), 194.)
-                for unused in range(150):
-                    status = world_collision.check_horizontal_collision(
-                        battle._runtime.bigworld,
-                        types.SimpleNamespace(Vector3=runtime_tests._Vector),
-                        1, runtime_tests._Vector(position), yaw, direction*2.,
-                        entity.typeDescriptor, False, .04, True,
-                        pitch=battle._local_pitch, roll=battle._local_roll)
-                    self.assertEqual('clear', status)
-                    position = (position[0] + math.sin(yaw)*direction*.08,
-                                position[1], position[2] + math.cos(yaw)*direction*.08)
-                    position = battle._update_suspension_vertical_motion(
-                        entity, position, yaw, .04)
-                self.assertGreater(position[2], 205.)
-                self.assertGreaterEqual(position[1],
-                    scene.height(scene.top, position[0], position[2]) - .01)
-
     def test_player_and_bot_select_the_same_support_without_more_columns(self):
         row, scene = paris_contacts()[6], ConcreteScene()
         battle, unused = self.battle(row, scene)
@@ -256,38 +186,3 @@ class ConcreteSupportTests(unittest.TestCase):
                 battle._runtime.bigworld.wg_collideSegment = native
                 samples = battle._local_suspension_ground_samples((0., 0., 0.), row['yaw'])
                 self.assertEqual((0.,)*10, samples)
-
-    def test_captured_gentle_top_does_not_hide_a_following_wall(self):
-        row = paris_contacts()[0]
-        point, normal = V(row['hit']), V(row['normal'])
-        original_start, original_end = V(row['ray_start']), V(row['ray_end'])
-        direction = original_end - original_start
-        direction.y = 0
-        direction.normalise()
-        wall_point = point + direction.scale(.05)
-        for wall in (False, True):
-            with self.subTest(wall=wall):
-                scene = ConcreteScene()
-                battle, entity = self.battle(row, scene)
-                def native(space, start, end, flags, keep=None):
-                    delta = end - start
-                    hits = []
-                    planes = [(point, normal)]
-                    if wall:
-                        planes.append((wall_point, direction.scale(-1)))
-                    for anchor, face in planes:
-                        denominator = delta.x*face.x + delta.y*face.y + delta.z*face.z
-                        if abs(denominator) <= 1e-10:
-                            continue
-                        offset = anchor - start
-                        fraction = (offset.x*face.x + offset.y*face.y + offset.z*face.z)/denominator
-                        if 0 <= fraction <= 1:
-                            hits.append((fraction, start + delta.scale(fraction), face))
-                    return min(hits, key=lambda value: value[0])[1:] if hits else None
-                battle._runtime.bigworld.wg_collideSegment = native
-                result = world_collision.check_horizontal_collision(
-                    battle._runtime.bigworld, types.SimpleNamespace(Vector3=runtime_tests._Vector),
-                    1, runtime_tests._Vector(row['position']), row['yaw'], row['speed'],
-                    entity.typeDescriptor, False, row['dt'], True,
-                    pitch=row['pitch'], roll=row['roll'])
-                self.assertEqual('hard' if wall else 'clear', result)

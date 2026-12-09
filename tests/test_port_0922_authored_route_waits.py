@@ -8,6 +8,12 @@ from test_port_0922_server_bot_ai import BotPlanner, _bot, _route, _state, _bot_
 from gui.mods.offline_lan_0922.bot_profile import vehicle_profile
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import combat_hull_aim
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class AuthoredRouteWaitTests(unittest.TestCase):
@@ -39,7 +45,8 @@ class AuthoredRouteWaitTests(unittest.TestCase):
         command = BotAdapter('08_ruinberg', 1).decide_with_order(dict(
             id=11, slot=0, team=1, position=(0., 0., 0.), yaw=0.,
             speed=0., dt=.1, neighbours=[], half_width=1.5,
-            half_length=3.5, pose_clear=lambda yaw: True), waiting,
+            half_length=3.5, collision_shape=bot_descriptor_resolvers.SHAPE,
+            pose_clear=lambda yaw: True), waiting,
             lambda *args: True)
         self.assertFalse(command['movement_intent'])
         turn, throttle, active = combat_hull_aim(

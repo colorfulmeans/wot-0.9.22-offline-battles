@@ -7,6 +7,11 @@ import test_port_0922_bot_runtime as bot_fixture
 import test_port_0922_battle_runtime as battle_fixture
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class FailedLaunchTests(unittest.TestCase):
@@ -36,10 +41,11 @@ class FailedLaunchTests(unittest.TestCase):
         self.battle._records['bot:11'] = {'engine_id': 10}
         self.battle._artillery = self.controller
         self.battle._bot_direct_launch_origin = lambda *unused: (0.0, 0.0, 0.0)
-        self.runtime = self.bot_module.BotRuntime(
+        self.runtime = native_host.bot_runtime(self, self.bot_module.BotRuntime,
             1, **bot_descriptor_resolvers.resolvers(), artillery_launch_probe=self.battle._bot_artillery_launch,
             artillery_launch_cancel=self.controller.cancel_launch,
             ballistic_solution_probe=self.controller.solution)
+        native_host.open_simulation(self, self.runtime)
         self.runtime.round_id = 7
 
     def align(self, solution):
@@ -47,12 +53,19 @@ class FailedLaunchTests(unittest.TestCase):
                            gun_aligned=True)
 
     def install_ammo(self):
-        ammo = self.bot_module._BotAmmoState(
+        """Install the SPG's weapon state in the native store, as the round
+        start does; the facades replace the fixture's gun."""
+        runtime = self.runtime
+        runtime.states[11] = self.source
+        runtime._gun_states[11] = self.gun
+        runtime._ammo_states[11] = self.bot_module._BotAmmoState(
             self.descriptor, self.source['profile'])
-        ammo.stage(0, True)
-        self.runtime._ammo_states[11] = ammo
-        self.runtime._burst_states[11] = (
+        runtime._burst_states[11] = (
             self.bot_module.burst_mechanics.BurstClock())
+        runtime._native_simulation.weapons.install(
+            11, runtime._gun_states[11], runtime._ammo_states[11],
+            runtime._burst_states[11], self.source)
+        self.gun = runtime._gun_states[11]
 
     def prove(self, now, probe):
         for index in range(100):
@@ -85,7 +98,7 @@ class FailedLaunchTests(unittest.TestCase):
         self.assertIsNone(self.receipt(high, 1.10))
         replacement = self.runtime._artillery_intents[11]
         self.assertEqual(original['fire_seq'], replacement['fire_seq'])
-        expected = self.bot_module._dispersed_barrel_angles(
+        expected = self.runtime._native_simulation.weapons.scattered_angles(
             11, 7, 1, high['yaw'], high['pitch'],
             self.bot_module._effective_shot_dispersion(
                 self.gun, self.source, self.descriptor))

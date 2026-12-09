@@ -175,8 +175,8 @@ double rotation(const Body &body,double candidate,double pivot,Vec move,const st
     const double travel=std::abs(delta)*(radius+std::abs(pivot))+linear;
     if(travel<=1.e-9) return 1.;
     const double samples=std::max(1.,std::ceil(travel/(SLOP*.5)));
-    // The Python law has no work-budget cap. Only reject an index that this
-    // uint64_t search cannot represent, leaving that operation to Python.
+    // No work-budget cap. Only reject an index that this uint64_t search
+    // cannot represent; the caller fails closed.
     if(!std::isfinite(samples) || samples>=18446744073709551616.)
         throw std::runtime_error("rotation index is not representable");
     double fraction=1.;

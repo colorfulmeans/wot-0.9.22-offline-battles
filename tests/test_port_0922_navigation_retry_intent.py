@@ -1,20 +1,44 @@
-"""Keep one route intent across real A* retries and partial-search targets.
+"""Keep one route intent across real native search retries.
 
-These engine-free scenes use real searches and explicit one-step scheduling.
-Their walls and zero-credit frames are controlled fixtures, not Windows
-collision or frame-timing acceptance.
+These engine-free scenes use real native searches. A test holds their results
+to keep a search pending, or settles them at fixed frames. Their walls and
+frames are controlled fixtures, not Windows collision or frame-timing
+acceptance.
 """
+import math
+import types
 import unittest
+from unittest import mock
 
+import native_fake
+import native_host
 from test_port_0922_navigation import (
     TerrainNavigator, baked_flat_graph, review_all_cells)
 from test_port_0922_bot_runtime import _flat_open_graph
+from gui.mods.offline_lan_0922 import native_math, native_navigation
+from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
+
+
+def setUpModule():
+    native_host.install_module()
+
+
+def corridor_oracle(obstacle):
+    """The worker's native corridor oracle, seeing the scene's ``obstacle``:
+    a deferred refusal is an unknown receipt."""
+    def answer(start, end, unused_slope):
+        blocked = obstacle(start, end, 2.15)
+        if blocked == 'deferred':
+            return (-1, 0, 0)
+        return (0, 0, 0) if blocked else (1, 0, 0)
+    return native_fake.FakeNavigationOracle(answer)
 
 
 def reviewed_navigator(obstacle, points=((0.0, 0.0, 0.0), (0.0, 0.0, 100.0))):
-    """A flat 4 m graph whose every corridor takes the native ``obstacle``."""
+    """A flat 4 m graph whose every corridor takes the native corridor proof."""
     nav = TerrainNavigator(lambda *unused: 0.0, obstacle,
                            baked_graph=baked_flat_graph(points, cell_size=4.0))
+    nav.grid.native_query_oracle = corridor_oracle(obstacle)
     review_all_cells(nav.grid)
     return nav
 
@@ -24,11 +48,11 @@ def far_wall(start, end, unused_width):
 
 
 class RetryOriginTests(unittest.TestCase):
-    @staticmethod
-    def retry_target(request):
-        # The distant wall prevents a direct shortcut while allowing the
-        # first few A* nodes on either side of the vehicle's current pose.
+    def retry_target(self, request):
+        # The distant wall prevents a direct shortcut; the retried search
+        # stays pending while the vehicle's next target is chosen.
         nav = reviewed_navigator(far_wall)
+        native_host.hold_navigation(self, nav)
         anchor = (0.0, 0.0, 0.0)
         current = (0.0, 0.0, 20.0)
         goal = (0.0, 0.0, 100.0)
@@ -48,7 +72,6 @@ class RetryOriginTests(unittest.TestCase):
 
         target(9.0)
         search = nav.searches[key]
-        search.step(2)
         assert not search.done
         return current, anchor, search.progress['start'], target(9.1)
 
@@ -58,8 +81,8 @@ class RetryOriginTests(unittest.TestCase):
                 current, unused_anchor, search_start, target = self.retry_target(
                     (kind, 22, 2, 'spawn_join', 1, 0, 0))
 
-                # A prefix of the old spawn search would select z=4 and
-                # command a sixteen-metre return after reaching 20.
+                # The retry starts at the hull's real pose, not at the
+                # spawn anchor, and the hull keeps advancing meanwhile.
                 self.assertGreater(target[2], current[2])
                 self.assertEqual(current, search_start)
 
@@ -72,15 +95,15 @@ class RetryOriginTests(unittest.TestCase):
         self.assertEqual(anchor, search_start)
         self.assertEqual(current, target)
 
-    def test_pending_private_tree_behind_the_hull_is_not_a_return_order(self):
+    def test_pending_private_search_behind_the_hull_is_not_a_return_order(self):
         nav = reviewed_navigator(far_wall)
+        native_host.hold_navigation(self, nav)
         goal = (0.0, 0.0, 100.0)
         request = ('route_join', 22, 'moving_hull')
         nav.begin_frame(0.0)
         nav.next_target(22, (0.0, 0.0, 0.0), goal, request, 0.0)
         nav.end_frame()
         search = nav.searches[nav._cache_key(request, goal)]
-        search.step(2)
         current = (0.0, 0.0, 20.0)
         nav.begin_frame(0.0)
         target = nav.next_target(22, current, goal, request, 0.1)
@@ -90,7 +113,7 @@ class RetryOriginTests(unittest.TestCase):
 
 
 class RetryProgressTests(unittest.TestCase):
-    def test_failed_search_prefixes_do_not_renew_a_stationary_route_intent(self):
+    def test_failed_searches_do_not_renew_a_stationary_route_intent(self):
         def closed_room(start, end, unused_width):
             # A connected interior with no exit: every attempt completes
             # with a genuine failed result after exploring several nodes.
@@ -98,6 +121,7 @@ class RetryProgressTests(unittest.TestCase):
                        for point in (start, end) for axis in (0, 2))
 
         nav = reviewed_navigator(closed_room)
+        native_host.hold_navigation(self, nav)
         current = (0.0, 0.0, 0.0)
         goal = (0.0, 0.0, 100.0)
         request = ('route_join', 27, 'closed_room')
@@ -109,12 +133,9 @@ class RetryProgressTests(unittest.TestCase):
                 issued.add(nav.next_target(27, current, goal, request, now))
             finally:
                 nav.end_frame()
-            # One real search step per controlled frame exposes the pending
-            # prefixes between the ordinary eight-second failure cooldowns.
-            for key, search in list(nav.searches.items()):
-                search.step(1)
-                if search.done:
-                    nav._finish_search(key, search, now)
+            # Each search ends one controlled frame after it was requested,
+            # between the ordinary eight-second failure cooldowns.
+            native_host.settle_navigation(nav, now)
 
         self.assertGreaterEqual(nav.search_failed, 2)
         self.assertGreater(len(issued), 1)
@@ -155,7 +176,7 @@ class RetryProgressTests(unittest.TestCase):
                 27, state, (step * 4.0, 0.0, 0.0), goal, step * 0.1)
         self.assertEqual(2048, len(state['temporary_visited_cells']))
         self.assertEqual(2048, len(state['temporary_visited_order']))
-        nav._set_fallback_mode(27, None)
+        nav._end_pending_episode(27)
         self.assertNotIn('temporary_visited_cells', state)
         self.assertNotIn('local_fallback_episode', state)
 
@@ -166,13 +187,14 @@ class DeferredCachedPathTests(unittest.TestCase):
             with self.subTest(source=source):
                 deferred = [False]
 
-                def obstacle(start, end, unused_width):
+                def obstacle(start, end, unused_width, *unused):
                     if deferred[0] and max(start[0], end[0]) >= 8.0:
                         return 'deferred'
                     return False
 
                 nav = TerrainNavigator(lambda *unused: 0.0, obstacle,
                                        baked_graph=_flat_open_graph())
+                nav.grid.native_query_oracle = corridor_oracle(obstacle)
                 start, goal = (0.0, 0.0, 0.0), (0.0, 0.0, 20.0)
                 request = ('route', 2, 'shared_leg')
                 nav.grid.review_native_corridor(start, goal)
@@ -213,36 +235,16 @@ class DeferredCachedPathTests(unittest.TestCase):
 
 
 class PlanningInterfaceTests(unittest.TestCase):
-    def test_static_policy_receives_one_native_refusal_and_current_origin(self):
-        from gui.mods.offline_lan_0922.ai.navigation import STATIC_PLANNING_POLICY
-        calls = []
-        def blocked(a, b, width, policy, evidence):
-            calls.append((a, b, policy))
-            evidence.update(reason='fixture_wall')
-            return True
-        nav = reviewed_navigator(blocked)
-        start, goal = (0.0, 0.0, 12.0), (0.0, 0.0, 80.0)
-        nav.begin_frame(0.0)
-        key, unused = nav._path(('join', 22, 'proof'), start, goal, 0.0, None)
-        nav.end_frame()
-        search = nav.searches[key]
-        while not search.done:
-            search.step(96)
-        nav._finish_search(key, search, 1.0)
-        receipt = nav.path_native_refusals[key]
-        self.assertEqual(start, receipt['start'])
-        self.assertEqual(goal, receipt['goal'])
-        self.assertEqual('fixture_wall', receipt['reason'])
-        self.assertTrue(calls)
-        self.assertTrue(all(call[2] is STATIC_PLANNING_POLICY for call in calls))
-
     def test_body_type_error_does_not_retry_native_callback(self):
         calls = []
         def broken(a, b, width, policy, evidence):
             calls.append(a)
             raise TypeError('callback body failed')
-        nav = reviewed_navigator(broken)
-        self.assertFalse(nav.grid.segment_clear((0, 0, 0), (0, 0, 4)))
+        nav = TerrainNavigator(lambda *unused: 0.0, broken,
+                               baked_graph=baked_flat_graph(
+                                   ((0.0, 0.0, 0.0), (0.0, 0.0, 4.0)), cell_size=4.0))
+        with self.assertRaisesRegex(TypeError, 'callback body failed'):
+            nav.grid._probe_obstacle((0, 0, 0), (0, 0, 4), 2.15)
         self.assertEqual(1, len(calls))
 
     def test_unsupported_kinetic_policy_is_explicitly_rejected(self):
@@ -250,11 +252,76 @@ class PlanningInterfaceTests(unittest.TestCase):
             ((0.0, 0.0, 0.0), (0.0, 0.0, 4.0)), cell_size=4.0))
         kinetic = (('stock1513', 10000, 20), 10000, 20)
         for operation in (
-                lambda: nav.grid.begin_plan((0, 0, 0), (0, 0, 4), native_capability=kinetic),
                 lambda: nav.grid.segment_clear((0, 0, 0), (0, 0, 4), kinetic),
                 lambda: nav.next_target(1, (0, 0, 0), (0, 0, 4), ('local', 1), 0, native_capability=kinetic)):
             with self.assertRaisesRegex(ValueError, 'unsupported navigation collision policy'):
                 operation()
+
+
+class UnavailableNavigationTests(unittest.TestCase):
+    """A map whose native search context cannot open has no Bot routes."""
+
+    def unavailable_navigator(self, failure):
+        reported = []
+        with mock.patch.object(native_math, '_report_failure', reported.append):
+            if failure == 'context_not_opened':
+                native_host.install(self).script('nav_open', lambda *unused: None)
+                nav = reviewed_navigator(far_wall)
+            elif failure == 'operation_missing':
+                with mock.patch.object(native_math, '_backend', types.SimpleNamespace()):
+                    nav = reviewed_navigator(far_wall)
+            else:
+                with mock.patch.object(native_math, '_backend', None):
+                    with mock.patch.object(native_math, '_attempted', True):
+                        nav = reviewed_navigator(far_wall)
+        self.assertEqual(1, len(reported))
+        self.assertIsInstance(nav._native_navigation,
+                              native_navigation.UnavailableNavigation)
+        return nav
+
+    def test_every_search_ends_at_submission_without_a_path(self):
+        start, goal = (0.0, 0.0, 0.0), (0.0, 0.0, 100.0)
+        request = ('route_join', 22, 'no_routes')
+        for failure in ('context_not_opened', 'operation_missing', 'module_missing'):
+            with self.subTest(failure=failure):
+                nav = self.unavailable_navigator(failure)
+                with mock.patch.object(TerrainGrid, 'begin_plan',
+                                       side_effect=AssertionError('Python A*')):
+                    # The wall at z=50 refuses the direct segment, so this
+                    # request needs a search.
+                    key, path = nav._path(request, start, goal, 1.0)
+                    self.assertEqual((), path)
+                    self.assertEqual((), nav.paths[key])
+                    self.assertFalse(nav.searches)
+                    self.assertEqual((1, 0), (nav.search_failed, nav.search_completed))
+                    # The failed result keeps its ordinary eight-second
+                    # cooldown; the retry after it ends at once as well.
+                    self.assertEqual((), nav._path(request, start, goal, 5.0)[1])
+                    self.assertEqual(1, nav.search_failed)
+                    self.assertEqual((), nav._path(request, start, goal, 9.1)[1])
+                    self.assertEqual((2, 0), (nav.search_failed, nav.search_completed))
+
+    def test_bot_without_routes_drives_direct_segments_and_checked_local_legs(self):
+        nav = self.unavailable_navigator('context_not_opened')
+        start = (0.0, 0.0, 0.0)
+        with mock.patch.object(TerrainGrid, 'begin_plan',
+                               side_effect=AssertionError('Python A*')):
+            # A clear straight segment needs no search.
+            self.assertEqual((0.0, 0.0, 40.0), nav.next_target(
+                22, start, (0.0, 0.0, 40.0), ('route', 2, 'near'), 1.0))
+            self.assertEqual('safe', nav.bot_states[22]['navigation_status'])
+            # Beyond the wall the search fails at once and the Bot gets the
+            # checked short leg toward its goal, never a route.
+            goal = (0.0, 0.0, 100.0)
+            target = nav.next_target(22, start, goal, ('route', 2, 'far'), 2.0)
+        state = nav.bot_states[22]
+        self.assertEqual('safe', state['navigation_status'])
+        self.assertEqual(target, state['local_fallback_target'])
+        self.assertLess(math.hypot(goal[0] - target[0], goal[2] - target[2]),
+                        math.hypot(goal[0] - start[0], goal[2] - start[2]))
+        self.assertTrue(nav.grid.dry_segment_clear(start, target, 2.0))
+        self.assertEqual((1, 0), (nav.search_failed, nav.search_completed))
+        self.assertFalse(nav.searches)
 
 
 if __name__ == '__main__':

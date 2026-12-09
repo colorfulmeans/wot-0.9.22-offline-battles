@@ -42,18 +42,17 @@ def stages(bots_update=(0.0, 0.0), sync=(0.5, 1.0)):
         '%s=%.3f/%.3f' % (name, values[name][0], values[name][1]) for name in perf.STAGES)
 
 
-def worker(steps=None, catchup=None, max_step=None, visibility=(None, None)):
+def worker(steps=None, catchup=None, max_step=None):
     def show(value):
         return 'None' if value is None else '%s' % value
     return PREFIX + (
         'worker control_steps=%s catchup=%s debt_callbacks=0 control_debt_ms=0.0 '
         'max_control_step_ms=%s astar_pending=0 astar_credit=384.0 '
         'astar_budget_remaining=384.0 astar_budget_exhausted=0 astar_completed=3.0 '
-        'astar_failed=0.0 visibility_queue_depth_max=%s/%s visibility_oldest_ms_max=0/0 '
+        'astar_failed=0.0 '
         'shot_lane_pending_max=0/2 shot_lane_oldest_due_ms_max=0/0 '
         'shot_lane_completed_deferred=0/0 pose_writes_skips=1/1 aim_writes_skips=1/1') % (
-            show(steps), show(catchup), show(max_step),
-            show(visibility[0]), show(visibility[1]))
+            show(steps), show(catchup), show(max_step))
 
 
 def session(lines):
@@ -66,13 +65,13 @@ WORKER_LOG = session([
     worker(0, 0, 0.0),
     summary(1, 'live', 'worker', 900, 30.0, (10, 20, 30, 40), over=(3, 2, 1), caps=1),
     stages(bots_update=(20.0, 170.0)),
-    worker(180, 180, 190.5, (2, 5)),
+    worker(180, 180, 190.5),
     summary(1, 'live', 'worker', 600, 30.0, (10, 60, 80, 120), over=(5, 4, 3), caps=3),
     stages(bots_update=(10.0, 120.0)),
-    worker(120, 60, 150.0, (1, 3)),
+    worker(120, 60, 150.0),
     summary(2, 'live', 'worker', 1500, 30.0, (8, 12, 14, 16), map_name='04_himmelsdorf'),
     stages(bots_update=(4.0, 30.0)),
-    worker(90, 0, 40.0, (0, 0)),
+    worker(90, 0, 40.0),
 ])
 CLIENT_LOG = session([
     summary(1, 'live', 'guest', 1680, 30.0, (17, 21, 24, 41)),
@@ -138,7 +137,6 @@ class SummaryTests(LogFixture):
         self.assertEqual(5.0, row['control_steps_per_s'])
         self.assertEqual(4.0, row['catchup_per_s'])
         self.assertEqual(190.5, row['max_control_step_ms'])
-        self.assertEqual(5.0, row['visibility_queue_depth_max'])
         self.assertEqual(2.0, row['shot_lane_pending_max'])
         client = scene(result, '1', 'guest')
         self.assertIsNone(client['control_steps_per_s'])
@@ -149,7 +147,7 @@ class SummaryTests(LogFixture):
         with open(self.worker_log, 'a', encoding='utf-8', newline='\n') as stream:
             stream.write(session([
                 summary(3, 'live', 'worker', 600, 30.0, (10, 11, 12, 13), map_name='35_steppes'),
-                stages(), worker(60, 0, 20.0, (0, 0))]))
+                stages(), worker(60, 0, 20.0)]))
         result = perf.summarize(['%s@%d:' % (self.worker_log, old)])
         self.assertEqual([('3', '35_steppes')], [(row['round'], row['map'])
                                                  for row in result['scenes']])
@@ -186,7 +184,7 @@ class SummaryTests(LogFixture):
         with open(self.worker_log, 'a', encoding='utf-8', newline='\n') as stream:
             stream.write(session([
                 summary(10, 'live', 'worker', 900, 30.0, (10, 20, 30, 40)),
-                stages(), worker(60, 0, 20.0, (0, 0))]))
+                stages(), worker(60, 0, 20.0)]))
         pooled = perf.summarize([self.worker_log], {'1': 'repeat', '10': 'repeat'})
         self.assertEqual(['1,10', '2'], [row['round'] for row in pooled['scenes']])
         self.assertEqual(3, pooled['scenes'][0]['windows'])

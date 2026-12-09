@@ -9,6 +9,10 @@ import types
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RicochetEvidenceTests(unittest.TestCase):

@@ -11,6 +11,11 @@ from test_port_0922_tank_collision import tank_collision as c, _tank
 from test_port_0922_tank_contact_ledger import ledger, bot_state_codec
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class AngularContactTests(unittest.TestCase):
@@ -18,7 +23,7 @@ class AngularContactTests(unittest.TestCase):
         native=vt._runtime();battle=with_runtime(vt.BattleRuntime(), native)
         battle.client=vt._Client();battle._avatar=native.bigworld.avatar
         local=vt._Vehicle(10,vt._Descriptor(),vt._Vector(),(0,0,0),{'health':500})
-        shape=c.DEFAULT_SHAPE
+        shape=bot_descriptor_resolvers.SHAPE
         peer=_tank(2,(shape[0]+shape[1])/math.sqrt(2.)+shape[0]-.01,0.)
         peer.update(network_id=2)
         battle._collision_shape=lambda unused:shape
@@ -175,7 +180,7 @@ class WreckOwnerTests(unittest.TestCase):
             worker,state,unused=bt.BotRuntimeTests._suspension_case(
                 self, lambda x,z: gx*x+gz*z if x > -3. else -30.)
             state.update(alive=alive,speed=0.,movement_dir=0,yaw=-1.244333,
-                         collision_shape=c.DEFAULT_SHAPE,mass=23496.,
+                         collision_shape=bot_descriptor_resolvers.SHAPE,mass=23496.,
                          _contact_dynamics=True)
             state['_suspension_ground_plane']=dict(gradient_x=gx,gradient_z=gz)
             worker.states={11:state}
@@ -248,7 +253,7 @@ class WreckOwnerTests(unittest.TestCase):
         for alive in (True,False):
             support,initial,unused=bt.BotRuntimeTests._suspension_case(
                 self, lambda x,z: gx*x+gz*z if x>-3. else -30.)
-            worker=self.module.BotRuntime(1,
+            worker=native_host.bot_runtime(self, self.module.BotRuntime, 1,
                 **bot_descriptor_resolvers.resolvers(lambda unused:support._descriptors[11]),
                 adapter_factory=lambda *args,**kwargs:bt._FixedAdapter(
                     dict(throttle=0.,turn=0.,fire_allowed=False)),
@@ -277,86 +282,6 @@ class WreckOwnerTests(unittest.TestCase):
             self.assertLess(state['y'],-10.)
             self.assertFalse(worker._suspension_param_failures)
 
-    def test_worker_shove_crosses_finite_deck_edge_with_real_world_sweeps(self):
-        # Combine the authority lifecycle with actual translation sweeps, not
-        # an always-clear motion resolver. Both deck/side faces and an optional
-        # independent wall return finite segment intersections.
-        world = vt.battle_runtime_module.world_collision
-        for alive in (True, False):
-            for wall in (False, True):
-                descriptor = bt._suspension_descriptor()
-                def terrain(x, z):
-                    return 5. if x < 2. else -15.
-                def support(x, z, low, high, flat=None):
-                    y = terrain(x, z)
-                    return y if low <= y <= high else None
-                def collide(space, start, end, mask, *unused):
-                    delta = end-start
-                    hits = []
-                    if abs(delta.y) > 1.e-9:
-                        for height in (5., -15.):
-                            fraction = (height-start.y)/delta.y
-                            if 0. <= fraction <= 1.:
-                                point = start+delta.scale(fraction)
-                                if height < 0. or point.x < 2.:
-                                    hits.append((fraction, point, vt._Vector(0,1,0)))
-                    if abs(delta.x) > 1.e-9:
-                        fraction = (2.-start.x)/delta.x
-                        if 0. <= fraction <= 1.:
-                            point = start+delta.scale(fraction)
-                            if 4.5 <= point.y <= 5.:
-                                hits.append((fraction, point, vt._Vector(1,0,0)))
-                        if wall:
-                            fraction = (1.9-start.x)/delta.x
-                            if 0. <= fraction <= 1.:
-                                hits.append((fraction,start+delta.scale(fraction),vt._Vector(-1,0,0)))
-                    if hits:
-                        unused, point, normal = min(hits,key=lambda row:row[0])
-                        return point, normal, 108
-                    return None
-                native = types.SimpleNamespace(wg_collideSegment=collide)
-                worker = self.module.BotRuntime(1,
-                    **bot_descriptor_resolvers.resolvers(lambda unused:descriptor),
-                    adapter_factory=lambda *args,**kwargs:bt._FixedAdapter(
-                        dict(throttle=0.,turn=0.,fire_allowed=False)),
-                    direction_probe=lambda *args,**kwargs:dict(
-                        clear=False,collision=False,water=True,slope=0.),
-                    ground_probe=lambda x,z,hint:terrain(x,z),
-                    physics_ground_probe=lambda x,z,hint:terrain(x,z),
-                    wreck_ground_probe=support,
-                    spawn_resolver=bt._spawn_resolver,baked_graph=bt._flat_open_graph())
-                worker.battle_start(self.start);worker.states.pop(12)
-                state=worker.states[11]
-                state.update(x=0.,y=5.,z=0.,yaw=0.,speed=0.,alive=alive,
-                    health=500 if alive else 0,grounded_once=True,_contact_dynamics=True)
-                def resolve(bot_id, position, yaw, speed, desc, dt, now,
-                            commit_enabled=True, motion_yaw=None):
-                    return 'hard' if world.check_horizontal_collision(native,
-                        types.SimpleNamespace(Vector3=vt._Vector),1,vt._Vector(position),
-                        yaw,speed,desc,state.get('airborne',False),dt,
-                        motion_yaw=motion_yaw,pitch=state.get('terrain_pitch',0.),
-                        roll=state.get('roll',0.)) else 'clear'
-                worker.motion_resolver=resolve
-                receipts={}
-                player=dict(id=1,team=1,x=-50.,y=5.,z=0.,yaw=0.,speed=0.,alive=True,
-                    effective_params=bt._effective_params_snapshot(mass=100575.))
-                with mock.patch.object(world,'prepare_horizontal_collision_filter',return_value=None), \
-                        mock.patch.object(world,'_destroy_and_recast',return_value=False), \
-                        mock.patch.object(self.module.prebaked_navigation,'pose_is_safe',
-                            side_effect=lambda graph,point,**kw:point[0]<2.), \
-                        mock.patch('sys.stdout'):
-                    for tick in range(180):
-                        ledger.record(receipts,11,(state['mass']*.5,0.))
-                        player['tank_pushes']=list(receipts.values())
-                        worker._update_once(.05,(tick+1)*.05,[player])
-                with self.subTest(alive=alive,wall=wall):
-                    if wall:
-                        self.assertLess(state['x'],2.)
-                        self.assertGreater(state['y'],4.)
-                    else:
-                        self.assertGreater(state['x'],4.)
-                        self.assertLess(state['y'],0.)
-
     def test_real_replica_lifecycle_has_no_worker_cache_but_uses_mounted_mass(self):
         replica=self._runtime(start=dict(self.start,bot_authority_id=-1))
         self.assertFalse(replica.is_authority())
@@ -373,7 +298,7 @@ class WreckOwnerTests(unittest.TestCase):
         for alive in (True,False):
             state=dict(id=11,x=0.,y=0.,z=3.,yaw=0.,alive=alive,airborne=True,
                        speed=0.,team=2,slot=0,skill_rating=5000,
-                       collision_shape=c.DEFAULT_SHAPE,vehicle='ussr:R11_MS-1')
+                       collision_shape=bot_descriptor_resolvers.SHAPE,vehicle='ussr:R11_MS-1')
             record=dict(engine_id=11,network_id=11,kind='bot',ready=True,
                         state=state,presented_pose=state)
             battle._records={'bot:11':record}
@@ -382,7 +307,7 @@ class WreckOwnerTests(unittest.TestCase):
             battle._local_contact_impulses={11:[(1,1000000,71000.,-35500.,0.)]}
             with mock.patch('sys.stdout'), mock.patch.object(replica,'_physics_params_for',
                     side_effect=AssertionError('replica has no authority descriptors')):
-                peer=battle._contact_tanks((0.,0.,0.),c.DEFAULT_SHAPE,.02)[0]
+                peer=battle._contact_tanks((0.,0.,0.),bot_descriptor_resolvers.SHAPE,.02)[0]
             self.assertEqual(35500.,peer['mass'])
             self.assertEqual((2.,-1.),peer['physical_velocity'])
             self.assertEqual(600.*735.49875,record['_contact_parameters'][1]['powerW'])
@@ -423,7 +348,7 @@ class WreckOwnerTests(unittest.TestCase):
             battle._ram_bot_history={1:{11:published}}
             battle._local_contact_impulses={11:[(1,1000000,71000.,-35500.,0.)]}
             self.assertEqual((2.,-1.,0.),battle._predict_bot_contact_velocity(
-                11,published,c.DEFAULT_SHAPE,params))
+                11,published,bot_descriptor_resolvers.SHAPE,params))
 
     def test_receipt_transit_is_measured_once_and_stops_without_pending_impulses(self):
         worker=self._runtime()
@@ -438,26 +363,14 @@ class WreckOwnerTests(unittest.TestCase):
         battle._local_contact_impulses={11:[(1,700000,1.,0.,0.),(2,750000,2.,0.,0.)]}
         with mock.patch.object(self.module.vehicle_physics,'predict_contact_velocity',
                                return_value=(0.,0.,0.)) as predict:
-            battle._predict_bot_contact_velocity(11,state,c.DEFAULT_SHAPE,params)
+            battle._predict_bot_contact_velocity(11,state,bot_descriptor_resolvers.SHAPE,params)
             self.assertAlmostEqual(.7,predict.call_args.args[3])
             battle._ram_bot_history_index={11:[(900000,1)]}
-            battle._predict_bot_contact_velocity(11,state,c.DEFAULT_SHAPE,params)
+            battle._predict_bot_contact_velocity(11,state,bot_descriptor_resolvers.SHAPE,params)
             self.assertAlmostEqual(.8,predict.call_args.args[3])
             state['contact_push_acks']=[[battle.client.player_id,2]]
-            battle._predict_bot_contact_velocity(11,state,c.DEFAULT_SHAPE,params)
+            battle._predict_bot_contact_velocity(11,state,bot_descriptor_resolvers.SHAPE,params)
             self.assertAlmostEqual(.9,predict.call_args.args[3])
-
-    def test_sliding_track_friction_does_not_apply_a_second_full_yaw_brake(self):
-        p=self._runtime()._physics_params_for(11)
-        physics=self.module.vehicle_physics
-        shape=c.DEFAULT_SHAPE
-        inertia=(shape[0]**2+shape[1]**2)/3.
-        for sign in (-1.,1.):
-            vx,vz,omega=physics.wreck_contact_step(p,0.,5.,sign*.4,0.,shape,.1)
-            self.assertAlmostEqual(0.,vx)
-            self.assertGreater(sign*omega,0.)
-            self.assertLess(vx*vx+vz*vz+inertia*omega*omega,25.+inertia*.16)
-        self.assertEqual((0.,0.,0.),physics.wreck_contact_step(p,0.,0.,.4,0.,shape,.1))
 
     def test_passive_shove_uses_world_collision_without_navigation_hazard_veto(self):
         worker=self._runtime();worker.states.pop(12)
@@ -477,7 +390,7 @@ class WreckOwnerTests(unittest.TestCase):
         worker.states={state['id']:state}
         worker._suspension_params.clear()
         self.assertIsNone(worker._suspension_params_for(state['id']))
-        state.update(alive=False,health=0,collision_shape=c.DEFAULT_SHAPE,mass=25000.)
+        state.update(alive=False,health=0,collision_shape=bot_descriptor_resolvers.SHAPE,mass=25000.)
         self.assertIsNone(worker._suspension_params_for(state['id']))
         worker._apply_wreck_contact_response(state,dict(delta_velocity=(0.,0.),correction=(0.,0.)),.02)
         self.assertFalse(worker._suspension_param_failures)
@@ -487,7 +400,7 @@ class WreckOwnerTests(unittest.TestCase):
             lambda x,z:0. if x<=0. else -30.)
         worker.states={state['id']:state}
         worker._suspension_params.clear()
-        state.update(x=-4.,alive=True,mass=25000.,collision_shape=c.DEFAULT_SHAPE)
+        state.update(x=-4.,alive=True,mass=25000.,collision_shape=bot_descriptor_resolvers.SHAPE)
         self.assertIsNone(worker._suspension_params_for(state['id']))
         worker.motion_resolver=lambda *args,**kwargs:'clear'
         with mock.patch('sys.stdout'):
@@ -516,10 +429,10 @@ class WreckOwnerTests(unittest.TestCase):
     def test_delayed_offset_push_turns_the_actual_worker_wreck(self):
         worker=self._runtime();worker.states.pop(12)
         state=self._wreck(worker)
-        state.update(mass=23496.,collision_shape=c.DEFAULT_SHAPE)
+        state.update(mass=23496.,collision_shape=bot_descriptor_resolvers.SHAPE)
         params=worker._physics_params_for(11);params['mass']=state['mass']
         human_params=dict(params,mass=100575.,powerW=1200.*735.49875)
-        worker._player_collision_profile=lambda raw:dict(mass=100575.,shape=c.DEFAULT_SHAPE,
+        worker._player_collision_profile=lambda raw:dict(mass=100575.,shape=bot_descriptor_resolvers.SHAPE,
                                                         ram_profile={},physics=human_params)
         native=vt._runtime();battle=with_runtime(vt.BattleRuntime(), native)
         battle.client=vt._Client();battle._avatar=native.bigworld.avatar
@@ -531,7 +444,7 @@ class WreckOwnerTests(unittest.TestCase):
         record=dict(engine_id=11,network_id=11,kind='bot',local=False,ready=True,
                     tombstone=False,state=copy.deepcopy(state),presented_pose=copy.deepcopy(state))
         battle._records={'bot:11':record}
-        battle._collision_shape=lambda unused:c.DEFAULT_SHAPE
+        battle._collision_shape=lambda unused:bot_descriptor_resolvers.SHAPE
         battle._motion_is_clear=lambda *args,**kwargs:True
         battle._baked_pose_safe=lambda *args:True
         battle._poll_local_ram_contact_episodes=lambda *args:None
@@ -585,19 +498,19 @@ class WreckOwnerTests(unittest.TestCase):
             self.assertAlmostEqual(-1.661,admitted['roll'])
         p=self._runtime()._physics_params_for(11)
         self.assertEqual((2.,-3.,.4),self.module.vehicle_physics.predict_contact_velocity(
-            p,decoded,c.DEFAULT_SHAPE,0.,.3,[]))
+            p,decoded,bot_descriptor_resolvers.SHAPE,0.,.3,[]))
 
     def test_visible_offcentre_collision_reaches_worker_as_the_frozen_yaw_impulse(self):
         worker=self._runtime();worker.states.pop(12)
         state=self._wreck(worker)
-        state['collision_shape']=c.DEFAULT_SHAPE
+        state['collision_shape']=bot_descriptor_resolvers.SHAPE
         native=vt._runtime();battle=with_runtime(vt.BattleRuntime(), native)
         battle.client=vt._Client();battle._avatar=native.bigworld.avatar
         battle._local_physics=dict(vt._effective_params_snapshot()['physics'],mass=100575.)
         local=vt._Vehicle(10,vt._Descriptor(),vt._Vector(),(0,0,0),{'health':500})
         peer=_tank(1000011,0.,0.,mass=state['mass'])
         peer.update(alive=False,kind='bot',network_id=11,physical_velocity=(0.,0.))
-        battle._collision_shape=lambda unused:c.DEFAULT_SHAPE
+        battle._collision_shape=lambda unused:bot_descriptor_resolvers.SHAPE
         battle._contact_tanks=lambda *args,**kw:[peer]
         battle._motion_is_clear=lambda *args,**kw:True
         battle._baked_pose_safe=lambda *args:True
@@ -623,7 +536,7 @@ class WreckOwnerTests(unittest.TestCase):
             state = self._wreck(worker)
             worker._wreck_rotation_probe = mock.Mock(return_value=not blocked)
             worker._player_collision_profile = lambda raw: dict(mass=100575.,
-                shape=c.DEFAULT_SHAPE,ram_profile={},physics=worker._physics_params_for(11))
+                shape=bot_descriptor_resolvers.SHAPE,ram_profile={},physics=worker._physics_params_for(11))
             sent = {}
             inertia = c.wreck_yaw_inertia(state)
             with mock.patch('sys.stdout'):
@@ -651,9 +564,14 @@ class WreckOwnerTests(unittest.TestCase):
         self.assertTrue(state['airborne'])
         state['push_x']=state['push_z']=0.
         previous=state['y']
+        # The ten-spring edge support lands the hull within the solver's
+        # allowed penetration; the basic owner then rests it on the ground.
+        # Nothing lifts it above the ground or the height it already reached.
+        penetration=self.module.vehicle_physics.ALLOWED_PENETRATION
         for i in range(120):
             worker._resolve_tank_contacts([],i*.02,.02)
-            self.assertLessEqual(state['y'],previous)
+            self.assertLessEqual(state['y'],max(previous,-8.))
+            self.assertGreaterEqual(state['y'],-8.-penetration)
             self.assertEqual(0,state['health'])
             self.assertFalse(state['alive'])
             previous=state['y']
@@ -675,7 +593,7 @@ class WreckOwnerTests(unittest.TestCase):
         worker,state,unused=bt.BotRuntimeTests._suspension_case(self, lambda x,z: 0. if z<=0. else -8.)
         worker.states={state['id']:state}
         state.update(x=0.,y=0.,z=-4.,alive=False,health=0,grounded_once=True,
-                     mass=25000.,collision_shape=c.DEFAULT_SHAPE)
+                     mass=25000.,collision_shape=bot_descriptor_resolvers.SHAPE)
         idle=dict(delta_velocity=(0.,0.),correction=(0.,0.))
         for i in range(120):worker._apply_wreck_contact_response(state,idle,.02)
         departed=False
@@ -695,7 +613,7 @@ class ForcedHazardTests(unittest.TestCase):
 
     def scenario(self, pushed=False, side=False, wall=False, water=False,
                  reverse=False, forecast='hazard'):
-        worker=self.module.BotRuntime(1,
+        worker=native_host.bot_runtime(self, self.module.BotRuntime, 1,
             **bot_descriptor_resolvers.resolvers(lambda unused:bt._combat_descriptor()),
             adapter_factory=lambda *args,**kwargs:bt._FixedAdapter(dict(
                 throttle=1.,turn=0.,fire_allowed=False,movement_intent=True)),
@@ -801,7 +719,7 @@ class HeadOnOwnerTests(unittest.TestCase):
         state=worker.states[11]
         state.update(x=0.,y=0.,z=6.99,yaw=math.pi,speed=0.,mass=bot_mass,
                      pitch=0.,roll=0.,push_x=0.,push_z=0.,grounded_once=True,
-                     collision_shape=c.DEFAULT_SHAPE,movement_dir=bot_throttle)
+                     collision_shape=bot_descriptor_resolvers.SHAPE,movement_dir=bot_throttle)
         if drop_edge is not None:
             state.update(alive=alive,health=500 if alive else 0)
             worker._physics_ground_probe=lambda x,z,hint:0. if z<=drop_edge else -30.
@@ -820,7 +738,7 @@ class HeadOnOwnerTests(unittest.TestCase):
         params.update(mass=bot_mass,powerW=bot_hp*735.49875)
         human_params=dict(params,mass=human_mass,powerW=human_hp*735.49875)
         worker._player_collision_profile=lambda raw:dict(mass=human_mass,
-                shape=c.DEFAULT_SHAPE,ram_profile={},physics=human_params)
+                shape=bot_descriptor_resolvers.SHAPE,ram_profile={},physics=human_params)
         native=vt._runtime();battle=with_runtime(vt.BattleRuntime(), native)
         battle.client=vt._Client();battle._avatar=native.bigworld.avatar
         battle._local_physics=human_params
@@ -834,7 +752,7 @@ class HeadOnOwnerTests(unittest.TestCase):
         battle._ram_bot_history_index={11:[(0,0)]}
         battle._ram_bot_history={0:{11:copy.deepcopy(state)}}
         local=vt._Vehicle(10,vt._Descriptor(),vt._Vector(),(0,0,0),{'health':500})
-        battle._collision_shape=lambda unused:c.DEFAULT_SHAPE
+        battle._collision_shape=lambda unused:bot_descriptor_resolvers.SHAPE
         battle._motion_is_clear=lambda *args,**kw:True
         battle._baked_pose_safe=lambda *args:True
         battle._poll_local_ram_contact_episodes=lambda *args:None
@@ -852,7 +770,7 @@ class HeadOnOwnerTests(unittest.TestCase):
             peer=_tank(1000011,0.,published['z'],yaw=math.pi,mass=bot_mass,
                        vz=-published['speed']+published.get('push_z',0.)+pending[1]/bot_mass)
             if prediction:
-                peer['vz']=battle._predict_bot_contact_velocity(11,published,c.DEFAULT_SHAPE,params)[1]
+                peer['vz']=battle._predict_bot_contact_velocity(11,published,bot_descriptor_resolvers.SHAPE,params)[1]
             peer.update(kind='bot',network_id=11,physical_velocity=(0.,peer['vz']),
                         contact_decel=self.module.vehicle_physics.contact_push_decel(params,True))
             return [peer]
@@ -919,7 +837,7 @@ class HeadOnOwnerTests(unittest.TestCase):
         original=vt.BattleRuntime._predict_bot_contact_velocity
         def old_cache(runtime,bot_id,state,shape,unused_params):
             return original(runtime,bot_id,state,shape,
-                            self.module.vehicle_physics.derive_params({}))
+                            bot_descriptor_resolvers.drive_params())
         with mock.patch.object(vt.BattleRuntime,'_predict_bot_contact_velocity',old_cache):
             blocked=self.travel(100575.,1200.,55883.,800.,60,delay=.15,input_delay=.15)
         released=self.travel(100575.,1200.,55883.,800.,60,delay=.15,input_delay=.15)

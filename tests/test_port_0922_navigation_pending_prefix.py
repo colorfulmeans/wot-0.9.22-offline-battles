@@ -1,8 +1,9 @@
 """Pending navigation lifecycle regressions from Airfield report 113632.
 
-The real next_target, blocked-step escalation and _path lifecycle run here.
-Zero explicit frame credit deliberately keeps real A* jobs pending; it is a
-controlled scheduler fixture, not a claim about Windows frame timing.
+The real next_target, blocked-step escalation and _path lifecycle run here
+with real native searches. Holding their results keeps a job pending, and
+settling them ends it at a fixed step; that is a controlled fixture, not a
+claim about Windows frame timing.
 """
 import math
 import unittest
@@ -10,7 +11,12 @@ from unittest import mock
 
 from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 from test_port_0922_bot_runtime import _flat_open_graph
-from gui.mods.offline_lan_0922.ai.navigation import BAKED_SHALLOW_WATER
+import native_fake
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WallScene:
@@ -49,15 +55,20 @@ class WallScene:
                 if self.blocked(point, point, 2.15):
                     graph['heights_mm'][z * graph['width'] + x] = None
         nav = TerrainNavigator(lambda *unused: 0.0, self.blocked, baked_graph=graph)
+        # The worker's native corridor oracle sees the same physical wall.
+        nav.grid.native_query_oracle = native_fake.FakeNavigationOracle(
+            lambda start, end, unused_slope:
+            (0, 0, 0) if self.blocked(start, end, 2.15) else (1, 0, 0))
         nav.grid.review_native_corridor((0.0, 0.0, 0.0), (0.0, 0.0, 40.0))
         self.calls = 0
         return nav
 
 
-class PendingPrefixTests(unittest.TestCase):
+class PendingNavigationTests(unittest.TestCase):
     def setUp(self):
         self.scene = WallScene()
         self.nav = self.scene.navigator()
+        native_host.hold_navigation(self, self.nav)
         self.start = (0.0, 0.0, 0.0)
         self.goal = (0.0, 0.0, 40.0)
         self.request = ('route_join', 27, 'u_wall')
@@ -69,23 +80,13 @@ class PendingPrefixTests(unittest.TestCase):
         finally:
             self.nav.end_frame()
 
-    def available_prefix(self):
-        self.target(self.start, 0.0)
-        key = self.nav._cache_key(self.request, self.goal)
-        search = self.nav.searches[key]
-        while len(search.proved_prefix(self.nav.grid)) < 3:
-            search.step(1)
-            self.assertFalse(search.done)
-        return key, search
-
     def test_pending_then_complete_path_retreats_out_of_u_wall_and_reaches_goal(self):
-        # A one-credit scheduler deliberately exposes a long pending phase.
-        # Every actual movement step is checked against physical walls too;
-        # this test cannot pass by declaring all native directions clear.
+        # Every search ends one step after it was requested. Every actual
+        # movement step is checked against physical walls too; this test
+        # cannot pass by declaring all native directions clear.
         current = self.start
         saw_pending = False
         exited = False
-        completed = False
         visited = set()
         for step in range(1000):
             target = self.target(current, step * 0.1)
@@ -98,88 +99,17 @@ class PendingPrefixTests(unittest.TestCase):
                 current = following
             visited.add(self.nav.grid.cell_for(current))
             saw_pending = saw_pending or bool(self.nav.searches)
-            # Completion may happen before the slow hull leaves the U. A
-            # redundant join search after completion used to make "any search
-            # pending at the exit" pass without proving pending-prefix egress.
-            # Check the actual lifecycle and physical exit independently.
+            # Completion happens before the slow hull leaves the U. Check the
+            # actual lifecycle and physical exit independently.
             exited = exited or current[2] < -12.0
-            for key, search in list(self.nav.searches.items()):
-                search.step(1)
-                if search.done:
-                    self.nav._finish_search(key, search, step * 0.1)
-                    completed = bool(search.result)
+            native_host.settle_navigation(self.nav, step * 0.1)
             if math.hypot(current[0] - self.goal[0], current[2] - self.goal[2]) <= 1.5:
                 break
         self.assertTrue(saw_pending)
         self.assertTrue(exited)
-        self.assertTrue(completed)
+        self.assertGreater(self.nav.search_completed, 0)
         self.assertLess(step, 999)
         self.assertGreater(len(visited), 15)
-        self.assertNotIn('pending_prefix', self.nav.bot_states[27])
-
-    def test_search_expansion_does_not_rebuild_or_replace_an_unreached_prefix(self):
-        unused_key, search = self.available_prefix()
-        with mock.patch.object(search, 'proved_prefix', wraps=search.proved_prefix) as copy:
-            first = self.target(self.start, 0.1)
-            for tick in range(1, 30):
-                search.step(1)
-                self.assertEqual(first, self.target(self.start, 0.1 + tick * 0.01))
-            self.assertEqual(1, copy.call_count)
-
-    def test_completed_search_keeps_the_issued_prefix_until_arrival(self):
-        key, search = self.available_prefix()
-        first = self.target(self.start, 0.1)
-        while not search.done:
-            search.step(256)
-        self.assertTrue(search.result)
-        self.nav._finish_search(key, search, 0.2)
-        for tick in range(1, 20):
-            self.assertEqual(first, self.target(self.start, 0.2 + tick * 0.1))
-        self.assertNotEqual(first, self.target(first, 2.3))
-
-    def test_pending_prefix_rechecks_new_wall_water_and_bot_penalty(self):
-        for changed in ('wall', 'water', 'penalty'):
-            with self.subTest(changed=changed):
-                self.setUp()
-                key, search = self.available_prefix()
-                first = self.target(self.start, 0.1)
-                state = self.nav.bot_states[27]
-                if changed == 'wall':
-                    self.scene.walls.append((-4.0, 2.0, 4.0, 2.0))
-                    self.nav.grid._native_review_cache.clear()
-                elif changed == 'water':
-                    hazards = list(self.nav.grid._baked_hazards)
-                    hazards[self.nav.grid._baked_flat_index(
-                        self.nav.grid.cell_for(first))] |= BAKED_SHALLOW_WATER
-                    self.nav.grid._baked_hazards = hazards
-                    self.nav.grid._baked_corridor_cache.clear()
-                    self.nav.grid._baked_corridor_order.clear()
-                else:
-                    self.nav.bot_failed_edges[27] = dict((edge, (100.0, 240.0))
-                        for edge in self.nav.grid._edge_keys_for_segment(self.start, first))
-                target = self.nav._pending_search_target(
-                    27, self.start, self.goal, 0.2, state, key, None)
-                self.assertIsNone(target)
-                self.assertNotIn('pending_prefix_target', state)
-                self.assertIsNone(state.get('controlled_shallow_target'))
-
-    def test_cancel_and_completion_retire_prefix_ownership(self):
-        for action in ('cancel', 'complete'):
-            with self.subTest(action=action):
-                self.setUp()
-                key, search = self.available_prefix()
-                self.target(self.start, 0.1)
-                state = self.nav.bot_states[27]
-                self.assertIn('pending_prefix', state)
-                if action == 'cancel':
-                    self.nav._cancel_bot_searches(27)
-                else:
-                    while not search.done:
-                        search.step(256)
-                    self.nav._finish_search(key, search, 1.0)
-                self.assertNotIn('pending_prefix', state)
-                self.assertNotIn('last_target', state)
-                self.assertNotIn(key, self.nav.searches)
 
     def test_short_fallback_arrivals_do_not_reset_strategic_stall(self):
         state = {'request_key': ('route', 27), 'replan_generation': 0}
@@ -199,7 +129,7 @@ class PendingPrefixTests(unittest.TestCase):
                 self.nav._observe_macro_progress(27, state, current, self.goal, tick * 0.5)
             # A local loop must not cancel a healthy search and replace it
             # with another four-second escape. Keep its deadline, stop only
-            # repeated temporary legs and admit its next new-area prefix.
+            # repeated temporary legs and admit its next new-area leg.
             self.assertFalse(replan.called)
             self.assertTrue(state['temporary_stalled'])
             self.assertEqual(1, state['macro_progress_replans'])
@@ -211,11 +141,11 @@ class PendingPrefixTests(unittest.TestCase):
         state = {'request_key': ('route', 27), 'last_target': arrived}
         nav._remember_local_fallback(arrived, goal, state)
         expected = nav.grid.safe_local_target(arrived, goal, 0.0)
-        self.assertEqual(expected, nav._fallback_target(27, current, goal, 0.1, None, state))
+        self.assertEqual(expected, nav._fallback_target(27, current, goal, 0.1, state))
         state['request_key'] = ('route', 27, 'new')
         choose = mock.Mock(wraps=nav.grid.safe_local_target)
         nav.grid.safe_local_target = choose
-        nav._fallback_target(27, current, goal, 0.2, None, state)
+        nav._fallback_target(27, current, goal, 0.2, state)
         self.assertEqual(current, choose.call_args.args[0])
 
     def test_arrival_connector_keeps_actual_hull_wall_and_water_checks(self):
@@ -238,54 +168,10 @@ class PendingPrefixTests(unittest.TestCase):
                         True if tuple(start) == current else hazard(start, end, mask))
                 elif blocked == 'deferred':
                     nav.grid.obstacle_probe = lambda *unused: 'deferred'
-                target = nav._fallback_target(27, current, goal, 0.1, None, state)
+                target = nav._fallback_target(27, current, goal, 0.1, state)
                 self.assertEqual(current, target)
                 self.assertNotIn('local_fallback_target', state)
                 self.assertIn('local_fallback_episode', state)
-
-
-class DeferredNavigationProofTests(unittest.TestCase):
-    def test_deferred_job_spends_one_native_attempt_per_render_frame(self):
-        obstacle = mock.Mock(return_value='deferred')
-        nav = TerrainNavigator(lambda *unused: 0.0, obstacle,
-                               baked_graph=_flat_open_graph())
-        start, goal = (0.0, 0.0, 0.0), (12.0, 0.0, 0.0)
-        nav.grid.review_native_corridor(start, goal)
-        key = nav._cache_key(('route_join', 27), goal)
-        nav.searches[key] = nav.grid.begin_plan(start, goal)
-        nav.search_times[key] = 0.0
-        for frame, elapsed in enumerate((0.1, 1.0)):
-            obstacle.reset_mock()
-            nav.begin_frame(elapsed)
-            nav.tick(float(frame))
-            nav.tick(float(frame))
-            nav._path(('route_join', 27), start, goal, float(frame), None)
-            nav.end_frame()
-            self.assertEqual(1, obstacle.call_count)
-            self.assertIn(key, nav.searches)
-            self.assertNotIn(key, nav.paths)
-        obstacle.reset_mock()
-        self.assertIsNone(nav.grid.plan(start, goal))
-        self.assertEqual(1, obstacle.call_count)
-
-    def test_deferred_native_edge_stays_pending_and_retries_without_negative_cache(self):
-        ready = [False]
-        nav = TerrainNavigator(lambda *unused: 0.0,
-            lambda *unused: False if ready[0] else 'deferred',
-            baked_graph=_flat_open_graph())
-        start, goal = (0.0, 0.0, 0.0), (12.0, 0.0, 0.0)
-        nav.grid.review_native_corridor(start, goal)
-        self.assertFalse(nav.grid.dry_segment_clear(start, goal, 0.0))
-        search = nav.grid.begin_plan(start, goal)
-        search.step(50)
-        self.assertFalse(search.done)
-        self.assertFalse(nav.grid._native_review_cache)
-        self.assertIsNone(nav.grid.plan(start, goal))
-        ready[0] = True
-        search.step(1000)
-        self.assertTrue(search.done)
-        self.assertTrue(search.result)
-        self.assertTrue(nav.grid.dry_segment_clear(start, goal, 1.0))
 
 
 class PendingRecoveryLifecycleTests(unittest.TestCase):
@@ -296,6 +182,7 @@ class PendingRecoveryLifecycleTests(unittest.TestCase):
         self.navigator.grid.dry_segment_clear = lambda *unused: False
         self.navigator.grid.safe_local_target = lambda current, *unused, **kwargs: (
             current[0] + 2.08, 0.0, current[2])
+        native_host.hold_navigation(self, self.navigator)
         self.current = (0.0, 0.0, 0.0)
         self.goal = (100.0, 0.0, 100.0)
         self.request = ('route_join', 27, 2, 'north_runway', 1, -10000, 0)
@@ -318,7 +205,7 @@ class PendingRecoveryLifecycleTests(unittest.TestCase):
         self.assertEqual(1, len(self.navigator.searches))
         recovery_key = next(iter(self.navigator.searches))
         self.assertEqual('recovery', recovery_key[0][0])
-        self.assertEqual(0, self.navigator.searches[recovery_key].steps)
+        self.assertFalse(self.navigator.searches[recovery_key].done)
         return recovery_key
 
     def test_displacement_retires_abandoned_recovery_search(self):
@@ -344,7 +231,7 @@ class PendingRecoveryLifecycleTests(unittest.TestCase):
                     ('route', 2, 'north_runway', 1),
                     ('recovery', 28, 1, 'route_join', 28)):
                 key, path = self.navigator._path(
-                    request, self.current, self.goal, 1.3, None)
+                    request, self.current, self.goal, 1.3)
                 self.assertIsNone(path)
                 retained[key] = self.navigator.searches[key]
         finally:

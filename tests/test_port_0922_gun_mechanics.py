@@ -55,12 +55,20 @@ def _descriptor(max_ammo=100, clip=(3, 1.0)):
         activeGunShotIndex=0)
 
 
+# The installed {shell compactDescr: count} layout of the fixture gun.
+_LAYOUT = {1: 60, 2: 30, 3: 10}
+# The accepted loadout bundle of the fixture gun: its crew and artefacts leave
+# the descriptor's own reload, aiming time and dispersion unchanged.
+_LOADOUT = {
+    'reload_factor': 1.0, 'aim_time_factor': 1.0, 'dispersion_factor': 1.0}
+
+
 class GunMechanicsParityTests(unittest.TestCase):
 
     def test_garage_shell_slots_drive_index_counts_and_siege_refresh(self):
         descriptor = _descriptor(clip=(1, 1.0))
         state = GunState(
-            descriptor, ammo_layout={1: 20, 2: 10, 3: 5},
+            descriptor, _LOADOUT, ammo_layout={1: 20, 2: 10, 3: 5},
             shell_order=(3, 1, 2))
 
         self.assertEqual([3, 1, 2], [shot.shell.compactDescr
@@ -107,7 +115,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertAlmostEqual(0.8, state.clip_reload)
 
     def test_siege_descriptor_rejects_an_ammunition_contract_change(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         siege_descriptor = _descriptor()
         siege_descriptor.gun.shots[0].shell.compactDescr = 99
 
@@ -118,7 +126,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         descriptor = _descriptor()
         descriptor.chassis = _Strict1513Component(
             shotDispersionFactors=(0.2, 0.4))
-        state = GunState(descriptor)
+        state = GunState(descriptor, _LOADOUT, ammo_layout=_LAYOUT)
 
         state.tick(
             0.1, True, 2.0, 3.0, 4.0, descriptor)
@@ -130,19 +138,30 @@ class GunMechanicsParityTests(unittest.TestCase):
             target - state.base_dispersion) * 0.2
         self.assertAlmostEqual(expected, state.dispersion)
 
-    def test_descriptor_state_preserves_082_fallback_ammo_and_crew_factor(self):
-        state = GunState(_descriptor())
-        crew_multiplier = 1.0 / (0.57 + 0.0043 * 110.0)
+    def test_unknown_ammunition_layout_is_a_load_error(self):
+        with self.assertRaisesRegex(ValueError, 'ammunition layout'):
+            GunState(_descriptor(), _LOADOUT)
+
+    def test_unknown_loadout_bundle_is_a_load_error(self):
+        with self.assertRaisesRegex(ValueError, 'loadout modifiers'):
+            GunState(_descriptor(), ammo_layout=_LAYOUT)
+
+    def test_descriptor_state_keeps_layout_ammo_and_loadout_factors(self):
+        state = GunState(
+            _descriptor(),
+            {'dispersion_factor': 0.8, 'aim_time_factor': 0.9,
+             'reload_factor': 0.75},
+            ammo_layout=_LAYOUT)
 
         self.assertEqual([60, 30, 10], state.ammo)
-        self.assertAlmostEqual(0.12 * crew_multiplier,
-                               state.base_dispersion)
-        self.assertAlmostEqual(6.0 * crew_multiplier, state.reload)
+        self.assertAlmostEqual(0.12 * 0.8, state.base_dispersion)
+        self.assertAlmostEqual(2.0 * 0.9, state.aim_time)
+        self.assertAlmostEqual(6.0 * 0.75, state.reload)
         self.assertEqual(0, state.clip)
         self.assertAlmostEqual(state.reload, state.reload_time)
 
     def test_explicit_empty_client_ammo_never_becomes_synthetic_rounds(self):
-        state = GunState(_descriptor(), ammo_layout={})
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout={})
 
         self.assertEqual([0, 0, 0], state.ammo)
         self.assertEqual(0, state.clip)
@@ -151,11 +170,11 @@ class GunMechanicsParityTests(unittest.TestCase):
     def test_mismatched_client_ammo_fails_instead_of_becoming_synthetic(self):
         with self.assertRaisesRegex(
                 RuntimeError, 'does not match the installed gun'):
-            GunState(_descriptor(), ammo_layout={999: 40})
+            GunState(_descriptor(), _LOADOUT, ammo_layout={999: 40})
 
     def test_reload_does_not_advance_during_countdown(self):
         descriptor = _descriptor()
-        state = GunState(descriptor)
+        state = GunState(descriptor, _LOADOUT, ammo_layout=_LAYOUT)
         pending = state.reload_time
 
         state.tick(5.0, False, 0.0, 0.0, 0.0, descriptor)
@@ -168,7 +187,7 @@ class GunMechanicsParityTests(unittest.TestCase):
 
     def test_after_shot_bloom_and_full_reload_factor_match_082(self):
         descriptor = _descriptor(clip=(1, 2.0))
-        state = GunState(descriptor)
+        state = GunState(descriptor, _LOADOUT, ammo_layout=_LAYOUT)
         state.reload_time = 0.0
         state.clip = 1
         before = state.dispersion
@@ -182,7 +201,7 @@ class GunMechanicsParityTests(unittest.TestCase):
 
     def test_intra_clip_interval_ignores_reload_factors(self):
         state = GunState(
-            _descriptor(clip=(3, 1.0)),
+            _descriptor(clip=(3, 1.0)), ammo_layout=_LAYOUT,
             loadout_modifiers={'reload_factor': 0.5})
         state.reload_time = 0.0
         state.clip = 3
@@ -199,7 +218,7 @@ class GunMechanicsParityTests(unittest.TestCase):
             with self.subTest(clip_size=clip_size):
                 descriptor = _descriptor(clip=(clip_size, 1.0))
                 state = GunState(
-                    descriptor, ammo_layout={1: 1, 2: 5, 3: 4})
+                    descriptor, _LOADOUT, ammo_layout={1: 1, 2: 5, 3: 4})
                 state.clip = 1
                 state.reload_time = 0.0
 
@@ -222,7 +241,7 @@ class GunMechanicsParityTests(unittest.TestCase):
 
     def test_queued_shell_waits_for_the_empty_cassette(self):
         descriptor = _descriptor(clip=(3, 1.0))
-        state = GunState(descriptor, ammo_layout={1: 6, 2: 2, 3: 4})
+        state = GunState(descriptor, _LOADOUT, ammo_layout={1: 6, 2: 2, 3: 4})
         state.clip = 3
         state.reload_time = 0.0
         self.assertFalse(state.request_shell_index(1))
@@ -252,7 +271,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         for queued in (1, 2):
             with self.subTest(queued=queued):
                 state = GunState(
-                    _descriptor(), ammo_layout={1: 1, 2: 5, 3: 4})
+                    _descriptor(), _LOADOUT, ammo_layout={1: 1, 2: 5, 3: 4})
                 state.clip = 1
                 state.reload_time = 0.0
                 self.assertFalse(state.request_shell_index(queued))
@@ -266,7 +285,7 @@ class GunMechanicsParityTests(unittest.TestCase):
                 self.assertEqual(state.reload_time, state.reload_duration)
 
     def test_manual_shell_change_empties_clip_for_full_reload(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         state.clip = 3
         state.reload_time = 0.0
 
@@ -276,7 +295,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertAlmostEqual(state.reload, state.reload_time)
 
     def test_partial_clip_reload_empties_the_cassette_for_full_reload(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         state.clip = 2
         state.reload_time = state.clip_reload
         state.reload_duration = state.clip_reload
@@ -289,7 +308,7 @@ class GunMechanicsParityTests(unittest.TestCase):
 
     def test_partial_clip_reload_promotes_a_queued_shell(self):
         state = GunState(
-            _descriptor(), ammo_layout={1: 20, 2: 10, 3: 5})
+            _descriptor(), _LOADOUT, ammo_layout={1: 20, 2: 10, 3: 5})
         state.clip = state.clip_size
         state.reload_time = 0.0
         state.pending_index = 1
@@ -302,7 +321,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertEqual(state.reload, state.reload_time)
 
     def test_partial_clip_reload_does_not_restart_an_empty_cycle(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         state.clip = 0
         state.reload_time = 2.0
         state.reload_duration = state.reload
@@ -312,7 +331,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertEqual(2.0, state.reload_time)
 
     def test_scatter_uses_legacy_two_sigma_barrel_plane_distribution(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         calls = []
 
         def gauss(mean, sigma):
@@ -329,7 +348,7 @@ class GunMechanicsParityTests(unittest.TestCase):
             direction.x ** 2 + direction.y ** 2 + direction.z ** 2))
 
     def test_scatter_accepts_native_1513_reticle_angle(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         calls = []
 
         def gauss(mean, sigma):
@@ -343,7 +362,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertEqual([(0.0, 0.015)], calls)
 
     def test_outlying_normal_sample_is_redistributed_inside_aiming_circle(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         direction = _Vector(0.0, 0.0, 1.0)
         draws = iter((0.25, 0.0))
 
@@ -357,7 +376,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertLessEqual(deviation, state.dispersion)
 
     def test_scatter_boundary_holds_for_an_arbitrary_barrel_direction(self):
-        state = GunState(_descriptor())
+        state = GunState(_descriptor(), _LOADOUT, ammo_layout=_LAYOUT)
         original = _Vector(1.0, 2.0, 3.0)
         original.normalise()
         direction = _Vector(original.x, original.y, original.z)
@@ -374,7 +393,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertAlmostEqual(state.dispersion, deviation)
 
     def _loaded_state(self):
-        state = GunState(_descriptor(clip=(1, 1.0)),
+        state = GunState(_descriptor(clip=(1, 1.0)), _LOADOUT,
                          ammo_layout={1: 20, 2: 10, 3: 5})
         state.reload_time = 0.0
         state.clip = 1
@@ -452,7 +471,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertFalse(state.can_fire(True))
 
     def test_loader_intuition_cannot_load_an_empty_shell_type(self):
-        state = GunState(_descriptor(clip=(1, 1.0)),
+        state = GunState(_descriptor(clip=(1, 1.0)), _LOADOUT,
                          ammo_layout={1: 20, 2: 0, 3: 5})
         state.reload_time = 0.0
         state.clip = 1
@@ -472,7 +491,7 @@ class GunMechanicsParityTests(unittest.TestCase):
         self.assertEqual(0, state.shot_index)
 
     def test_a_queued_shell_without_ammunition_is_dropped(self):
-        state = GunState(_descriptor(clip=(1, 1.0)),
+        state = GunState(_descriptor(clip=(1, 1.0)), _LOADOUT,
                          ammo_layout={1: 20, 2: 0, 3: 5})
         state.reload_time = 0.0
         state.clip = 1

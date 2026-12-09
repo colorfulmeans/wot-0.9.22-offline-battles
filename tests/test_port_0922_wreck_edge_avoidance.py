@@ -7,8 +7,13 @@ from gui.mods.offline_lan_0922.ai.navigation import (
     TerrainGrid, STATIC_HULL_PLANNING_INSET)
 from gui.mods.offline_lan_0922 import tank_collision as collision
 from test_port_0922_navigation import baked_flat_graph
+import native_host
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WreckEdgeAvoidanceTests(unittest.TestCase):

@@ -1,12 +1,9 @@
 // Current LocalDriver steering-fan ranking. No engine calls or retained state.
-// The Python owner commits expired keys only after complete native admission.
+// The Python owner prunes expired failure buckets at the same clock first, so
+// every bucket it passes is live.
 namespace driver_candidates_law {
-struct Failure { int64_t key; double expires; bool active; };
+struct Failure { int64_t key; double expires; };
 struct Candidate { double score; double yaw; };
-struct Ranked {
-    std::vector<Candidate> candidates;
-    std::vector<int64_t> expired;
-};
 
 double plain_float(PyObject *value) {
     if (!value || value->ob_type != float_type) throw Unsupported();
@@ -22,30 +19,28 @@ int64_t yaw_key(double yaw, double pi, int count) {
         throw Unsupported();
     return static_cast<int64_t>(rounded) % count;
 }
-Ranked rank(const double *v, int buckets, const std::vector<double> &offsets,
-            std::vector<Failure> failures) {
-    Ranked result;
-    result.candidates.reserve(offsets.size());
+std::vector<Candidate> rank(const double *v, int buckets,
+                            const std::vector<double> &offsets,
+                            const std::vector<Failure> &failures) {
+    std::vector<Candidate> candidates;
+    candidates.reserve(offsets.size());
     for (const double offset : offsets) {
         const double candidate = v[0] + offset;
         const int64_t key = yaw_key(candidate, v[5], buckets);
         double penalty = 0.;
-        for (auto &failure : failures) {
-            if (!failure.active || failure.key != key) continue;
-            if (failure.expires <= v[1]) {
-                failure.active = false;
-                result.expired.push_back(key);
-            } else penalty = 3. + (failure.expires - v[1]) / v[2];
+        for (const auto &failure : failures) {
+            if (failure.key != key) continue;
+            penalty = 3. + (failure.expires - v[1]) / v[2];
             break;
         }
         double score = std::abs(offset) + penalty;
         if (v[3] > v[1] && offset * v[4] < -.01) score += 1.25;
         if (!std::isfinite(score)) throw Unsupported();
-        result.candidates.push_back({score, candidate});
+        candidates.push_back({score, candidate});
     }
-    std::stable_sort(result.candidates.begin(), result.candidates.end(),
+    std::stable_sort(candidates.begin(), candidates.end(),
         [](const Candidate &a, const Candidate &b) { return a.score < b.score; });
-    return result;
+    return candidates;
 }
 template<class Profile>
 PyObject *run(PyObject *scalars, PyObject *raw_offsets, PyObject *raw_failures,
@@ -73,21 +68,19 @@ PyObject *run(PyObject *scalars, PyObject *raw_offsets, PyObject *raw_failures,
         const auto key = identity(items(row)[0]);
         for (const auto &previous : failures)
             if (previous.key == key) throw Unsupported();
-        PyObject *expires = items(row)[1];
-        const bool active = expires != none_object;
-        failures.push_back({key, active ? plain_float(expires) : 0., active});
+        const double expires = plain_float(items(row)[1]);
+        // An expired bucket means the owner skipped its prune.
+        if (expires <= v[1]) throw Unsupported();
+        failures.push_back({key, expires});
     }
     const auto result = profile.run([&] { return rank(v, buckets, offsets, failures); });
-    OwnedTuple out(2), candidates(result.candidates.size()), expired(result.expired.size());
-    for (size_t i = 0; i < result.candidates.size(); ++i) {
+    OwnedTuple candidates(result.size());
+    for (size_t i = 0; i < result.size(); ++i) {
         OwnedTuple row(2);
-        row.set(0, float_new(result.candidates[i].score));
-        row.set(1, float_new(result.candidates[i].yaw));
+        row.set(0, float_new(result[i].score));
+        row.set(1, float_new(result[i].yaw));
         candidates.set(i, row.release());
     }
-    for (size_t i = 0; i < result.expired.size(); ++i)
-        expired.set(i, integer_result(result.expired[i]));
-    out.set(0, candidates.release()); out.set(1, expired.release());
-    return out.release();
+    return candidates.release();
 }
 } // namespace driver_candidates_law

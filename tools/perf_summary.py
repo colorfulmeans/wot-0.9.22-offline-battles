@@ -32,8 +32,6 @@ WORKER_MAXIMA = (
     ('astar_pending', 'astar_pending_max'),
 )
 WORKER_PAIR_MAXIMA = (
-    ('visibility_queue_depth_max', 'visibility_queue_depth_max'),
-    ('visibility_oldest_ms_max', 'visibility_oldest_ms_max'),
     ('shot_lane_pending_max', 'shot_lane_pending_max'),
     ('shot_lane_oldest_due_ms_max', 'shot_lane_oldest_due_ms_max'),
 )
@@ -275,11 +273,9 @@ def render(result):
     worker_rows = [s for s in scenes if s['control_steps_per_s'] is not None]
     worker = _table(
         ('scene', 'control steps/s', 'catch-ups/s', 'max step ms', 'sim caps/min',
-         'A* pending max', 'A* budget exhausted', 'visibility depth/oldest ms',
-         'shot lane pending/oldest ms'),
+         'A* pending max', 'A* budget exhausted', 'shot lane pending/oldest ms'),
         [(s['label'], s['control_steps_per_s'], s['catchup_per_s'], s['max_control_step_ms'],
           s['sim_caps_per_min'], s['astar_pending_max'], s['astar_budget_exhausted'],
-          '%s/%s' % (_cell(s['visibility_queue_depth_max']), _cell(s['visibility_oldest_ms_max'])),
           '%s/%s' % (_cell(s['shot_lane_pending_max']), _cell(s['shot_lane_oldest_due_ms_max'])))
          for s in worker_rows])
     return '\n\n'.join((

@@ -48,8 +48,7 @@ def update(runtime, now):
         if s.get('_spg_mode_round') != round_id:
             if '_spg_mode_round' in s:
                 for name in list(s):
-                    if name.startswith('_authored_spg_') or name in (
-                            '_spg_automatic_attack', '_empty_spg_home_reached'):
+                    if name.startswith('_authored_spg_'):
                         s.pop(name, None)
             s['_spg_mode_round'] = round_id
             s['_spg_mode'] = 'deployment'
@@ -69,8 +68,7 @@ def update(runtime, now):
                 release_parking(runtime, s)
                 for key in ('_authored_spg_travel', '_authored_spg_attack',
                             '_authored_spg_defending', '_authored_spg_resume',
-                            '_authored_spg_return_initial', '_empty_spg_home_reached',
-                            '_spg_automatic_attack'):
+                            '_authored_spg_return_initial'):
                     s.pop(key, None)
             s['_spg_mode'] = 'empty'
     for key, slot in list(slots.items()):

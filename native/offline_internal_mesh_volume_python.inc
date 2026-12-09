@@ -98,7 +98,7 @@ PyObject *pack(const Distance &result) {
         OwnedTuple point(3);
         for (int i = 0; i < 3; ++i) point.set(i, float_new(result.nearest.closest[i]));
         out.set(1, point.release());
-    } else out.set(1, fallback());
+    } else out.set(1, rejected());
     out.set(2, integer_result(result.nearest.vertex));
     out.set(3, int_new(result.nearest.tested));
     out.set(4, int_new(result.inside ? 1L : 0L));

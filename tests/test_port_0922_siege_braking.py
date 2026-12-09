@@ -10,6 +10,11 @@ import test_port_0922_server_projectiles as server_fixture
 from gui.mods.offline_lan_0922 import siege_mechanics
 import bot_descriptor_resolvers
 from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def local_battle(vehicle_name, current, speed, turn=0.0):
@@ -34,6 +39,8 @@ def local_battle(vehicle_name, current, speed, turn=0.0):
     battle._sender = local_fixture._LANInputSender(battle)
     battle._sender.forward = 1.0 if speed >= 0.0 else -1.0
     battle._sender.turn = 1.0
+    battle._local_effective_params = (
+        local_fixture._descriptor_effective_params(descriptor))
     battle._attach_local_presentation()
     battle._local_speed = speed
     battle._local_turn_speed = turn
@@ -209,7 +216,7 @@ class BotSiegeBrakingTests(unittest.TestCase):
                     command = dict(self.harness._stationary_command(),
                                    throttle=sign, movement_intent=True,
                                    recovery_mode='drive', brake=False)
-                    runtime = self.module.BotRuntime(
+                    runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                         1, **bot_descriptor_resolvers.resolvers(lambda unused: composite),
                         adapter_factory=lambda *args: bot_fixture._FixedAdapter(command),
                         direction_probe=lambda *args: {
@@ -249,7 +256,7 @@ class BotSiegeBrakingTests(unittest.TestCase):
                                'movement_intent': True, 'shell_index': 0,
                                'fire_allowed': False, 'target_id': None,
                                'fire_range': 500.0}
-                    runtime = self.module.BotRuntime(
+                    runtime = native_host.bot_runtime(self, self.module.BotRuntime,
                         1, **bot_descriptor_resolvers.resolvers(lambda unused: composite),
                         adapter_factory=lambda *args: bot_fixture._FixedAdapter(command),
                         direction_probe=lambda *args: {'clear': True, 'slope': 0.0},

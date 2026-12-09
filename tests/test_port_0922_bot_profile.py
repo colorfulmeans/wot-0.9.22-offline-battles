@@ -104,6 +104,15 @@ class RouteCatalogTests(unittest.TestCase):
                     self.assertEqual(source.get('class_weights'), row.get('class_weights'))
                     self.assertNotIn('role_weights', row)
 
+    def test_malformed_waypoint_raises_instead_of_changing_the_route(self):
+        graph = json.loads((ROOT / 'navgraphs' / '01_karelia.json').read_text(encoding='utf-8'))
+        profile = bot_tactics.default_profile()
+        row = next(r for r in profile['maps']['01_karelia']['default_routes']
+                   if r['team'] == 1 and r.get('class_tag', 'all') == 'all')
+        row['points'][-1] = row['points'][-1][:2]
+        with self.assertRaises(IndexError):
+            bot_tactics_runtime.route_catalog(profile, '01_karelia', graph)
+
 
 if __name__ == '__main__':
     unittest.main()

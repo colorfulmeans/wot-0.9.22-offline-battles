@@ -191,7 +191,7 @@ class LT12HT12ReceiptTests(unittest.TestCase):
             self.assertEqual(502, policy._Facts(receipt, None).result(
                 'damageAssistedRadioWhileInvisible'))
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
+            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, scout.account_key)
             self.assertEqual(receipt, replay)
             stored = postbattle_store._receipt(replay)

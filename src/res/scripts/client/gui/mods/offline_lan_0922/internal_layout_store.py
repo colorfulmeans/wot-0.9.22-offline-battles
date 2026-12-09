@@ -1,4 +1,3 @@
-import copy
 import json
 import time
 
@@ -85,35 +84,11 @@ def _normalise_document(document):
             clean['model_signature'] = _safe_text(record.get('model_signature', ''))
             clean['rotation_yaw_degrees'] = float(record.get('rotation_yaw_degrees', 0.0) or 0.0)
             clean_zones[_safe_text(key)] = clean
-        custom_zones = vehicle_record.get('custom_zones')
-        if not isinstance(custom_zones, dict):
-            custom_zones = {}
-        clean_custom = {}
-        for key, record in custom_zones.items():
-            if not isinstance(record, dict):
-                continue
-            center = _normalise_vector(record.get('center'), (0.0, 0.0, 0.0))
-            half = _normalise_vector(record.get('half_extents'), (0.1, 0.1, 0.1))
-            if min(half) <= 0.0:
-                continue
-            clean = dict(record)
-            clean['center'] = center
-            clean['half_extents'] = half
-            clean['model_signature'] = _safe_text(record.get('model_signature', ''))
-            clean['zone_id'] = _safe_text(record.get('zone_id', ''))
-            clean['kind'] = _safe_text(record.get('kind', 'module'))
-            clean['entity'] = _safe_text(record.get('entity', ''))
-            clean['parent'] = _safe_text(record.get('parent', ''))
-            clean['rotation_yaw_degrees'] = float(record.get('rotation_yaw_degrees', 0.0) or 0.0)
-            clean['subtype'] = _safe_text(record.get('subtype', ''))
-            clean['fire_eligible'] = bool(record.get('fire_eligible', True))
-            clean_custom[_safe_text(key)] = clean
         result['vehicles'][_safe_text(fingerprint)] = {
             'vehicle_type': _safe_text(vehicle_record.get('vehicle_type', '')),
             'model_signatures': dict(vehicle_record.get('model_signatures', {}) or {}),
             'updated_at': int(vehicle_record.get('updated_at', result['updated_at'])),
             'zones': clean_zones,
-            'custom_zones': clean_custom,
         }
     return result
 
@@ -429,74 +404,6 @@ def apply_target_override(fingerprint, target, bounds=None):
     target['calibration_source'] = record.get('source',
         'manual')
     return target
-
-
-def custom_zone_records(fingerprint):
-    document = load_document()
-    vehicle_record = document.get('vehicles', {}).get(_safe_text(fingerprint))
-    if not isinstance(vehicle_record, dict):
-        return ()
-    records = vehicle_record.get('custom_zones', {})
-    if not isinstance(records, dict):
-        return ()
-    result = []
-    for key in sorted(records):
-        record = dict(records[key])
-        if _safe_text(record.get('source', '')).startswith(_DISABLED_OVERRIDE_PREFIXES):
-            continue
-        record['_store_key'] = key
-        result.append(record)
-    return tuple(result)
-
-
-def append_custom_targets(fingerprint, targets, bounds_by_parent):
-    records = custom_zone_records(fingerprint)
-    if not records:
-        return ()
-    result = []
-    source_targets = list(targets or ())
-    for record in records:
-        source = None
-        for candidate in source_targets:
-            if (candidate.get('kind') == record.get('kind') and
-                    candidate.get('entity') == record.get('entity') and
-                    candidate.get('parent') == record.get('parent')):
-                source = candidate
-                break
-        if source is None:
-            for candidate in source_targets:
-                if (candidate.get('kind') == record.get('kind') and
-                        candidate.get('entity') == record.get('entity')):
-                    source = candidate
-                    break
-        if source is None:
-            for candidate in source_targets:
-                if candidate.get('kind') == record.get('kind'):
-                    source = candidate
-                    break
-        if source is None:
-            continue
-        target = copy.deepcopy(source)
-        target['kind'] = _safe_text(record.get('kind', target.get('kind', 'module')))
-        target['entity'] = _safe_text(record.get('entity', target.get('entity', '')))
-        target['parent'] = _safe_text(record.get('parent', target.get('parent', 'hull')))
-        target['model_signature'] = _safe_text(record.get(
-            'model_signature', target.get('model_signature', '')))
-        target['zone_id'] = _safe_text(record.get('zone_id', 'custom_zone'))
-        target['custom_zone'] = True
-        target['custom_store_key'] = _safe_text(record.get('_store_key', ''))
-        target['geometry_source'] = 'manual'
-        target['calibration_source'] = 'manual'
-        set_target_geometry(target, record.get('center'),
-            record.get('half_extents'), bounds_by_parent.get(
-                target.get('parent')), 'user_custom_zone')
-        set_target_rotation(target, record.get('rotation_yaw_degrees', 0.0),
-            'user_custom_zone')
-        target['subtype'] = _safe_text(record.get('subtype', target.get('subtype', '')))
-        target['fire_eligible'] = bool(record.get('fire_eligible', target.get('fire_eligible', True)))
-        target['calibration_updated_at'] = int(record.get('updated_at', 0))
-        result.append(target)
-    return tuple(result)
 
 
 def clear_cache():

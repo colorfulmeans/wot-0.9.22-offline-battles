@@ -50,7 +50,9 @@ class ConditionalCrewTests(unittest.TestCase):
 
     def test_low_hp_reload_preserves_progress_and_ends_on_loader_injury(self):
         battle, entity = self.scene()
-        gun = GunState(entity.typeDescriptor)
+        gun = GunState(entity.typeDescriptor,
+                       battle._local_loadout(entity.typeDescriptor),
+                       ammo_layout={101: 24})
         gun.clip = 0
         gun.reload_time = gun.reload * 0.5
         gun.reload_duration = gun.reload
@@ -82,7 +84,9 @@ class ConditionalCrewTests(unittest.TestCase):
         battle, entity = self.scene()
         entity.health = 49
         expected = battle._local_stat_factor(entity, 'reload')
-        gun = GunState(entity.typeDescriptor)
+        gun = GunState(entity.typeDescriptor,
+                       battle._local_loadout(entity.typeDescriptor),
+                       ammo_layout={101: 24})
         gun.load_started = True
         gun.clip = 1
         gun.reload_time = 0.0

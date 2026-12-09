@@ -565,6 +565,16 @@ class CompiledSpace0922Test(unittest.TestCase):
                 result.pop(key, None)
             return result
 
+        def with_local_hazard_rebake(graph, current):
+            # tools/rebake_local_mesh_hazards.py measured water and cliff
+            # edges only on local samples with no height and no hazard bit.
+            for patch, rebaked in zip(graph.get('local_meshes', ()), current.get('local_meshes', ())):
+                for index, height in enumerate(patch['heights_mm']):
+                    if (height is None and not patch['hazards'][index] and
+                            rebaked['hazards'][index] in (navgrid.HAZARD_WATER, navgrid.HAZARD_EDGE)):
+                        patch['hazards'][index] = rebaked['hazards'][index]
+            return graph
+
         for path in paths:
             with self.subTest(map=path.stem):
                 data = json.loads(path.read_text())
@@ -584,7 +594,8 @@ class CompiledSpace0922Test(unittest.TestCase):
                 self.assertEqual([], route_fields(data))
                 shipped=subprocess.check_output(['git','show',
                     '54c995f9:navgraphs/'+path.name],cwd=ROOT)
-                self.assertEqual(without_routes(json.loads(shipped)), data)
+                self.assertEqual(with_local_hazard_rebake(
+                    without_routes(json.loads(shipped)), data), data)
 
     def test_reads_0920_bwt2_chunk_vector(self):
         settings = struct.pack('<f4i3I', 100.0, -4, 3, -4, 3, 0, 0, 0)
