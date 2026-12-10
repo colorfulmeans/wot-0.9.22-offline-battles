@@ -1,6 +1,5 @@
 """Inspect and execute the final frozen launcher and embedded replay runtime."""
 from pathlib import Path
-import importlib.util
 import json
 import marshal
 import subprocess
@@ -72,11 +71,11 @@ with zipfile.ZipFile(app / '_internal/client/0.9.22.zip') as client:
         path = Path(temp) / mod_name
         path.parent.mkdir(parents=True)
         path.write_bytes(client.read(mod_name))
-        source = ROOT / 'src/res/scripts/client/gui/mods/offline_lan_0922/replay_process.py'
-        spec = importlib.util.spec_from_file_location('replay_process_check', source)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        command = module.prepare_runtime(temp)
+        # Import through the package, as the game and the server do, so the
+        # module's imports of its sibling modules resolve.
+        sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
+        from gui.mods.offline_lan_0922 import replay_process
+        command = replay_process.prepare_runtime(temp)
         # Execute the official runtime that the installed 1.1.3 mod supplied.
         result = subprocess.check_output(command[:3] + ['-c', 'import sys;print(sys.version_info[:3])'], creationflags=0x08000000)
         assert b'(3, 11, 9)' in result, result
