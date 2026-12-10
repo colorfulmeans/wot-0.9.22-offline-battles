@@ -9,11 +9,13 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 
 PORT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PORT_ROOT / 'server'))
 
+import lan_battle_server  # noqa: E402
 from lan_battle_server import (  # noqa: E402
     MAX_PLAYER_INPUT_DECISIONS,
     PROJECTILE_MAX_ID,
@@ -481,14 +483,19 @@ class OrderedInputLedgerTests(unittest.TestCase):
 
         # Established containment: one malformed optional contact row must not
         # reject the ordered control frame around it.
-        self.assertTrue(state.update_input(1, _frame(
-            state, forward=1.0,
-            ram_contacts=[_player_ram_contact(contact_x=True)],
-            destructible_contacts=[_player_destructible_contact(x=True)])))
+        with mock.patch.object(lan_battle_server, '_server_log') as log:
+            self.assertTrue(state.update_input(1, _frame(
+                state, forward=1.0,
+                ram_contacts=[_player_ram_contact(contact_x=True)],
+                destructible_contacts=[_player_destructible_contact(x=True)])))
         self.assertEqual(2, player.input_seq)
         self.assertEqual(2, player.input_processed_seq)
         self.assertEqual(1.0, player.forward)
-        self.assertIn(1, player.ram_contact_rejections)
+        self.assertIn(
+            'RAM CONTACT rejected player=1 seq=1 reason=malformed_contact',
+            [call.args[0] for call in log.call_args_list])
+        self.assertEqual((1, 1), (
+            player.ram_contact_seq, player.ram_contact_resolved_seq))
         self.assertIn(1, player.destructible_contact_rejections)
 
         # An oversized or wrongly typed batch is ignored on an active frame

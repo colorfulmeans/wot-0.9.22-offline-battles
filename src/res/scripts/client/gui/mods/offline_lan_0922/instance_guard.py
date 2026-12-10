@@ -2,6 +2,7 @@ from __future__ import print_function
 
 import os
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 ALLOW_MULTIPLE_CLIENTS_ENV = 'OFFLINE_LAN_0922_ALLOW_MULTIPLE_CLIENTS'
@@ -119,7 +120,7 @@ def _install_exception_trail(bridge):
         status = int(install())
     except Exception as error:
         sys.stdout.write(
-            '[Offline LAN 0.9.22] exception trail refused: %s\n' % error)
+            '[Offline LAN 0.9.22] exception trail refused: %s\n' % _error_text(error))
         return False
     if status == 0:
         sys.stdout.write(

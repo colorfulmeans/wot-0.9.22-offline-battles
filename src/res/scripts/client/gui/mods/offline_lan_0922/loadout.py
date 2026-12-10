@@ -24,6 +24,7 @@ import math
 import sys
 
 from gui.mods.offline_lan_0922 import crew_battle
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 try:
     _INTEGER_TYPES = (int, long)
@@ -249,10 +250,7 @@ def _update_native_attribute_factors_with_split(
 
 def _is_wrong_tankman_nation(error):
     """Whether #1513 rejected an otherwise complete garage crew."""
-    try:
-        return str(error).startswith('wrong tankman nation:')
-    except Exception:
-        return False
+    return _error_text(error).startswith('wrong tankman nation:')
 
 
 def _native_attribute_factors(
@@ -344,7 +342,7 @@ def attribute_factors(
     except Exception as error:
         sys.stdout.write(
             '[Offline LAN 0.9.22] vehicle attribute factors unavailable: '
-            '%s\n' % (error,))
+            '%s\n' % (_error_text(error),))
         return None
     factors['_aspects'] = (aspects.DEFAULT, aspects.WHEN_STILL)
     return factors

@@ -5,6 +5,8 @@ import sys
 import types
 import unittest
 
+import lan_battle_server
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = (ROOT / 'src' / 'res' / 'scripts' /
@@ -196,6 +198,29 @@ class SnapshotSyncTests(unittest.TestCase):
             output = sync.advance(clock[0])
             self.assertLessEqual(output[0]['pose']['x'], sample / 100000.0)
         self.assertLess(sync._entities['bot:7']['interpolation_delay_us'], 225000)
+
+    def test_stall_exposure_is_the_server_replica_snapshot_interval(self):
+        self.assertEqual(lan_battle_server.REPLICA_SNAPSHOT_HZ,
+                         _load().REPLICA_SNAPSHOT_HZ)
+
+    def test_a_stall_adds_one_replica_snapshot_exposure_to_its_interval(self):
+        clock = [0.0]
+        sync = _load().SnapshotSync(1, clock=lambda: clock[0])
+        # Five regular 100 ms samples, then a 400 ms producer stall that
+        # delays the sample and snapshot clocks together.
+        samples = [index * 100000 for index in range(6)] + [900000]
+        for revision, sample in enumerate(samples, 1):
+            motion = sample + 50000
+            clock[0] = motion / 1000000.0
+            sync.snapshot({'round_id': 1, 'server_tick': revision,
+                           'bot_state_revision': revision,
+                           'motion_time_us': motion,
+                           'bot_state_time_us': sample,
+                           'bots': [player(7, sample / 100000.0)]})
+            sync.advance(clock[0])
+        self.assertAlmostEqual(
+            400000.0 + 1000000.0 / lan_battle_server.REPLICA_SNAPSHOT_HZ,
+            sync._entities['bot:7']['observed_delay_us'], places=3)
 
     def setUp(self):
         self.module = _load()

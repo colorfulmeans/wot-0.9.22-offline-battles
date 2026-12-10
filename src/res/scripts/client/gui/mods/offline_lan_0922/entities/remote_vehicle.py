@@ -15,6 +15,7 @@ import sys
 import time
 import weakref
 from collections import namedtuple
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 def _blend_angle(source, target, ratio):
@@ -125,10 +126,7 @@ def _report_ground_gate_failure(kind, error):
         if _ground_decal_failure_reported:
             return False
         _ground_decal_failure_reported = True
-    try:
-        message = ' '.join(str(error).split())[:240]
-    except Exception:
-        message = error.__class__.__name__
+    message = ' '.join(_error_text(error).split())[:240]
     sys.stdout.write(
         '[Offline LAN 0.9.22] hidden vehicle ground %s gate degraded: %s\n' %
         (kind, message or error.__class__.__name__))
@@ -1340,7 +1338,7 @@ class _RemoteShotPresenter(object):
         if stage in self._failure_stages:
             return False
         self._failure_stages.add(stage)
-        detail = '' if error is None else ': %s' % error
+        detail = '' if error is None else ': %s' % _error_text(error)
         sys.stdout.write(
             '[Offline LAN 0.9.22] projectile visual %s%s\n' % (
                 stage, detail))
@@ -1844,7 +1842,7 @@ def _collision_interface_evidence(tester, component, component_index,
         try:
             return read()
         except Exception as error:
-            errors[name] = {'type': type(error).__name__, 'message': str(error)}
+            errors[name] = {'type': type(error).__name__, 'message': _error_text(error)}
             return None
     bbox = observe('bbox', lambda: _component_value(tester, 'bbox'))
     bsp = observe('getBspModel', lambda: tester.getBspModel())
@@ -2768,9 +2766,9 @@ class RemoteVehicleFactory(object):
                 except Exception as cleanup_error:
                     raise RuntimeError(
                         '#1513 vehicle hit tester BSP load failed: %s; '
-                        'cleanup failed: %s' % (error, cleanup_error))
+                        'cleanup failed: %s' % (_error_text(error), _error_text(cleanup_error)))
                 raise RuntimeError(
-                    '#1513 vehicle hit tester BSP load failed: %s' % error)
+                    '#1513 vehicle hit tester BSP load failed: %s' % _error_text(error))
             if getattr(tester, 'bbox', None) is None:
                 try:
                     release()
@@ -2843,7 +2841,7 @@ class RemoteVehicleFactory(object):
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] remote vehicle %s outfit was rejected: '
-                '%s\n' % (vehicle.id, error))
+                '%s\n' % (vehicle.id, _error_text(error)))
             outfit = factory()
             valid = False
         vehicle._offline_outfit = outfit
@@ -2872,7 +2870,7 @@ class RemoteVehicleFactory(object):
                     pass
             sys.stdout.write(
                 '[Offline LAN 0.9.22] remote vehicle %s stickers were '
-                'unavailable: %s\n' % (vehicle.id, error))
+                'unavailable: %s\n' % (vehicle.id, _error_text(error)))
             return False
 
     def _report_fashion_setup(self, step, error):
@@ -2882,7 +2880,7 @@ class RemoteVehicleFactory(object):
         self._fashion_setup_reported = True
         sys.stdout.write(
             '[Offline LAN 0.9.22] bot track assembly %s%s\n' % (
-                step, '' if error is None else ' failed: %s' % error))
+                step, '' if error is None else ' failed: %s' % _error_text(error)))
         return True
 
     @staticmethod

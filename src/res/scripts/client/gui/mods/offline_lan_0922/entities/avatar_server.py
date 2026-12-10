@@ -26,6 +26,7 @@ except ImportError:
     import pickle as _pickle
 
 from gui.mods.offline_lan_0922.tactical_radio import BattleRadioAdapter
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 class AvatarBridgeError(RuntimeError):
@@ -202,7 +203,7 @@ class AvatarServerBridge(object):
         if self._destroyed:
             return False
         vehicle_id = int(vehicle_id)
-        message = str(error)
+        message = _error_text(error)
         self._vehicle_enter_states[vehicle_id] = ('failed', message)
         if vehicle_id != self._vehicle_id:
             return True
@@ -325,7 +326,7 @@ class AvatarServerBridge(object):
                     self._initial_period, self._initial_period_seconds)
         except Exception as error:
             self._client_ready = False
-            self._ready_publish_error = str(error)
+            self._ready_publish_error = _error_text(error)
             raise
         self._ready_requested = False
         if callable(self._on_ready):

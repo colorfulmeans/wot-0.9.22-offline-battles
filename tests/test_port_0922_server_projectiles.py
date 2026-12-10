@@ -908,13 +908,16 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         bad_ram = _player_ram_contact(contact_x=True)
         bad_destructible = _player_destructible_contact(x=True)
 
-        self.assertTrue(_update_player_input(
-            state, 1, ram_contacts=[bad_ram],
-            destructible_contacts=[bad_destructible]))
+        with mock.patch.object(lan_server_module, '_server_log') as log:
+            self.assertTrue(_update_player_input(
+                state, 1, ram_contacts=[bad_ram],
+                destructible_contacts=[bad_destructible]))
         self.assertEqual(1, player.input_seq)
         self.assertEqual((1, 1), (
             player.ram_contact_seq, player.ram_contact_resolved_seq))
-        self.assertIn(1, player.ram_contact_rejections)
+        self.assertIn(
+            'RAM CONTACT rejected player=1 seq=1 reason=malformed_contact',
+            [call.args[0] for call in log.call_args_list])
         self.assertEqual((1, 1), (
             player.destructible_contact_seq,
             player.destructible_contact_resolved_seq))

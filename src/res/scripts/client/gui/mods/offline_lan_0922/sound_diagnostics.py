@@ -7,6 +7,7 @@ import traceback
 from collections import deque
 
 from gui.mods.offline_lan_0922.native_input_diagnostics import detailed_enabled
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 _HOOKS = []
 _SEEN = set()
@@ -175,7 +176,7 @@ def _wrap(owner, name, label, skip_self):
             result = original(*args, **kwargs)
         except BaseException as error:
             try:_emit(dict(record or summary or {},stage='raised',wall=time.time(),
-                error_type=type(error).__name__,error=str(error)[:240]))
+                error_type=type(error).__name__,error=_error_text(error)[:240]))
             except Exception:pass
             raise
         finally:

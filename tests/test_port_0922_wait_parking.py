@@ -171,7 +171,8 @@ class WaitParkingTests(unittest.TestCase):
         p,m=self.setup_parking([[0,0,10]])
         states=[_state(11,1,-40,0)]
         states[0].update(world_pose=True,route_wreck_blocked=True)
-        player=dict(_state(1,1,0,0),alive=False,health=0,world_pose=True)
+        player=dict(_state(1,1,0,0),alive=False,health=0,world_pose=True,
+                    collision_shape=bot_descriptor_resolvers.SHAPE)
         def order(now):
             return p.build_orders(m[:1],states,[player],now)['orders'][0]
         first=order(0)
@@ -182,6 +183,25 @@ class WaitParkingTests(unittest.TestCase):
         self.assertEqual(1,skipped['route_index'])
         self.assertEqual('blocked_timeout',skipped['route_point_skip_reason'])
         self.assertEqual(-40,skipped['route_anchor']['x'])
+
+    def test_a_human_without_a_collision_shape_occupies_no_wait_place(self):
+        # The server passes no shape for a human without a collision profile
+        # this round; the worker's parking leaves that human out as well.
+        p,m=self.setup_parking([[0,0,10]])
+        states=[_state(11,1,-40,0)]
+        player=dict(_state(1,1,0,0),world_pose=True,collision_shape=None)
+        order=p.build_orders(m[:1],states,[player],0)['orders'][0]
+        self.assertEqual('approach',order['parking_phase'])
+        self.assertEqual(0,order['move_position']['x'])
+
+    def test_a_human_with_a_collision_shape_still_occupies_its_wait_place(self):
+        p,m=self.setup_parking([[0,0,10]])
+        states=[_state(11,1,-40,0)]
+        player=dict(_state(1,1,0,0),world_pose=True,
+                    collision_shape=bot_descriptor_resolvers.SHAPE)
+        order=p.build_orders(m[:1],states,[player],0)['orders'][0]
+        self.assertIsNone(order.get('parking_phase'))
+        self.assertFalse(any(c['bot_id']==11 for c in p._wait_claims.values()))
 
     def test_blocked_parking_approach_declines_slot_then_bounds_parent_gate(self):
         p,m=self.setup_parking([[0,20,120]])

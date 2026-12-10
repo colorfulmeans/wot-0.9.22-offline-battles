@@ -29,6 +29,7 @@ carrying extent.  Only a real Windows run can calibrate the boundary.
 
 import math
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 # Shell ``damage`` is the exact two-element ``(armor, devices)`` tuple.
@@ -325,7 +326,7 @@ def bulk_health_factor(descriptor, res_mgr=None):
     try:
         factor, reason = _read_resource_bulk_health_factor(identity, res_mgr)
     except Exception as error:
-        factor, reason = None, '%s: %s' % (error.__class__.__name__, error)
+        factor, reason = None, '%s: %s' % (error.__class__.__name__, _error_text(error))
     _bulk_health_cache[identity] = factor
     if factor is None:
         report(('bulk', identity[0], identity[1], identity[3]),

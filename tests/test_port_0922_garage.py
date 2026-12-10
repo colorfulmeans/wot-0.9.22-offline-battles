@@ -1912,6 +1912,42 @@ class FittingRequestTests(unittest.TestCase):
         self.assertEqual([None, 102], self.state.snapshot()['vehicles'][0]['crew'])
         self.assertEqual(b'tman:101', self.state.snapshot()['barracksTankmen'][101])
 
+    def test_unprintable_refresh_failure_still_answers_the_command(self):
+        # The refresh failure was formatted with %; on Python 2 a non-ASCII
+        # message raised there, and the command never answered.
+        non_ascii = 'missing ' + chr(0x6e38) + chr(0x620f) + ' file'
+
+        class Python2Text(RuntimeError):
+            def __str__(self):
+                raise UnicodeEncodeError(
+                    'ascii', non_ascii, 8, 9, 'ordinal not in range(128)')
+
+        for error, text in (
+                (RuntimeError(non_ascii), 'missing \\u6e38\\u620f file'),
+                (Python2Text(), 'Python2Text')):
+            with self.subTest(text=text):
+                snapshot = copy.deepcopy(SNAPSHOT)
+                snapshot['accountBerths'] = 4
+                vehicles, tankmen = _modules()
+                self.state = self.garage.GarageState(
+                    snapshot, vehicles_module=vehicles, tankmen_module=tankmen)
+                self.context['garage'] = self.state
+                completions = []
+                callbacks = []
+
+                def push(diff, after_publish, after_failure):
+                    callbacks.extend((after_publish, after_failure))
+                    return True
+                self.context['push_update_and_wait'] = push
+                result = self._dispatch(
+                    self.commands.CMD_EQUIP_TMAN, (9, 0, -1))
+                result.before_response(
+                    lambda: completions.append(result.result_id))
+                callbacks[1](error)
+                self.assertEqual([self.commands.RES_FAILURE], completions)
+                self.assertEqual(
+                    'GARAGE_REFRESH_FAILED: ' + text, result.error)
+
     def test_equip_eqs_decodes_the_exact_1513_payload(self):
         result = self._dispatch(
             self.commands.CMD_EQUIP_EQS, ([9, 11001, 0, 0],))
@@ -2438,6 +2474,29 @@ class BattleBoosterPurchaseTests(unittest.TestCase):
         self.assertEqual(before, self.state.snapshot())
         self.assertEqual([], self.pushed)
         self.assertEqual(0, self.state.revision)
+
+    def test_refused_descriptor_text_reaches_the_failure_response(self):
+        # The command handlers catch only GarageError for the RES_FAILURE
+        # response. Its text was formatted with %; on Python 2 a non-ASCII
+        # message raised there, and the request got no response.
+        non_ascii = 'missing ' + chr(0x6e38) + chr(0x620f) + ' file'
+
+        class Python2Text(ValueError):
+            def __str__(self):
+                raise UnicodeEncodeError(
+                    'ascii', non_ascii, 8, 9, 'ordinal not in range(128)')
+
+        for error, text in (
+                (ValueError(non_ascii), 'missing \\u6e38\\u620f file'),
+                (Python2Text(), 'Python2Text')):
+            with self.subTest(text=text):
+                with mock.patch.object(self.vehicles, 'getItemByCompactDescr',
+                                       side_effect=error):
+                    result = self._buy_and_equip()
+                self.assertEqual(self.commands.RES_FAILURE, result.result_id)
+                self.assertEqual(
+                    'equipment descriptor is unavailable: ' + text,
+                    result.error)
 
     def test_purchase_saves_wallet_stock_and_directive_before_callback(self):
         store_module = _load('garage_store')
@@ -3070,6 +3129,29 @@ class GarageSaveDurabilityTests(unittest.TestCase):
             with open(self.path, 'rb') as stream:
                 self.assertEqual(raw, stream.read())
             self.assertTrue(self._variants('rejected'))
+
+    def test_unprintable_read_error_still_quarantines_the_save(self):
+        # The read error was formatted with %; on Python 2 a non-ASCII
+        # message raised there, and apply raised instead of quarantining
+        # the file and marking the restore degraded.
+        non_ascii = 'missing ' + chr(0x6e38) + chr(0x620f) + ' file'
+
+        class Python2Text(ValueError):
+            def __str__(self):
+                raise UnicodeEncodeError(
+                    'ascii', non_ascii, 8, 9, 'ordinal not in range(128)')
+
+        with open(self.path, 'wb') as stream:
+            stream.write(b'{}')
+        store = self._store()
+        output = io.StringIO()
+        with mock.patch('json.load', side_effect=Python2Text()), \
+                mock.patch.object(sys, 'stdout', output):
+            self.assertFalse(store.apply(copy.deepcopy(SNAPSHOT)))
+        self.assertTrue(store.restore_degraded())
+        self.assertTrue(self._variants('rejected'))
+        self.assertIn('garage_state.json is unreadable (Python2Text)',
+                      output.getvalue())
 
     def _variants(self, marker):
         return sorted(

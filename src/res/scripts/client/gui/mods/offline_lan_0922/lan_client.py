@@ -24,6 +24,7 @@ from gui.mods.offline_lan_0922 import friendly_fire
 from gui.mods.offline_lan_0922 import mission_events
 from gui.mods.offline_lan_0922 import spotting
 from gui.mods.offline_lan_0922 import turret_obstacle_schema
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 PROTOCOL_VERSION = 5
@@ -170,6 +171,8 @@ RUNTIME_DROP_LOG_INTERVAL = 5.0
 # stands still and nothing the player shoots reports back.
 SNAPSHOT_STALL_SECONDS = 2.0
 LEAVE_PAYLOAD = b'{"type":"leave"}\n'
+# A failed hidden worker's leave also names why its round ended.
+LEAVE_FAILURE_DETAIL_LIMIT = 160
 STATE_BARRIER_TYPES = frozenset((
     'welcome', 'roster', 'battle_start', 'battle_live',
     'start_denied', 'team_denied', 'team_size_denied',
@@ -398,6 +401,32 @@ def _exact_int(value, default=None):
         return parsed
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _leave_payload(failure):
+    """Return the leave frame, with one failure record when there is one.
+
+    The record only explains why this transport stops. One that cannot be
+    encoded leaves the plain frame, as a stop without a failure does.
+    """
+    if failure is None:
+        return LEAVE_PAYLOAD
+    try:
+        detail = failure.get('detail') or ''
+        if not isinstance(detail, string_types):
+            detail = str(detail)
+        record = {
+            'round_id': _exact_int(failure.get('round_id')),
+            'code': _safe_text(failure.get('code'), '', 32),
+            'player_id': _exact_int(failure.get('player_id')),
+            'detail': ''.join(
+                character for character in detail
+                if ' ' <= character <= '~')[:LEAVE_FAILURE_DETAIL_LIMIT],
+        }
+        return (json.dumps({'type': 'leave', 'failure': record},
+                           separators=(',', ':')) + '\n').encode('utf-8')
+    except Exception:
+        return LEAVE_PAYLOAD
 
 
 def _team_choice(value, default=0):
@@ -1692,6 +1721,8 @@ class LANClient(object):
         self._published_player_effective_params = {}
         self._published_player_effective_param_sources = {}
         self.on_event = on_event
+        # The failure record that the next stop() sends in its leave frame.
+        self.leave_failure = None
         self.bigworld = bigworld
         self.sock = None
         self.thread = None
@@ -1868,6 +1899,10 @@ class LANClient(object):
     def stop(self):
         from gui.mods.offline_lan_0922 import offline_replay
         offline_replay.finish(self, 'transport_stop')
+        # A failure record belongs to this one stop; never carry it into a
+        # later transport.
+        leave_payload = _leave_payload(self.leave_failure)
+        self.leave_failure = None
         with self._outbound_lock:
             if (not self.running and self.sock is None and
                     self._poll_callback is None and
@@ -1904,7 +1939,7 @@ class LANClient(object):
                         sock.settimeout(LEAVE_SEND_TIMEOUT)
                     except Exception:
                         pass
-                    sock.sendall(LEAVE_PAYLOAD)
+                    sock.sendall(leave_payload)
         except Exception:
             pass
         finally:
@@ -3916,7 +3951,7 @@ class LANClient(object):
                     self._stopping or
                     (sock is not None and self.sock is not sock)):
                 return False
-            self.last_error = str(error)
+            self.last_error = _error_text(error)
         return True
 
     def _transport_close_expected(self, generation, sock=None):

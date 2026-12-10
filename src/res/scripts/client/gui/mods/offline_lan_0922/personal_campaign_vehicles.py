@@ -10,6 +10,7 @@ import copy
 from gui.mods.offline_lan_0922.account_rpc.garage import (
     GarageError, GOLD_EXCHANGE_RATE)
 from gui.mods.offline_lan_0922 import price_catalogue
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 SOURCE_FIELD = 'personalMissionVehicleSource'
 PARKED_PREFIX = 'parkedVehicle:'
@@ -26,7 +27,7 @@ def full_price_credits(state, compact_descr):
             raise ValueError('the original silver or gold price is unavailable')
         return int(price[price_catalogue.CREDITS]) + int(price[price_catalogue.GOLD]) * GOLD_EXCHANGE_RATE
     except Exception as error:
-        raise GarageError('PERSONAL_MISSION_VEHICLE_PRICE_UNAVAILABLE: %s' % error)
+        raise GarageError('PERSONAL_MISSION_VEHICLE_PRICE_UNAVAILABLE: %s' % _error_text(error))
 
 
 def _owned(state, name):

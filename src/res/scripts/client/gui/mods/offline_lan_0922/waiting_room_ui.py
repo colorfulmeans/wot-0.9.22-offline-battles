@@ -41,6 +41,7 @@ import time
 
 from gui.mods.offline_lan_0922 import ui_i18n
 from gui.mods.offline_lan_0922.ui_i18n import as_text, tr
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 # Legacy white/black primitives remain owned by the cursor and service panels.
 PANEL_TEXTURE = 'gui/maps/offline_lan/waiting_panel.dds'
@@ -642,7 +643,7 @@ class WaitingRoomUI(object):
                 self._on_map_selected(map_name)
             except Exception as error:
                 _log('LAN waiting room could not save the selected map: %s' %
-                     error)
+                     _error_text(error))
         return True
 
     def select_map(self, map_name):
@@ -702,7 +703,7 @@ class WaitingRoomUI(object):
         except Exception as error:
             self._open = False
             self._cleanup_open_resources()
-            _log('LAN waiting room open failed: %s' % error)
+            _log('LAN waiting room open failed: %s' % _error_text(error))
             return False
         # No mouse callback can observe a half-built room. The public flag is
         # committed only after every native acquisition and the first paint.
@@ -721,7 +722,7 @@ class WaitingRoomUI(object):
         try:
             self._surface.remove_root(self._panel)
         except Exception as error:
-            _log('LAN waiting room root not removed: %s' % error)
+            _log('LAN waiting room root not removed: %s' % _error_text(error))
             return False
         self._root_attached = False
         return True
@@ -735,7 +736,7 @@ class WaitingRoomUI(object):
             try:
                 self._set(self._panel, 'visible', False)
             except Exception as error:
-                _log('LAN waiting room panel not hidden: %s' % error)
+                _log('LAN waiting room panel not hidden: %s' % _error_text(error))
         # Removal below is the actual ownership release. A visibility setter
         # failure must not leave cleanup pending after its root is gone.
         self._hide_pointer()
@@ -841,7 +842,7 @@ class WaitingRoomUI(object):
             try:
                 self._surface.remove_root(part)
             except Exception as error:
-                _log('LAN room pointer root not removed: %s' % error)
+                _log('LAN room pointer root not removed: %s' % _error_text(error))
                 remaining.append(entry)
         remaining.reverse()
         return remaining
@@ -856,7 +857,7 @@ class WaitingRoomUI(object):
         try:
             x, y = position()
         except Exception as error:
-            _log('LAN room pointer read failed: %s' % error)
+            _log('LAN room pointer read failed: %s' % _error_text(error))
             return False
         for part, offset_x, offset_y, depth in self._pointer_parts:
             self._set(part, 'position', (x + offset_x, y + offset_y, depth))
@@ -907,7 +908,7 @@ class WaitingRoomUI(object):
             try:
                 _log('LAN room pointer native: %r' % (state(),))
             except Exception as error:
-                _log('LAN room pointer native state failed: %s' % error)
+                _log('LAN room pointer native state failed: %s' % _error_text(error))
         _log('LAN room pointer   part: %s' % self._describe(
             self._pointer_parts[-1][0]))
         _log('LAN room pointer button: %s' % self._describe(
@@ -952,7 +953,7 @@ class WaitingRoomUI(object):
             try:
                 self._set(part, 'visible', False)
             except Exception as error:
-                _log('LAN room pointer not hidden: %s' % error)
+                _log('LAN room pointer not hidden: %s' % _error_text(error))
                 complete = False
         return complete
 
@@ -974,7 +975,7 @@ class WaitingRoomUI(object):
         try:
             acquired = show()
         except Exception as error:
-            _log('LAN waiting room could not show the cursor: %s' % error)
+            _log('LAN waiting room could not show the cursor: %s' % _error_text(error))
             return False
         if acquired is False:
             return False
@@ -990,7 +991,7 @@ class WaitingRoomUI(object):
         try:
             _log('LAN room cursor %s: %r' % (moment, reader()))
         except Exception as error:
-            _log('LAN room cursor %s unreadable: %s' % (moment, error))
+            _log('LAN room cursor %s unreadable: %s' % (moment, _error_text(error)))
             return False
         return True
 
@@ -1003,7 +1004,7 @@ class WaitingRoomUI(object):
         try:
             released = hide()
         except Exception as error:
-            _log('LAN waiting room could not release the cursor: %s' % error)
+            _log('LAN waiting room could not release the cursor: %s' % _error_text(error))
             return False
         if released is False:
             return False

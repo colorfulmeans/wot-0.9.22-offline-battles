@@ -1,6 +1,7 @@
 """Receipt-truth and native system-message delivery for personal missions."""
 
 import copy
+import io
 import os
 import sys
 import types
@@ -301,6 +302,69 @@ class PersonalCampaignMessageTests(unittest.TestCase):
             self.assertEqual('vehicle',snapshot['personalMissionNotifications'][0]['settlement']['account_changes'][0]['rewards'][0]['kind'])
             self.assertEqual(0,deliver(snapshot,None,None,None))
             self.assertEqual(1,len(snapshot['personalMissionNotifications']))
+
+    def test_unprintable_build_error_keeps_only_that_purchase_pending(self):
+        # The build error was formatted with %; on Python 2 a non-ASCII
+        # message raised there, and no purchase after it was delivered.
+        import ast
+        from pathlib import Path
+        non_ascii = 'missing ' + chr(0x6e38) + chr(0x620f) + ' file'
+
+        class Python2Text(RuntimeError):
+            def __str__(self):
+                raise UnicodeEncodeError(
+                    'ascii', non_ascii, 8, 9, 'ordinal not in range(128)')
+
+        source = (Path(__file__).resolve().parents[1] / 'src/res/scripts/'
+                  'client/gui/mods/offline_lan_0922/bootstrap.py')
+        function = next(
+            node for node in ast.parse(source.read_bytes()).body
+            if isinstance(node, ast.FunctionDef) and
+            node.name == '_deliver_launcher_purchases')
+        pending = ['ussr:R11_MS-1', 'ussr:R31_Valentine_LL']
+        inbox = types.ModuleType('gui.mods.offline_lan_0922.launcher_inbox')
+        inbox.inbox_path = lambda: 'isolated-inbox'
+        inbox.pending_vehicles = lambda path: list(pending)
+        inbox.keep_pending = (
+            lambda names, path: pending.__setitem__(slice(None), names))
+        items = types.ModuleType('items')
+        items.ITEM_TYPE_INDICES = object()
+        store = types.SimpleNamespace(
+            mark_dirty=lambda: None, flush=mock.Mock(return_value=True))
+
+        def build(snapshot, vehicles, tankmen, indices, settings, name):
+            if name == 'ussr:R11_MS-1':
+                raise Python2Text()
+            snapshot['vehicles'].append({
+                'vehicleTypeName': name, 'vehicleTypeCompactDescr': 701,
+                'tankmen': []})
+            return 701
+
+        error_text = fixture._load_port_module('error_text')
+        namespace = {
+            'copy': copy, 'sys': sys, '_garage_store': lambda: store,
+            '_build_purchased_vehicle': build,
+            '_validate_restored_garage': lambda *unused: None,
+            'data': types.SimpleNamespace(
+                _validate_selected_vehicle=lambda *unused: None),
+            '_error_text': error_text._error_text}
+        exec(compile(ast.Module(body=[function], type_ignores=[]),
+                     str(source), 'exec'), namespace)
+        snapshot = {'vehicles': []}
+        output = io.StringIO()
+        with mock.patch.dict(sys.modules, {
+                'gui.mods.offline_lan_0922.launcher_inbox': inbox,
+                'gui.mods.offline_lan_0922.personal_campaign_ui': self.ui,
+                'items': items}), \
+                mock.patch.object(sys, 'stdout', output):
+            self.assertEqual(1, namespace['_deliver_launcher_purchases'](
+                snapshot, None, None, None))
+        self.assertEqual(['ussr:R11_MS-1'], pending)
+        self.assertEqual(['ussr:R31_Valentine_LL'], [
+            row['vehicleTypeName'] for row in snapshot['vehicles']])
+        self.assertIn(
+            'this client cannot build the purchased vehicle ussr:R11_MS-1, '
+            'it stays pending: Python2Text', output.getvalue())
 
     def test_permanently_dismissed_woman_is_not_reported_as_withdrawn(self):
         result = self.message(mission(before=1, after=0, paid_stages=[],

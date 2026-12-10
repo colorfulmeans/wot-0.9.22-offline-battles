@@ -10,6 +10,7 @@ hangar while the #1513 lifecycle remains under BattleRuntime control.
 """
 
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 # Match the deterministic no-skill visibility hold.  A repeated authority
@@ -231,7 +232,7 @@ def gold_shell_names(nation, res_mgr=None):
         reason = None if names is not None else 'section_unavailable'
     except Exception as error:
         names = None
-        reason = '%s: %s' % (error.__class__.__name__, error)
+        reason = '%s: %s' % (error.__class__.__name__, _error_text(error))
     _gold_shell_names[nation] = names
     if names is None:
         _report_shell_price_failure(nation, reason)

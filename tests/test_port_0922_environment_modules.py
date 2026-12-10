@@ -48,7 +48,7 @@ class EnvironmentalModulesTests(unittest.TestCase):
         with mock.patch.object(cd,'_offh_ignite') as ignite, contextlib.redirect_stdout(io.StringIO()):
             em.apply_impact(v,20.,[dict(name='fuelTankHealth',weight=1.)])
         ignite.assert_not_called()
-        cd._offh_extinguish(v,False,'test extinguisher')
+        cd._offh_extinguish(v,'test extinguisher')
         self.assertFalse(v.is_on_fire)
         self.assertEqual(100.,v.devices_hp['fuelTankHealth'])
         self.assertNotIn('fuelTankHealth',v._destroyed_devices)
@@ -150,14 +150,6 @@ class EnvironmentalModulesTests(unittest.TestCase):
             damage,payload=cd.tick_fire(v,5.,now=5.)
         self.assertEqual(1000,damage)
         self.assertNotIn('engineHealth',v.devices_hp)
-
-    def test_module_test_mode_keeps_existing_ammo_detonation_protection(self):
-        v=self.target({'ammoBayHealth':5.})
-        with contextlib.redirect_stdout(io.StringIO()):
-            damage,payload=cd.tick_fire(v,1.,now=1.,module_test_mode=True)
-        self.assertEqual(0,damage)
-        self.assertFalse(v._ammo_rack_death)
-        self.assertEqual(0.,v.devices_hp['ammoBayHealth'])
 
     def test_impact_only_damages_reached_external_internal_and_crew_targets(self):
         v=self.target()

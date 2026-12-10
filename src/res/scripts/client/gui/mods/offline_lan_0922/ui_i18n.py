@@ -60,6 +60,8 @@ def failure_reason(reason, fallback='see the diagnostic logs for details'):
         return tr(key)
     if value.startswith('recorded snapshot rejected:'):
         return tr('the replay contains an invalid battle snapshot')
+    if value.startswith('the Bot roster is not available in this client'):
+        return tr('the Bot line-up for this battle could not be prepared')
     timeout = re.match(r'^server did not accept client messages for (\d+) seconds$', value)
     if timeout:
         return tr('server did not accept client messages for %d seconds') % int(timeout.group(1))
@@ -108,6 +110,7 @@ _ZH = {
     'the room simulator is unavailable': u'房间模拟端不可用',
     'the replay contains an invalid battle snapshot': u'录像包含无效的战斗快照',
     'see the diagnostic logs for details': u'详情见诊断日志',
+    'the Bot line-up for this battle could not be prepared': u'这一局的 Bot 阵容准备失败',
     'This vehicle is not offered.': u'这辆战车目前不在售。',
     'This vehicle is not offered for bonds.': u'这辆战车目前无法用债券购买。',
     'Unknown personal reserve.': u'无法识别此个人储备。',
@@ -360,6 +363,12 @@ _ZH = {
     'Connecting to %s. The selected map will start automatically.': u'正在连接 %s，所选地图将自动开始。',
     'The LAN server did not accept the start request.': u'服务器未接受开始战斗请求。',
     'Battle could not start (%s). Returning to the map picker.': u'无法开始战斗（%s），正在返回地图选择。',
+    "The room simulator could not prepare the Bot line-up for this battle (player %s's vehicle). The battle has ended.":
+        u'房间模拟端没能准备这一局的 Bot 阵容（玩家 %s 的车辆），这一局已结束。',
+    'The room simulator could not prepare the Bot line-up for this battle. The battle has ended.':
+        u'房间模拟端没能准备这一局的 Bot 阵容，这一局已结束。',
+    'The room simulator failed during this battle. The battle has ended.':
+        u'房间模拟端在这一局中出错，这一局已结束。',
     'The LAN room could not be joined.': u'无法加入房间。',
     'NO ACTION NEEDED; THE BATTLE OPENS AUTOMATICALLY': u'无需操作，战斗将自动开始',
     'EDIT THE FIRST LINE TO CHANGE THE SERVER': u'编辑第一行可更改服务器',

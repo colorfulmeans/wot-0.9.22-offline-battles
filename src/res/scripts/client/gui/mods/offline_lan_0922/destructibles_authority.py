@@ -14,11 +14,16 @@ which also makes cross-battle chunk-ID collisions harmless.
 """
 
 import math
+import sys
 
 import BigWorld
 import Math
 
+from gui.mods.offline_lan_0922.error_text import _error_text
+
 _state = {'spaceID': None, 'chunks': {}, 'entities': {}}
+# Operations whose first caught failure this round is already logged.
+_reported_failures = set()
 
 _PROP_BY_KIND = {
 	'tree': 'fallenTrees',
@@ -35,11 +40,24 @@ _PREV_BY_PROP = {
 }
 
 
-def _log(*args):
+def _report_failure(operation, error, **identity):
+	"""Log the first caught failure of one operation this round.
+
+	reset() starts a new round, so a failure that repeats cannot flood
+	the log.
+	"""
+	if operation in _reported_failures:
+		return
+	_reported_failures.add(operation)
 	try:
-		from gui.mods.offhangar.logging import LOG_DEBUG
-		LOG_DEBUG(*args)
+		sys.stdout.write(
+			'[Offline LAN 0.9.22] DestrAuth: %s %s: %s; repeats are not '
+			'logged this round\n' % (operation, ' '.join(
+				'%s=%s' % (name, identity[name]) for name in sorted(identity)),
+			_error_text(error)))
 	except Exception:
+		# A broken stdout stream must not turn the handled failure into a
+		# new one.
 		pass
 
 
@@ -51,6 +69,7 @@ def reset(spaceID=None):
 	_state['spaceID'] = spaceID
 	_state['chunks'] = {}
 	_state['entities'] = {}
+	_reported_failures.clear()
 
 
 def _ensure_shape():
@@ -152,8 +171,8 @@ def _finish_contact_collision(spaceID, chunkID, itemIndex, matKind, kind):
 		functor(delCallback=False)
 	except Exception as error:
 		# Preserve the original scheduled owner if immediate application fails.
-		_log('DestrAuth: contact collision completion deferred', chunkID,
-			itemIndex, kind, error)
+		_report_failure('contact collision completion deferred', error,
+			chunk=chunkID, item=itemIndex, kind=kind)
 		return False
 	if callbacks.get(functor) == callback_id:
 		BigWorld.cancelCallback(callback_id)
@@ -300,8 +319,10 @@ def _apply(spaceID, chunkID, pos, kind, destrData, dedupKey,
 			setattr(ctrl, _PREV_BY_PROP[prop], frozenset(values))
 		except Exception as error:
 			# Native destruction cannot be rolled back.  Keep the authoritative
-			# replay ledger committed and report only the optional local mirror.
-			_log('DestrAuth: controller ledger sync failed', chunkID, kind, error)
+			# replay ledger committed; only the optional local mirror failed,
+			# and its first failure this round is logged.
+			_report_failure('controller ledger sync failed', error,
+				chunk=chunkID, kind=kind)
 	return True
 
 
@@ -464,8 +485,8 @@ def _destroy_tree(
 		except Exception as error:
 			# Native acceptance is already irreversible.  Optional presentation
 			# observation must never swallow the trusted contact publication.
-			_log('DestrAuth: tree presentation observation failed',
-				chunkID, itemIndex, error)
+			_report_failure('tree presentation observation failed', error,
+				chunk=chunkID, item=itemIndex)
 		_chunk(chunkID)['treePresentations'][itemIndex] = entry
 	return accepted
 

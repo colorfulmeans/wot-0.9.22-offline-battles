@@ -1,5 +1,7 @@
 """Pinned #1513 style ownership: isRent decides, rentCount is a quantity."""
 
+from gui.mods.offline_lan_0922.error_text import _error_text
+
 
 def is_rental(style):
     return style is not None and bool(getattr(style, 'isRent', False))
@@ -40,7 +42,7 @@ def report_outfit_transfer(updates):
                 for (kind, identifier), bindings in sorted(updates.items())]))
     except Exception as error:
         import sys
-        sys.stdout.write('[Offline LAN 0.9.22] APPEARANCE DIAGNOSTIC transfer unavailable: %s\n' % error)
+        sys.stdout.write('[Offline LAN 0.9.22] APPEARANCE DIAGNOSTIC transfer unavailable: %s\n' % _error_text(error))
 
 
 def report_inventory(snapshot, cache):
@@ -50,7 +52,7 @@ def report_inventory(snapshot, cache):
     except Exception as error:
         # Observation must not prevent a valid garage from opening.
         import sys
-        sys.stdout.write('[Offline LAN 0.9.22] APPEARANCE DIAGNOSTIC unavailable: %s\n' % error)
+        sys.stdout.write('[Offline LAN 0.9.22] APPEARANCE DIAGNOSTIC unavailable: %s\n' % _error_text(error))
 
 
 def _report_inventory(snapshot, cache):

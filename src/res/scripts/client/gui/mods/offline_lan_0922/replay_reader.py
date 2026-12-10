@@ -21,6 +21,7 @@ except ImportError:
     import pickle
 
 from gui.mods.offline_lan_0922 import offline_replay, replay_process
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 RESOURCE='res/offline_replay/replay_reader_process.py'
 DIGEST='7f319f36ed592acf87aa067ebf19a1877e615945d38813ac9e3a5513c34a6300'
@@ -140,7 +141,7 @@ class ProcessReader(object):
                     self._done=True
                     break
         except Exception as error:
-            if not self._closed: self.error=str(error)
+            if not self._closed: self.error=_error_text(error)
         finally:
             if process is not None:
                 try:

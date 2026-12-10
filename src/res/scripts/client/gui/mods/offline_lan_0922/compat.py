@@ -13,6 +13,7 @@ except ImportError:
 from gui.mods.offline_lan_0922.entities.remote_vehicle import (
     clear_ground_decal_visibility_state, close_stock_presentation_extras,
     set_ground_decal_visibility, stop_ground_effects, stop_bound_visual_effects)
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 def _observe_model_lifecycle(compatibility, appearance, phase, state, caller=None):
@@ -482,7 +483,7 @@ def _dossier_cache_career(career_provider):
         return str(career_provider() or '')
     except Exception as error:
         print('[Offline LAN 0.9.22] the dossier cache career is unavailable: '
-              '%s' % error)
+              '%s' % _error_text(error))
         return ''
 
 
@@ -1575,7 +1576,7 @@ class OfflineCompatibility(object):
                 if not getattr(compatibility, '_shell_tooltip_warning_logged', False):
                     compatibility._shell_tooltip_warning_logged = True
                     print('[Offline LAN 0.9.22] shell speed tooltip unavailable: '
-                          '%s: %s' % (type(error).__name__, error))
+                          '%s: %s' % (type(error).__name__, _error_text(error)))
                 return original
 
         self._shell_tooltip_wrapper = shell_tooltip
@@ -1677,18 +1678,18 @@ class OfflineCompatibility(object):
                 try:
                     remove_arena_ctrl(plugin)
                 except Exception as error:
-                    failures.append('removeArenaCtrl failed: %s' % error)
+                    failures.append('removeArenaCtrl failed: %s' % _error_text(error))
             try:
                 compatibility._original_vehicle_marker_stop(plugin)
             except Exception as error:
-                failures.append('native stop failed: %s' % error)
+                failures.append('native stop failed: %s' % _error_text(error))
             finally:
                 compatibility._vehicle_marker_plugins.pop(
                     id(plugin), None)
             if failures:
                 raise RuntimeError(
                     '%s; vehicle-marker start rollback failed: %s' % (
-                        primary_error, '; '.join(failures)))
+                        _error_text(primary_error), '; '.join(failures)))
 
         def vehicle_marker_start(plugin):
             expected = compatibility._battle_player_vehicle_id
@@ -2895,7 +2896,7 @@ class OfflineCompatibility(object):
                     _sanitize_account_filters()
                 except Exception as error:
                     print('[Offline LAN 0.9.22] saved lobby filters could '
-                          'not be repaired: %s' % error)
+                          'not be repaired: %s' % _error_text(error))
                 show_gui = getattr(account, 'showGUI', None)
                 if callable(show_gui):
                     show_gui(_pickle.dumps(

@@ -319,7 +319,9 @@ class BotLineupIntegrationTests(unittest.TestCase):
                             battle._prepare_bot_vehicle_assignments(descriptor))
                     self.assertEqual({}, battle._bot_vehicle_assignments)
                     self.assertIn(
-                        'Bot roster preparation failed: %s' % (
+                        'Bot roster preparation failed for player 2 '
+                        '(vehicle %s): %s' % (
+                            unlisted,
                             'RuntimeError' if failure == 'descriptor'
                             else 'KeyError'), output.getvalue())
                     self.assertIn(unlisted, output.getvalue())

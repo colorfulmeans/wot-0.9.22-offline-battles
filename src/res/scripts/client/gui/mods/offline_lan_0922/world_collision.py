@@ -7,6 +7,7 @@ from gui.mods.offline_lan_0922.destructibles_sensor import (
 	_catalog_soft_static_path, _try_destroy_solid_hit, _vehicle_hull_bbox, _descriptor_value,
 	ground_collision_filter, horizontal_collision_filter,
 	prepare_horizontal_collision_filter, collide_motion_segment)
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 _MAX_DRIVABLE_GRADIENT = 1.28
@@ -391,8 +392,5 @@ def _reject_world_motion(error, trace, return_status):
 	from . import native_math
 	native_math.report_world_failure(error)
 	if trace is not None:
-		try:
-			trace.update(reason='native_world_error', error=str(error))
-		except Exception:
-			pass
+		trace.update(reason='native_world_error', error=_error_text(error))
 	return 'hard' if return_status else True

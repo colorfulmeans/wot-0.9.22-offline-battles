@@ -42,36 +42,38 @@ def stages(bots_update=(0.0, 0.0), sync=(0.5, 1.0)):
         '%s=%.3f/%.3f' % (name, values[name][0], values[name][1]) for name in perf.STAGES)
 
 
-def worker(steps=None, catchup=None, max_step=None):
+def worker(steps=None, max_step=None, exhausted=0):
     def show(value):
         return 'None' if value is None else '%s' % value
     return PREFIX + (
-        'worker control_steps=%s catchup=%s debt_callbacks=0 control_debt_ms=0.0 '
+        'worker control_steps=%s debt_callbacks=0 control_debt_ms=0.0 '
         'max_control_step_ms=%s astar_pending=0 astar_credit=384.0 '
-        'astar_budget_remaining=384.0 astar_budget_exhausted=0 astar_completed=3.0 '
+        'astar_budget_remaining=384.0 astar_budget_exhausted=%s astar_completed=3.0 '
         'astar_failed=0.0 '
         'shot_lane_pending_max=0/2 shot_lane_oldest_due_ms_max=0/0 '
         'shot_lane_completed_deferred=0/0 pose_writes_skips=1/1 aim_writes_skips=1/1') % (
-            show(steps), show(catchup), show(max_step))
+            show(steps), show(max_step), show(exhausted))
 
 
 def session(lines):
     return '\n'.join(lines) + '\n'
 
 
+# The worker logs control_steps and astar_budget_exhausted as running totals
+# that each round start zeroes.
 WORKER_LOG = session([
     summary(1, 'prebattle', 'worker', 300, 5.0, (9, 30, 70, 170)),
     stages(),
-    worker(0, 0, 0.0),
+    worker(0, 0.0),
     summary(1, 'live', 'worker', 900, 30.0, (10, 20, 30, 40), over=(3, 2, 1), caps=1),
     stages(bots_update=(20.0, 170.0)),
-    worker(180, 180, 190.5),
+    worker(180, 190.5),
     summary(1, 'live', 'worker', 600, 30.0, (10, 60, 80, 120), over=(5, 4, 3), caps=3),
     stages(bots_update=(10.0, 120.0)),
-    worker(120, 60, 150.0),
+    worker(300, 150.0),
     summary(2, 'live', 'worker', 1500, 30.0, (8, 12, 14, 16), map_name='04_himmelsdorf'),
     stages(bots_update=(4.0, 30.0)),
-    worker(90, 0, 40.0),
+    worker(90, 40.0),
 ])
 CLIENT_LOG = session([
     summary(1, 'live', 'guest', 1680, 30.0, (17, 21, 24, 41)),
@@ -90,6 +92,10 @@ def scene(result, round_id, role):
     raise AssertionError('no scene %s/%s' % (round_id, role))
 
 
+def live(round_id):
+    return summary(round_id, 'live', 'worker', 900, 30.0, (10, 20, 30, 40))
+
+
 class LogFixture(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -100,6 +106,12 @@ class LogFixture(unittest.TestCase):
             stream.write(WORKER_LOG)
         with open(self.client_log, 'w', encoding='utf-8', newline='\n') as stream:
             stream.write(CLIENT_LOG)
+
+    def write_log(self, name, lines):
+        path = os.path.join(self.directory.name, name)
+        with open(path, 'w', encoding='utf-8', newline='\n') as stream:
+            stream.write(session(lines))
+        return path
 
 
 class SummaryTests(LogFixture):
@@ -135,19 +147,85 @@ class SummaryTests(LogFixture):
         result = perf.summarize([self.worker_log, self.client_log])
         row = scene(result, '1', 'worker')
         self.assertEqual(5.0, row['control_steps_per_s'])
-        self.assertEqual(4.0, row['catchup_per_s'])
         self.assertEqual(190.5, row['max_control_step_ms'])
         self.assertEqual(2.0, row['shot_lane_pending_max'])
         client = scene(result, '1', 'guest')
         self.assertIsNone(client['control_steps_per_s'])
         self.assertIsNone(client['max_control_step_ms'])
 
+    def test_worker_totals_count_only_each_window_increment(self):
+        # The prebattle total precedes the first live window of the round.
+        path = self.write_log('totals.log', [
+            summary(7, 'prebattle', 'worker', 150, 5.0, (9, 30, 70, 170)),
+            worker(4, 0.0, exhausted=1),
+            live(7), worker(154, 100.0, exhausted=3),
+            live(7), worker(394, 100.0, exhausted=3),
+            live(7), worker(604, 100.0, exhausted=7),
+            summary(7, 'prebattle', 'worker', 300, 10.0, (10, 20, 30, 40)),
+            worker(exhausted=None)])
+        row = scene(perf.summarize([path]), '7', 'worker')
+        self.assertEqual(round(600.0 / 90.0, 2), row['control_steps_per_s'])
+        self.assertEqual(6.0, row['astar_budget_exhausted'])
+
+    def test_worker_totals_restart_with_each_round_and_after_a_reset(self):
+        path = self.write_log('restarts.log', [
+            live(1), worker(100, 10.0, exhausted=2),
+            live(1), worker(250, 10.0, exhausted=5),
+            live(2), worker(90, 10.0, exhausted=0),
+            live(2), worker(200, 10.0, exhausted=1),
+            # A reset lowers control_steps; both totals restart from zero.
+            live(3), worker(300, 10.0, exhausted=4),
+            live(3), worker(40, 10.0, exhausted=4),
+            live(3), worker(100, 10.0, exhausted=6)])
+        result = perf.summarize([path], {'1': 'repeat', '2': 'repeat'})
+        pooled = scene(result, '1,2', 'worker')
+        self.assertEqual(round(450.0 / 120.0, 2), pooled['control_steps_per_s'])
+        self.assertEqual(6.0, pooled['astar_budget_exhausted'])
+        restarted = scene(result, '3', 'worker')
+        self.assertEqual(round(400.0 / 90.0, 2), restarted['control_steps_per_s'])
+        self.assertEqual(10.0, restarted['astar_budget_exhausted'])
+
+    def test_a_window_without_worker_totals_keeps_the_latest_total(self):
+        path = self.write_log('gap.log', [
+            live(4), worker(100, 10.0, exhausted=1),
+            live(4), worker(exhausted=None),
+            live(4), worker(250, 10.0, exhausted=3)])
+        row = scene(perf.summarize([path]), '4', 'worker')
+        self.assertEqual(round(250.0 / 90.0, 2), row['control_steps_per_s'])
+        self.assertEqual(3.0, row['astar_budget_exhausted'])
+
+    def test_each_log_keeps_its_own_worker_totals(self):
+        first = self.write_log('first.log', [
+            live(1), worker(100, 10.0), live(1), worker(200, 10.0)])
+        second = self.write_log('second.log', [
+            live(1), worker(300, 10.0), live(1), worker(420, 10.0)])
+        row = scene(perf.summarize([first, second]), '1', 'worker')
+        self.assertEqual(round(620.0 / 120.0, 2), row['control_steps_per_s'])
+
+    def test_catchup_totals_from_earlier_workers_are_ignored(self):
+        # Earlier workers, v1.1.3 among them, also logged catchup: a running
+        # total of callbacks that ran more than one control step or advanced
+        # more than one control period. Frames that do not divide the period
+        # make every step count, so it cannot show a worker falling behind.
+        path = self.write_log('earlier.log', [
+            live(5), worker(120, 10.0).replace(
+                'control_steps=120 ', 'control_steps=120 catchup=120 '),
+            live(5), worker(240, 10.0).replace(
+                'control_steps=240 ', 'control_steps=240 catchup=240 ')])
+        result = perf.summarize([path])
+        row = scene(result, '5', 'worker')
+        self.assertEqual(4.0, row['control_steps_per_s'])
+        self.assertNotIn('catchup_per_s', row)
+        text = perf.render(result)
+        self.assertIn('| scene | control steps/s | max step ms | sim caps/min |', text)
+        self.assertNotIn('catch-ups', text)
+
     def test_byte_range_reads_only_the_new_part_of_a_growing_log(self):
         old = os.path.getsize(self.worker_log)
         with open(self.worker_log, 'a', encoding='utf-8', newline='\n') as stream:
             stream.write(session([
                 summary(3, 'live', 'worker', 600, 30.0, (10, 11, 12, 13), map_name='35_steppes'),
-                stages(), worker(60, 0, 20.0)]))
+                stages(), worker(60, 20.0)]))
         result = perf.summarize(['%s@%d:' % (self.worker_log, old)])
         self.assertEqual([('3', '35_steppes')], [(row['round'], row['map'])
                                                  for row in result['scenes']])
@@ -184,7 +262,7 @@ class SummaryTests(LogFixture):
         with open(self.worker_log, 'a', encoding='utf-8', newline='\n') as stream:
             stream.write(session([
                 summary(10, 'live', 'worker', 900, 30.0, (10, 20, 30, 40)),
-                stages(), worker(60, 0, 20.0)]))
+                stages(), worker(60, 20.0)]))
         pooled = perf.summarize([self.worker_log], {'1': 'repeat', '10': 'repeat'})
         self.assertEqual(['1,10', '2'], [row['round'] for row in pooled['scenes']])
         self.assertEqual(3, pooled['scenes'][0]['windows'])

@@ -27,18 +27,6 @@ except Exception:
 		_layout_console = None
 
 
-try:
-	from gui.mods.offline_lan_0922.logging import LOG_EXCEPTION, TRACE_CALL
-except Exception:
-	def LOG_EXCEPTION(category='python', event='exception', *args, **fields):
-		return None
-
-	def TRACE_CALL(category, name=None):
-		def _decorate(function):
-			return function
-		return _decorate
-
-
 LAYOUT_KEY = 16
 _LAYOUT_MODE = 'profile'
 
@@ -182,21 +170,17 @@ def _decoded_layout(key):
 	record = getattr(_layout_console, 'CONSOLE_LAYOUTS_0922', {}).get(key)
 	if record is None:
 		return None
-	try:
-		(vehicle_class, tier, crew_roles, unmodelled, module_zones,
-			crew_zones) = record
-		confidence = getattr(_layout_console, 'CONFIDENCE', 'decoded')
-		source = 'decoded_collision_surfaces'
-		if unmodelled:
-			# Every zone in a decoded record comes from one source, so a module
-			# that source does not model is published as explicitly
-			# unavailable rather than borrowed from a reconstruction.
-			source = '%s+unmodelled:%s' % (source, ','.join(unmodelled))
-		return (source, vehicle_class, tier, confidence, tuple(crew_roles),
-			tuple(module_zones), tuple(crew_zones))
-	except Exception:
-		LOG_EXCEPTION('modules', 'decoded_layout_read_failed')
-		return None
+	(vehicle_class, tier, crew_roles, unmodelled, module_zones,
+		crew_zones) = record
+	confidence = _layout_console.CONFIDENCE
+	source = 'decoded_collision_surfaces'
+	if unmodelled:
+		# Every zone in a decoded record comes from one source, so a module
+		# that source does not model is published as explicitly
+		# unavailable rather than borrowed from a reconstruction.
+		source = '%s+unmodelled:%s' % (source, ','.join(unmodelled))
+	return (source, vehicle_class, tier, confidence, tuple(crew_roles),
+		tuple(module_zones), tuple(crew_zones))
 
 
 def decoded_unmodelled_entities(vehicle_name):
@@ -215,7 +199,7 @@ def decoded_unmodelled_entities(vehicle_name):
 	if key is None:
 		return ()
 	record = getattr(_layout_console, 'CONSOLE_LAYOUTS_0922', {}).get(key)
-	if record is None or len(record) < 4:
+	if record is None:
 		return ()
 	return tuple(record[3])
 
@@ -557,7 +541,6 @@ def _decoded_candidates(vehicle_descriptor, profile, crew, bounds, official_geom
 	return candidates, unavailable, rejections
 
 
-@TRACE_CALL('modules', 'build_internal_hit_layout')
 def build_layout(vehicle_descriptor):
 	vehicle_name = vehicle_type_name(vehicle_descriptor)
 	fingerprint = configuration_fingerprint(vehicle_descriptor)
@@ -587,11 +570,6 @@ def build_layout(vehicle_descriptor):
 	# Every profile is a decoded record. Incomplete decoded interiors retain
 	# their explicit missing targets.
 	decoded_geometry = profile is not None
-	if _layout_console is not None:
-		layouts = getattr(_layout_console, 'CONSOLE_LAYOUTS_0922', None)
-		if (not isinstance(layouts, dict) or
-				getattr(_layout_console, 'DECODED_COUNT', -1) != len(layouts)):
-			errors.append('decoded_layout_table_invalid')
 	if profile is None:
 		errors.append('compiled_vehicle_profile_missing:%s' % (
 			str(profile_key or vehicle_name)))
@@ -946,7 +924,6 @@ def validate_layout(layout):
 	}
 
 
-@TRACE_CALL('modules', 'resolve_internal_segments')
 def resolve_segments(layout, parent_segments, remaining_penetration=None,
 		excluded_entities=None):
 	if not layout or not layout.get('valid'):
@@ -1434,7 +1411,6 @@ def _primitive_cone_entry(target, primitive, apex, axis, depth, tangent,
 	return high
 
 
-@TRACE_CALL('modules', 'resolve_internal_explosion')
 def resolve_explosion(layout, parent_contexts, radius_m, mode='sphere',
 		cone_cos=0.92387953, excluded_entities=None, cone_depth_m=None):
 	if not layout or not layout.get('valid'):

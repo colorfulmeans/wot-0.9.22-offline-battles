@@ -8,6 +8,7 @@ this ledger: equipment supplied with a reward vehicle belongs to its hull.
 import copy
 
 from gui.mods.offline_lan_0922.account_rpc.garage import GarageError
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 WALLET_NAMES = ('credits', 'gold', 'freeXP', 'crystal')
 DAY = 86400
@@ -288,7 +289,7 @@ after removing its entitlement or replacing a player's whole outfit.
                 record['outfits'][season] = (canonical, saved[1])
                 state._touched.add(int(record['id']))
     except Exception as error:
-        raise GarageError('PERSONAL_MISSION_RESET_CUSTOMIZATION_OUTFIT_UNAVAILABLE: %s' % error)
+        raise GarageError('PERSONAL_MISSION_RESET_CUSTOMIZATION_OUTFIT_UNAVAILABLE: %s' % _error_text(error))
 
 
 def revoke(state, receipt, now):

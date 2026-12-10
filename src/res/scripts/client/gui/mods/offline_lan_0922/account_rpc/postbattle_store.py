@@ -41,6 +41,7 @@ from gui.mods.offline_lan_0922 import config as port_config
 from gui.mods.offline_lan_0922.battle_achievements import (
     AWARDABLE_ACHIEVEMENTS, RECEIPT_STAT_NAMES, DOSSIER_COUNTER_NAMES,
     achievement_record)
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 try:
@@ -1283,7 +1284,7 @@ class PostBattleStore(object):
         except InvalidReceipt:
             raise
         except ValueError as error:
-            raise InvalidReceipt(str(error))
+            raise InvalidReceipt(_error_text(error))
         if receipt['account_key'] != self._account_key:
             raise ValueError('battle receipt belongs to another account')
         capable = _stun_capable(receipt)
@@ -1851,7 +1852,7 @@ class PostBattleStore(object):
             self._trim_history_bodies()
         except (IOError, OSError, TypeError, ValueError) as error:
             # Keep a corrupt optional cache from preventing an offline login.
-            return 'unreadable: %s' % error
+            return 'unreadable: %s' % _error_text(error)
         return None
 
     def _archived_identities(self):

@@ -10,6 +10,7 @@ collision; no Python implementation replaces the query.
 from __future__ import print_function
 
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 _owner = None
 _disabled = False
@@ -152,7 +153,7 @@ def _fail(error):
         sys.stdout.write('[Offline LAN 0.9.22] native destructible index '
                          'disabled until the registry resets; it identifies, '
                          'crushes and hides nothing, so every destructible '
-                         'stays solid: %s\n' % error)
+                         'stays solid: %s\n' % _error_text(error))
     except Exception:
         pass
 

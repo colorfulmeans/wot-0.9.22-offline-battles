@@ -17,6 +17,7 @@ import re
 from gui.mods.offline_lan_0922 import route_network
 
 from gui.mods.offline_lan_0922.bot_editor_maps import MAPS
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 SCHEMA = 1
 CLIENT = '0.9.22.0.1-cn-1513'
@@ -442,9 +443,9 @@ def load(path):
             raise TacticsError('Tactics document is too large')
         return canonical(json.loads(data.decode('utf-8-sig')))
     except RetiredMapIdentity as error:
-        raise RetiredMapIdentity('Cannot load tactics: %s' % error)
+        raise RetiredMapIdentity('Cannot load tactics: %s' % _error_text(error))
     except (IOError, UnicodeError, ValueError, TypeError) as error:
-        raise TacticsError('Cannot load tactics: %s' % error)
+        raise TacticsError('Cannot load tactics: %s' % _error_text(error))
 
 
 def effective(raw, team, class_tag, slot):
@@ -571,4 +572,4 @@ def team_class_choices(value=None, sizes=None):
     """Canonical room selection; low-size artillery is a manual-only exception."""
     from gui.mods.offline_lan_0922 import team_class_policy
     try:return team_class_policy.canonical(value)
-    except ValueError as error:raise TacticsError(str(error))
+    except ValueError as error:raise TacticsError(_error_text(error))

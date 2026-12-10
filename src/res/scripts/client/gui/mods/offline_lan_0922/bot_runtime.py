@@ -31,6 +31,7 @@ from gui.mods.offline_lan_0922 import burst_mechanics
 from gui.mods.offline_lan_0922 import device_damage
 from gui.mods.offline_lan_0922 import effective_params
 from gui.mods.offline_lan_0922 import equipment_mechanics
+from gui.mods.offline_lan_0922.error_text import _error_text
 from gui.mods.offline_lan_0922 import gun_pitch_limits
 from gui.mods.offline_lan_0922 import hull_aiming
 from gui.mods.offline_lan_0922 import prebaked_navigation
@@ -87,15 +88,18 @@ ARTILLERY_TOTAL_PROOF_SECONDS = 120.0
 ARTILLERY_AIM_STALENESS_METRES = 1.5
 COVER_JOBS_PER_OBSERVATION = 3
 HUMAN_TARGET_ID_BASE = 1000000
+# Start-manifest reasons for a human who has no collision body this round.
+# The LAN server accepts such a record in place of the body.
+PLAYER_COLLISION_UNAVAILABLE_DESCRIPTOR = 'descriptor'
+PLAYER_COLLISION_UNAVAILABLE_EFFECTIVE_PARAMS = 'effective_params'
 # The pinned client evaluates spotting at roughly six hertz. Keep the full
 # camouflage/LOS calculation on that fixed authority cadence; intervening
 # planner reads reuse the last pair result. A target fire-sequence edge still
 # invalidates the pair immediately below.
 # Production runs a full Bot control step at 10 Hz. Without a per-render-frame
 # fence, one stale 15-vs-15 visibility cohort performs all 420 ordered static
-# rays in the same callback. Forty-eight jobs cover the complete roster in at
-# most nine eligible control frames while selected, new and firing targets are
-# promoted ahead of ordinary refreshes. Deferred pairs fail closed as direct
+# rays in the same callback. Selected, new and firing targets are promoted
+# ahead of ordinary refreshes. Deferred pairs fail closed as direct
 # observations, leaving only the existing team-memory pose; the independent
 # final firing-lane check below remains unchanged.
 MAX_VISIBILITY_PROBES_PER_FRAME = 48
@@ -113,9 +117,16 @@ SHOT_LANE_PHASES = 29
 MAX_SHOT_LANE_PAIRS_PER_FRAME = 64
 # The final selected-target check keeps the full budget above. Production's
 # all-roster advisory scan is supplemental planner input and uses a smaller
-# independent budget. Per-pair refresh deadlines remain pending until sampled,
-# so a slow hidden worker carries the fair scan across one-second boundaries
-# instead of catching up in one render callback.
+# independent budget: this many pairs per control period of elapsed time. Each
+# control refresh pays whole pairs for the time since the budget was paid up
+# to, at most one MAX_CONTROL_ELAPSED_SECONDS slice, and the rest of a pair
+# waits for a later refresh. A worker whose frames do not divide the period
+# therefore probes as many pairs per second as one whose frames do. Per-pair
+# refresh deadlines remain pending until sampled, so a slow hidden worker
+# carries the fair scan across one-second boundaries instead of catching up in
+# one render callback. A selected target's pair also re-probes on its own
+# cadence from this budget, after a directly observed close threat and ahead
+# of the rest of the roster.
 MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME = 16
 
 # Contacts are observer-specific because visibility and remembered pose differ,
@@ -665,6 +676,25 @@ def _hull_dimensions(descriptor):
 def _collision_shape(descriptor):
     """Return the current 0.8.2 chassis hit-tester body."""
     return tank_collision.chassis_shape(descriptor)
+
+
+def _player_collision_shape(descriptor):
+    """Return (shape, None), or (None, reason) without a valid body.
+
+    A resolved descriptor whose chassis body cannot be read, or is not
+    finite, leaves that human without a collision body this round, the same
+    as a descriptor that does not resolve.
+    """
+    try:
+        shape = tank_collision.chassis_shape(descriptor)
+    except RuntimeError as error:
+        # chassis_shape raises RuntimeError only for a descriptor that has
+        # no readable chassis body.
+        return None, _error_text(error)
+    shape = tuple(float(value) for value in shape)
+    if any(math.isnan(value) or math.isinf(value) for value in shape):
+        return None, 'player collision body is not finite'
+    return shape, None
 
 
 def _distance(first, second):
@@ -1676,6 +1706,8 @@ class BotRuntime(object):
         self._player_vehicle_profiles = {}
         self._player_vehicle_builds = {}
         self._player_collision_profiles = {}
+        # Players whose missing collision body was already logged this round.
+        self._player_collision_unavailable_reported = set()
         self._spotting_profiles = {}
         self._turn_speeds = {}
         self._hard_contact_grinds = {}
@@ -1700,7 +1732,13 @@ class BotRuntime(object):
         self._server_order_tokens = {}
         self._order_revision = -1
         self._next_observation = 0.0
+        # (observing team, target kind, target id) -> (human ids, Bot ids)
+        # with a direct sighting since the last bot_observation.
+        self._observation_window_sources = {}
         self._next_shot_lane_refresh = 0.0
+        # Time up to which the roster lane budget has been paid; None until
+        # the first control refresh.
+        self._supplemental_lane_paid_time = None
         self._next_cover_refresh = 0.0
         self._pending_ram_reports = []
         self._cover_cursor = 0
@@ -1871,7 +1909,7 @@ class BotRuntime(object):
         except (TypeError, ValueError, KeyError) as error:
             raise ValueError(
                 'required navigation graph cannot be installed for %s: %s' %
-                (map_name, error))
+                (map_name, _error_text(error)))
         self._navigation_map_name = map_name
         self.baked_graph = graph
         navigator.grid.native_query_oracle = self.native_query_oracle
@@ -2238,7 +2276,7 @@ class BotRuntime(object):
             # descriptor must not stop the other 28 authority vehicles.
             params = None
             self._suspension_param_failures += 1
-            self._report_suspension_trial('inactive: %s' % (error,))
+            self._report_suspension_trial('inactive: %s' % (_error_text(error),))
         else:
             self._report_suspension_trial('active')
         self._suspension_params[bot_id] = params
@@ -3014,7 +3052,7 @@ class BotRuntime(object):
             except Exception as error:
                 raise RuntimeError(
                     'bot %d vehicle %s descriptor is unavailable: %s' % (
-                        bot_id, vehicle_name, error))
+                        bot_id, vehicle_name, _error_text(error)))
             resolved_manifest.append((
                 raw, bot_id, vehicle_name, descriptor_pair))
         if self.adapter is None:
@@ -3933,7 +3971,13 @@ class BotRuntime(object):
         return result
 
     def _player_collision_manifest(self, players):
-        """Donate client-effective human collision data to the LAN server."""
+        """Donate client-effective human collision data to the LAN server.
+
+        A human whose effective parameters are invalid, whose descriptor
+        does not resolve, or whose resolved descriptor gives no finite chassis
+        body gets an ``unavailable`` record in place of a body. The server
+        then still has exactly one record for every player.
+        """
         result = []
         seen = set()
         for raw in players or ():
@@ -3953,24 +3997,39 @@ class BotRuntime(object):
             if player_id <= 0 or player_id in seen or not vehicle_name:
                 raise ValueError('player collision manifest identity is invalid')
             seen.add(player_id)
-            snapshot = _player_effective_params(raw)
-            descriptor = self.player_descriptor_resolver(raw)
+            try:
+                snapshot = _player_effective_params(raw)
+            except ValueError as error:
+                result.append(self._unavailable_player_collision_record(
+                    raw, player_id, vehicle_name,
+                    PLAYER_COLLISION_UNAVAILABLE_EFFECTIVE_PARAMS,
+                    _error_text(error)))
+                continue
+            # The same resolver contract as _player_vehicle_profile: an error,
+            # None or an empty descriptor all mean it did not resolve.
+            try:
+                descriptor = self.player_descriptor_resolver(raw)
+            except Exception as error:
+                descriptor = None
+                reason = '%s: %s' % (type(error).__name__, _error_text(error))
+            else:
+                reason = 'player collision manifest descriptor is unavailable'
             if descriptor is None or descriptor == {}:
-                raise ValueError(
-                    'player collision manifest descriptor is unavailable')
-            mass = float(snapshot['physics']['mass'])
-            shape = tuple(float(value) for value in
-                          tank_collision.chassis_shape(descriptor))
+                result.append(self._unavailable_player_collision_record(
+                    raw, player_id, vehicle_name,
+                    PLAYER_COLLISION_UNAVAILABLE_DESCRIPTOR, reason))
+                continue
+            shape, reason = _player_collision_shape(descriptor)
+            if shape is None:
+                result.append(self._unavailable_player_collision_record(
+                    raw, player_id, vehicle_name,
+                    PLAYER_COLLISION_UNAVAILABLE_DESCRIPTOR, reason))
+                continue
             ram_profile = snapshot['ramming']
-            if (math.isnan(mass) or math.isinf(mass) or mass <= 0.0 or
-                    len(shape) != 4 or
-                    any(math.isnan(value) or math.isinf(value)
-                        for value in shape)):
-                raise ValueError('player collision manifest body is invalid')
             result.append({
                 'id': player_id,
                 'vehicle': vehicle_name,
-                'mass': mass,
+                'mass': float(snapshot['physics']['mass']),
                 'shape': list(shape),
                 'ram_profile': {
                     'spall_coefficient': ram_profile[
@@ -3980,6 +4039,19 @@ class BotRuntime(object):
             })
         result.sort(key=lambda value: value['id'])
         return result
+
+    def _unavailable_player_collision_record(
+            self, raw, player_id, vehicle_name, unavailable, reason):
+        """Return the start-manifest record of a human without a body.
+
+        Later frames see the same key without a body, so the worker and the
+        server agree on this human for the rest of the round.
+        """
+        self._cache_unavailable_player_collision_body(
+            (player_id, raw.get('vehicle') or '',
+             raw.get('vehicle_compact_descr') or ''), vehicle_name, reason)
+        return {'id': player_id, 'vehicle': vehicle_name,
+                'unavailable': unavailable}
 
     def _ordered_states(self):
         return sorted(self.states.values(), key=lambda state: (
@@ -5789,7 +5861,7 @@ class BotRuntime(object):
             trace['audit_episode'] = episode
         except Exception as error:
             trace['audit_episode'] = dict(scope='diagnostic_only',
-                error=type(error).__name__ + ': ' + str(error))
+                error=type(error).__name__ + ': ' + _error_text(error))
         from .native_input_diagnostics import write_json_record
         observed_call('bot.motion_diagnostic_write', write_json_record, 'BOT MOTION', trace)
         self._queue_navigation_surface_trace(state, trace, now)
@@ -7377,7 +7449,7 @@ class BotRuntime(object):
                 self._suspension_params[int(state['id'])] = None
                 self._suspension_param_failures += 1
                 self._report_suspension_trial(
-                    'ended, basic support from the next tick: %s' % (error,))
+                    'ended, basic support from the next tick: %s' % (_error_text(error),))
                 self._restore_bot_suspension_state(
                     state, suspension_snapshot)
                 state['x'], state['y'], state['z'] = (
@@ -8897,10 +8969,14 @@ class BotRuntime(object):
         for raw in players or ():
             if not isinstance(raw, dict) or raw.get('id') is None:
                 continue
+            profile = self._player_collision_profile(raw)
+            if profile is None:
+                # No collision body this round: Bot traffic does not see it.
+                continue
             yaw = raw.get('yaw', 0.0)
             alive = bool(raw.get('alive', True))
             speed = raw.get('speed', 0.0) if alive else 0.0
-            shape = self._player_collision_profile(raw)['shape']
+            shape = profile['shape']
             result.append({
                 'id': HUMAN_TARGET_ID_BASE + int(raw['id']),
                 'position': _position(raw),
@@ -8989,13 +9065,14 @@ class BotRuntime(object):
                     'player=%d vehicle=%s; keeping the last built profile\n' % (
                         player_id, vehicle_name or '-'))
             else:
-                # Never built this round: the human stays unresolved for Bot
-                # tactics, and Bot contact refuses its missing collision body.
+                # Never built this round: this key is not resolved again, so
+                # the human stays unresolved for Bot tactics for the rest of
+                # the round. Without a descriptor it has no collision body.
                 built = (descriptor, 'unknown', 0.0)
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] PLAYER VEHICLE PROFILE unavailable '
-                    'player=%d vehicle=%s; class unknown until it builds\n' % (
-                        player_id, vehicle_name or '-'))
+                    'player=%d vehicle=%s; class unknown for the rest of the '
+                    'round\n' % (player_id, vehicle_name or '-'))
         profile = snapshot['spotting']
         camouflage = snapshot['camouflage']
         cached = {
@@ -9010,28 +9087,67 @@ class BotRuntime(object):
         return cached
 
     def _player_collision_profile(self, raw):
+        """Return one human's collision body for this round, or None.
+
+        None means this human has no collision body: the row has no valid
+        player id, its effective parameters are invalid, its descriptor does
+        not resolve, or the resolved descriptor gives no finite chassis body.
+        Every caller leaves such a human out. A failure is cached under the
+        same key as a body, so it is neither retried nor recovered this
+        round, and no stock or default body replaces it.
+        """
         player_id = raw.get('network_id', raw.get('id'))
         try:
             player_id = int(player_id)
         except (TypeError, ValueError, OverflowError):
-            raise ValueError('player collision identity is invalid')
+            return None
         cache_key = (player_id, raw.get('vehicle') or '',
                      raw.get('vehicle_compact_descr') or '')
-        cached = self._player_collision_profiles.get(cache_key)
-        if cached is not None:
-            return cached
-        snapshot = _player_effective_params(raw)
+        if cache_key in self._player_collision_profiles:
+            return self._player_collision_profiles[cache_key]
+        try:
+            snapshot = _player_effective_params(raw)
+        except ValueError as error:
+            return self._cache_unavailable_player_collision_body(
+                cache_key, raw.get('vehicle'), _error_text(error))
         descriptor = self._player_vehicle_profile(raw)['descriptor']
         if descriptor is None or descriptor == {}:
-            raise ValueError('player collision descriptor is unavailable')
+            return self._cache_unavailable_player_collision_body(
+                cache_key, raw.get('vehicle'),
+                'player collision descriptor is unavailable')
+        shape, reason = _player_collision_shape(descriptor)
+        if shape is None:
+            return self._cache_unavailable_player_collision_body(
+                cache_key, raw.get('vehicle'), reason)
         cached = {
             'mass': snapshot['physics']['mass'],
             'physics': snapshot['physics'],
-            'shape': _collision_shape(descriptor),
+            'shape': shape,
             'ram_profile': snapshot['ramming'],
         }
         self._player_collision_profiles[cache_key] = cached
         return cached
+
+    def _cache_unavailable_player_collision_body(
+            self, cache_key, vehicle_name, reason):
+        """Keep this key without a collision body for the rest of the round."""
+        self._player_collision_profiles[cache_key] = None
+        self._report_unavailable_player_collision_body(
+            cache_key[0], vehicle_name, reason)
+        return None
+
+    def _report_unavailable_player_collision_body(
+            self, player_id, vehicle_name, reason):
+        """Log the first missing collision body of each player in a round."""
+        reported = self._player_collision_unavailable_reported
+        if player_id in reported:
+            return
+        reported.add(player_id)
+        sys.stdout.write(
+            '[Offline LAN 0.9.22] PLAYER COLLISION BODY unavailable '
+            'player=%d vehicle=%s: %s; Bot traffic, contact, ram damage and '
+            'parking ignore this vehicle for the rest of the round\n' % (
+                player_id, vehicle_name or '-', reason))
 
     @staticmethod
     def _native_ram_hit_supported(body, hit):
@@ -9163,6 +9279,9 @@ class BotRuntime(object):
             if not isinstance(raw, dict) or raw.get('id') is None:
                 continue
             profile = self._player_collision_profile(raw)
+            if profile is None:
+                # No collision body this round: Bot sweeps do not stop at it.
+                continue
             body = self._contact_motion_body(
                 raw, HUMAN_TARGET_ID_BASE+int(raw['id']), profile['shape'])
             bodies.append(body)
@@ -9706,6 +9825,11 @@ class BotRuntime(object):
                         int(_number(historical.get('id'), -1)) != bot_id):
                     receipt_reports = [self._terminal_human_ram_report(
                         bot_id, player_id, seq)]
+                elif self._player_collision_profile(raw) is None:
+                    # No collision body this round: the receipt still ends,
+                    # with zero damage both ways.
+                    receipt_reports = [self._terminal_human_ram_report(
+                        bot_id, player_id, seq)]
                 else:
                     try:
                         player_x = float(receipt['x'])
@@ -10025,6 +10149,10 @@ class BotRuntime(object):
             except (TypeError, ValueError):
                 continue
             profile = self._player_collision_profile(raw)
+            if profile is None:
+                # No collision body this round: the solver neither pushes Bots
+                # off this human nor reports a ram against it.
+                continue
             alive = bool(raw.get('alive', True))
             yaw = raw.get('yaw', 0.0)
             speed = raw.get('speed', 0.0) if alive else 0.0
@@ -10291,8 +10419,10 @@ class BotRuntime(object):
                 shape = self._player_collision_profile(raw)['shape']
                 player_id = HUMAN_TARGET_ID_BASE + int(raw['id'])
             except (TypeError, ValueError, KeyError, OverflowError):
-                # A human wreck without a resolved descriptor is still solid to
-                # the contact solver; it simply cannot be published this tick.
+                # A human wreck without a collision body this round (its None
+                # profile raises TypeError above) is not navigation geometry,
+                # and Bot contact ignores it as well; it stays unpublished for
+                # the rest of the round.
                 continue
             hulls.append((
                 player_id, _number(raw.get('x')), _number(raw.get('z')),
@@ -10690,7 +10820,11 @@ class BotRuntime(object):
             raw = next((p for p in self._contact_players
                         if int(p.get('id', -1)) == actor and p.get('world_pose') is not False), None)
             if raw is not None:
-                peer = dict(raw, collision_shape=self._player_collision_profile(raw)['shape'])
+                profile = self._player_collision_profile(raw)
+                # Without a collision body this round the human is not in the
+                # way: peer stays None and no fraction is returned.
+                if profile is not None:
+                    peer = dict(raw, collision_shape=profile['shape'])
         if peer is None or not peer.get('collision_shape') or not state.get('collision_shape'):
             return None
         bodies = [self._contact_motion_body(state), self._contact_motion_body(
@@ -11489,29 +11623,103 @@ class BotRuntime(object):
         priorities[key] = -1
         return key
 
+    def _refresh_selected_shot_lanes(
+            self, now, team_visibility, live_players, visibility_tick,
+            processed_bot_ids, selected_priorities, probe_budget,
+            source_cache, target_cache):
+        """Re-probe each selected target's lane on its own cadence.
+
+        The roster scan probes a pair once per cycle, and a full roster cycle
+        can outlast a receipt's publication lifetime. The server lets a Bot
+        fire only at a target whose published shooters include it, so the
+        pair of a selected target (priority 0 or 1; a close threat at -1 is
+        a candidate, not a selection) re-probes once its receipt could expire
+        before the next control refresh. It spends the roster budget after
+        the roster scan's close threats and before the rest of the roster,
+        the oldest receipt first. Equal receipts rotate within a priority
+        class on the roster scan's selected-pair cursor, so a low-ID pair
+        cannot monopolise a tight budget. A target that is not team visible
+        is not probed: its receipt expires as before, and expiry never
+        permits fire.
+        """
+        # Publication accepts SHOT_LANE_REFRESH_SECONDS plus one control
+        # period; the next refresh can be one maximum slice away.
+        refresh_age = (SHOT_LANE_REFRESH_SECONDS + self._control_seconds -
+                       MAX_CONTROL_ELAPSED_SECONDS)
+        due = []
+        for key, priority in selected_priorities.items():
+            if priority < 0:
+                continue
+            cached = self._shot_los_cache.get(key)
+            if cached is not None and now - cached[0] + 1e-9 < refresh_age:
+                continue
+            cursor = self._shot_lane_selected_cursors.get(priority)
+            due.append((priority, cached is not None,
+                        cached[0] if cached is not None else 0.0,
+                        cursor is not None and not key > cursor, key))
+        for priority, unused_known, unused_sampled_at, unused_wraps, key in (
+                sorted(due)):
+            source_id, target_kind, target_id = key
+            source = self.states.get(int(source_id))
+            if not isinstance(source, dict) or not source.get('alive', True):
+                continue
+            source_team = int(source.get('team', 0))
+            if target_kind == 'bot':
+                raw_target = self.states.get(int(target_id))
+            elif target_kind == 'human':
+                raw_target = live_players.get(int(target_id))
+            else:
+                raw_target = None
+            if (not isinstance(raw_target, dict) or
+                    not raw_target.get('alive', True) or
+                    int(raw_target.get('team', 0)) == source_team or
+                    not team_visibility.get(
+                        (source_team, target_kind, int(target_id)), False)):
+                continue
+            if (_distance(_position(source), _position(raw_target)) >
+                    self._shot_lane_query_distance(source)):
+                # As in the roster scan, a range reject needs no job.
+                self._shot_los_cache[key] = (now, False)
+                continue
+            if probe_budget[0] <= 0:
+                continue
+            source, target, target_key = self._shot_lane_live_records(
+                key, live_players, visibility_tick, processed_bot_ids,
+                source_cache, target_cache)
+            if (source is None or target is None or
+                    not team_visibility.get(target_key, False) or
+                    self._shot_los_key(source, target) != key):
+                continue
+            self._shot_clear(source, target, now, force=True,
+                             probe_budget=probe_budget, lane_key=key)
+            self._shot_lane_selected_cursors[priority] = key
+
     @timed('bot.lane_service')
     def _service_shot_lane_work(
             self, now, cycle_time, team_visibility, players,
             visibility_tick, processed_bot_ids, selected_priorities,
             probe_budget):
-        """Service bounded current-pose jobs from one persistent identity set."""
+        """Service bounded current-pose jobs from one persistent identity set.
+
+        One budget serves, in this order, directly observed close threats,
+        the selected targets' own re-probes, the selected targets' roster
+        pairs and the rest of the roster. The re-probes run even when the
+        roster cycle has no pair left.
+        """
         self._prepare_shot_lane_work(cycle_time, team_visibility, now)
         diagnostic = self._combat_diagnostics
         if diagnostic is not None:
             diagnostic.count('lane_service_callbacks')
-        if not self._shot_lane_work_set:
-            if diagnostic is not None:
-                diagnostic.queue_state(now, (), selected_priorities)
-            return 0
         now = _number(now)
-        cycle_time = _number(cycle_time)
-        window_start = cycle_time - SHOT_LANE_REFRESH_SECONDS
         live_players = dict(
             (int(raw['id']), raw) for raw in players or ()
             if (isinstance(raw, dict) and raw.get('id') is not None and
                 raw.get('alive', True)))
         source_cache = {}
         target_cache = {}
+        roster_empty = not self._shot_lane_work_set
+        cycle_time = _number(cycle_time)
+        window_start = cycle_time - SHOT_LANE_REFRESH_SECONDS
         attempted = set()
         materialized = [0]
         maximum_jobs = max(0, int(probe_budget[0]))
@@ -11603,10 +11811,12 @@ class BotRuntime(object):
         selected = sorted(
             (priority, key) for key, priority in selected_priorities.items()
             if key in self._shot_lane_work_set)
-        # Keep existing priority classes, but rotate within each class. A
-        # recurring low-ID selected pair must not monopolise a bounded queue
-        # when more guns have selected targets than fit in this callback.
-        for priority in sorted(set(row[0] for row in selected)):
+
+        def serve(priority):
+            # Keep existing priority classes, but rotate within each class. A
+            # recurring low-ID selected pair must not monopolise a bounded
+            # queue when more guns have selected targets than fit in this
+            # callback.
             group = [key for value, key in selected if value == priority]
             cursor = self._shot_lane_selected_cursors.get(priority)
             first = next((index for index, key in enumerate(group)
@@ -11616,6 +11826,27 @@ class BotRuntime(object):
                     break
                 attempt(key)
                 self._shot_lane_selected_cursors[priority] = key
+
+        # A directly observed close threat (-1) goes first. The selected
+        # targets' own re-probes take the next share of the same budget,
+        # ahead of the selected classes (0, 1) and the rest of the roster.
+        classes = sorted(set(row[0] for row in selected))
+        for priority in classes:
+            if priority < 0:
+                serve(priority)
+        unspent = probe_budget[0]
+        self._refresh_selected_shot_lanes(
+            now, team_visibility, live_players, visibility_tick,
+            processed_bot_ids, selected_priorities, probe_budget,
+            source_cache, target_cache)
+        maximum_jobs -= unspent - probe_budget[0]
+        if roster_empty:
+            if diagnostic is not None:
+                diagnostic.queue_state(now, (), selected_priorities)
+            return 0
+        for priority in classes:
+            if priority >= 0:
+                serve(priority)
 
         work = self._shot_lane_work
         if work:
@@ -11706,6 +11937,33 @@ class BotRuntime(object):
                 entry[1].add(int(source_id))
                 # This is only a merge, not publication. Count delivery after
                 # every observation/radio/mechanical filter has run below.
+        return True
+
+    def _merge_observation_window_sources(self, aggregate):
+        """Add every direct source of the window to the observation rows.
+
+        A native sight answer is dated at its asking tick, so a pair alternates
+        asking and answering ticks. The 0.4 s observation can land on the
+        asking tick every time and then names no direct observer of a visible
+        target. The rows therefore take every direct source since the last
+        bot_observation. A source that has died or left the frame since its
+        sighting is not added; the window starts again at each observation.
+        """
+        window = self._observation_window_sources
+        self._observation_window_sources = {}
+        sources = self._native_simulation.control._sources
+        for key, (human_ids, bot_ids) in window.items():
+            entry = aggregate.get(key)
+            if entry is None:
+                continue
+            for human_id in human_ids:
+                source = sources.get((0, human_id))
+                if source is not None and source.get('alive', True):
+                    entry[3].add(human_id)
+            for bot_id in bot_ids:
+                state = self.states.get(bot_id)
+                if state is not None and state.get('alive', True):
+                    entry[4].add(bot_id)
         return True
 
     @staticmethod
@@ -12472,7 +12730,11 @@ class BotRuntime(object):
         for raw in self._contact_players:
             if raw.get('world_pose') is False or raw.get('participating') is False:
                 continue
-            shape = self._player_collision_profile(raw)['shape']
+            profile = self._player_collision_profile(raw)
+            if profile is None:
+                # No collision body this round: it occupies no parking place.
+                continue
+            shape = profile['shape']
             occupied.append((None, _position(raw), math.hypot(shape[0], shape[1])))
         return occupied
 
@@ -13740,6 +14002,31 @@ class BotRuntime(object):
             result = min(result, due)
         return result
 
+    def _supplemental_shot_lane_budget(self, now, refresh_shot_lanes):
+        """Return the roster lane budget of this control refresh.
+
+        MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME pairs are earned per control
+        period since the time the budget is paid up to, for at most one
+        MAX_CONTROL_ELAPSED_SECONDS slice; older time is dropped. Only whole
+        pairs are paid, and the paid-up time advances by their time, so the
+        rest of a pair is paid by a later refresh. A refresh that does not
+        sweep the lanes, because cover work has its window, pays nothing and
+        restarts the paid-up time. The first refresh pays for one period.
+        The publication cadence does not change.
+        """
+        paid = self._supplemental_lane_paid_time
+        if paid is None or not refresh_shot_lanes:
+            self._supplemental_lane_paid_time = now
+            return (MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME
+                    if refresh_shot_lanes else 0)
+        pair_seconds = (self._control_seconds /
+                        MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
+        paid = max(paid, now - MAX_CONTROL_ELAPSED_SECONDS)
+        # Float rounding of the clock must not hold back an earned pair.
+        pairs = int(max(0.0, now - paid + 1.0e-9) / pair_seconds)
+        self._supplemental_lane_paid_time = paid + pairs * pair_seconds
+        return pairs
+
     def _bank_control_step(self, available):
         """Keep a sub-control remainder unless an armed round is due in it."""
         available = max(0.0, float(available))
@@ -14020,7 +14307,13 @@ class BotRuntime(object):
             refresh_control and publish and not self._cover_queue and
             now >= self._next_cover_refresh)
         final_shot_lane_budget = [MAX_SHOT_LANE_PAIRS_PER_FRAME]
-        supplemental_shot_lane_budget = [MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME]
+        # A control refresh pays the roster lanes for the time since their
+        # budget was paid up to. A refresh whose window goes to cover work
+        # restarts that time instead, so the lanes are not paid for cover's
+        # window later.
+        supplemental_shot_lane_budget = [
+            self._supplemental_shot_lane_budget(now, refresh_shot_lanes)
+            if refresh_control else 0]
         shot_lanes_ready = True
         shot_lane_pending_pairs = 0
         neighbours = list(neighbours or []) + self._player_neighbours(players)
@@ -15973,7 +16266,7 @@ class BotRuntime(object):
                 failed_ids.add(bot_id)
                 row = [bot_id]
                 previous = state.get('_wire_projection_failure')
-                reason = str(error)
+                reason = _error_text(error)
                 if (previous is None or previous[0] != reason or
                         now - previous[1] >= 5.0):
                     print('[BOT STATE] projection unavailable round=%s '
@@ -16035,6 +16328,7 @@ class BotRuntime(object):
         self._pending_ram_reports = deferred_ram
         if collect_observation:
             self._next_observation = now + OBSERVATION_SECONDS
+            self._merge_observation_window_sources(observation_entries)
             outgoing.append({
                 'type': 'bot_observation',
                 'contacts': self._pack_observations(

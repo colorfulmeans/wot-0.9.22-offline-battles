@@ -12,6 +12,7 @@ _clock = getattr(time, 'perf_counter', None) or time.clock
 from gui.mods.offline_lan_0922.account_rpc import commands
 from gui.mods.offline_lan_0922.account_rpc import data
 from gui.mods.offline_lan_0922.account_rpc import garage
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 try:
     _NATIVE_LONG = long
@@ -79,7 +80,7 @@ def _fitting(context, mutate, extension=None, extra_diff=None,
     try:
         outcome = mutate(state)
     except garage.GarageError as error:
-        return Result(commands.RES_FAILURE, str(error))
+        return Result(commands.RES_FAILURE, _error_text(error))
     # A few #1513 callbacks read a value out of the response's ext dictionary
     # rather than re-reading the inventory, so the mutation can name one.
     ext = None if extension is None else extension(outcome)
@@ -177,7 +178,7 @@ def _fitting(context, mutate, extension=None, extra_diff=None,
             if completed[0]:
                 return
             result.result_id = commands.RES_FAILURE
-            result.error = 'GARAGE_REFRESH_FAILED: %s' % error
+            result.error = 'GARAGE_REFRESH_FAILED: %s' % _error_text(error)
             complete()
 
         if callable(on_complete) and callable(push_and_wait):
@@ -283,7 +284,7 @@ def _add_tankman_skill(context, args):
             return _fitting(context, lambda state: state.add_tankman_skill(
                 args[0], args[1]),require_persistence=True)
     except garage.GarageError as error:
-        return Result(commands.RES_FAILURE,str(error))
+        return Result(commands.RES_FAILURE,_error_text(error))
 
 
 def _drop_tankman_skills(context, args):
@@ -295,7 +296,7 @@ def _drop_tankman_skills(context, args):
         with _garage(context)._transaction():
             return _fitting(context,lambda state: state.drop_tankman_skills(args[1],args[2]),require_persistence=True)
     except garage.GarageError as error:
-        return Result(commands.RES_FAILURE,str(error))
+        return Result(commands.RES_FAILURE,_error_text(error))
 
 
 def _train_tankman(context, args):
@@ -446,7 +447,7 @@ def _durable_vehicle_fitting(context, mutate):
         with state._transaction():
             return _fitting(context, mutate, require_persistence=True)
     except garage.GarageError as error:
-        return Result(commands.RES_FAILURE, str(error))
+        return Result(commands.RES_FAILURE, _error_text(error))
 
 
 def _buy_vehicle(context, args):
@@ -568,7 +569,7 @@ def _personal_mission_transaction(context, mutate):
                             extra_diff=_personal_mission_diff,
                             require_persistence=True)
     except garage.GarageError as error:
-        return Result(commands.RES_FAILURE, str(error))
+        return Result(commands.RES_FAILURE, _error_text(error))
 
 
 def _pawn_personal_mission(context, args):
@@ -794,7 +795,7 @@ def _request_battle_results(context, args):
         result = store.result(args[0])
     except Exception as error:
         return Result(commands.RES_FAILURE, 'BATTLE_RESULTS_PACK_FAILED: %s'
-                      % error)
+                      % _error_text(error))
     if result is None:
         return Result(commands.RES_FAILURE, 'BATTLE_RESULTS_NOT_FOUND')
     return Result(commands.RES_STREAM, '', result)
@@ -886,7 +887,7 @@ def _offline_service(context, args):
                 owner, action, key), extra_diff=offline_services.service_diff,
                 require_persistence=True)
     except garage.GarageError as error:
-        return Result(commands.RES_FAILURE, str(error))
+        return Result(commands.RES_FAILURE, _error_text(error))
 
 
 HANDLERS = {

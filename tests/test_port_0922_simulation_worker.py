@@ -552,8 +552,8 @@ class OutboundFailureDiagnosticsTests(unittest.TestCase):
         self.assertEqual(round_id + 1, state.round_id)
         self.assertEqual('', state.worker_failure_reason)
         log.assert_called_once_with(
-            'WORKER FAILURE round=%d reason=worker_send_stalled; round terminated' %
-            round_id)
+            "WORKER FAILURE round=%d reason=worker_send_stalled player=None "
+            "detail=''; round terminated" % round_id)
 
 
 class SimulationWorkerStateTests(unittest.TestCase):

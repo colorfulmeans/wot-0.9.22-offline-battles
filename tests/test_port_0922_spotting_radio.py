@@ -1,6 +1,9 @@
+import contextlib
+import io
 import math
 import sys
 from pathlib import Path
+import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,6 +164,280 @@ class ClientRadioPresentationTests(unittest.TestCase):
         message['radio_links'] = []
         battle._apply_team_observation(message, 11.0)
         self.assertEqual(set(), battle._radio_ally_contacts)
+
+    def two_target_battle(self):
+        battle = self.battle()
+        battle._records['bot:10'] = {
+            'kind': 'bot', 'network_id': 10, 'state': {'team': 2},
+            'presentation': False, 'spot_until': 0.0}
+        return battle
+
+    def leased(self, target_id, time_left):
+        return self.contact(target_id=target_id, radio_recipients=[
+            {'kind': 'human', 'id': 1, 'time_left': time_left}])
+
+    BAD_TIMES = (
+        ('unreadable', {'time_left': 'soon'}),
+        ('unreadable', {'time_left': None}),
+        ('not finite', {'time_left': float('nan')}),
+        ('not finite', {'time_left': float('inf')}),
+        ('out of range', {'time_left': -1.0}),
+        ('out of range',
+         {'time_left': spotting.MAX_SPOT_MEMORY_SECONDS + 1.0}),
+        ('inconsistent with visible', {'visible': False}),
+        ('inconsistent with visible', {'time_left': 0.0}),
+    )
+
+    def test_a_bad_spot_memory_time_skips_only_its_contact(self):
+        for reason, overrides in self.BAD_TIMES:
+            with self.subTest(reason=reason, overrides=overrides):
+                battle = self.two_target_battle()
+                bad = self.leased(9, 6.0)
+                bad.update(overrides)
+                message = {'type': 'bot_observation',
+                           'contacts': [bad, self.leased(10, 4.0)]}
+                with contextlib.redirect_stdout(io.StringIO()) as log:
+                    battle._apply_team_observation(message, 10.0)
+                self.assertEqual(
+                    0.0, battle._records['bot:9']['radio_spot_until'])
+                self.assertEqual(
+                    14.0, battle._records['bot:10']['radio_spot_until'])
+                self.assertIn(
+                    'skipped the contact for bot 9: its spot memory time '
+                    'is %s' % reason, log.getvalue())
+
+    def test_each_bad_time_reason_is_logged_once(self):
+        battle = self.two_target_battle()
+        unreadable = self.leased(9, 6.0)
+        unreadable['time_left'] = 'soon'
+        negative = self.leased(10, 4.0)
+        negative['time_left'] = -1.0
+        message = {'type': 'bot_observation',
+                   'contacts': [unreadable, negative, dict(unreadable)]}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            battle._apply_team_observation(message, 10.0)
+            battle._apply_team_observation(message, 11.0)
+        lines = log.getvalue().splitlines()
+        self.assertEqual(2, len(lines))
+        self.assertIn('bot 9: its spot memory time is unreadable', lines[0])
+        self.assertIn('bot 10: its spot memory time is out of range',
+                      lines[1])
+
+    def test_a_bad_spot_memory_time_does_not_fail_the_round(self):
+        battle = self.two_target_battle()
+        battle.state = 'running'
+        battle._start_message = {'round_id': 7}
+        battle._clock = lambda: 10.0
+        failures = []
+        battle._fail = failures.append
+        bad = self.leased(9, 6.0)
+        bad['time_left'] = float('nan')
+        message = {'type': 'bot_observation', 'round_id': 7,
+                   'contacts': [bad, self.leased(10, 4.0)]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            battle.on_bot_observation(message)
+        self.assertEqual([], failures)
+        self.assertEqual('running', battle.state)
+        self.assertEqual(0.0, battle._records['bot:9']['radio_spot_until'])
+        self.assertEqual(14.0, battle._records['bot:10']['radio_spot_until'])
+
+    def observe(self, battle, message, now=10.0):
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            battle._apply_team_observation(message, now)
+        return log.getvalue()
+
+    BAD_IDS = (None, 'one', float('nan'), float('inf'), [1])
+
+    def test_a_bad_radio_link_id_skips_only_that_row(self):
+        for bad in self.BAD_IDS:
+            with self.subTest(id=bad):
+                battle = self.battle()
+                message = {'type': 'bot_observation', 'contacts': [],
+                           'radio_links': [
+                               {'kind': 'human', 'id': bad,
+                                'allies': [{'kind': 'bot', 'id': 12}]},
+                               {'kind': 'human', 'id': 1,
+                                'allies': [{'kind': 'bot', 'id': 11}]}]}
+                log = self.observe(battle, message)
+                self.assertEqual({('bot', 11)}, battle._radio_ally_contacts)
+                self.assertIn('team observation skipped a radio link row: '
+                              'its id is unreadable', log)
+
+    def test_a_bad_ally_id_skips_only_that_ally(self):
+        for bad in self.BAD_IDS:
+            with self.subTest(id=bad):
+                battle = self.battle()
+                message = {'type': 'bot_observation', 'contacts': [],
+                           'radio_links': [{'kind': 'human', 'id': 1,
+                               'allies': [{'kind': 'bot', 'id': bad},
+                                          {'kind': 'human', 'id': 3},
+                                          {'kind': 'bot', 'id': 11}]}]}
+                log = self.observe(battle, message)
+                self.assertEqual({('player', 3), ('bot', 11)},
+                                 battle._radio_ally_contacts)
+                self.assertIn('skipped an ally row of the radio link for '
+                              'player 1: its id is unreadable', log)
+
+    def test_a_bad_observing_team_skips_only_its_contact(self):
+        for bad in self.BAD_IDS:
+            with self.subTest(observing_team=bad):
+                battle = self.two_target_battle()
+                contact = self.leased(9, 6.0)
+                contact['observing_team'] = bad
+                log = self.observe(battle, {
+                    'type': 'bot_observation',
+                    'contacts': [contact, self.leased(10, 4.0)]})
+                self.assertEqual(
+                    0.0, battle._records['bot:9']['radio_spot_until'])
+                self.assertEqual(
+                    14.0, battle._records['bot:10']['radio_spot_until'])
+                self.assertIn('team observation skipped a contact: its '
+                              'observing team is unreadable', log)
+
+    def test_a_bad_target_id_skips_only_its_contact(self):
+        for bad in self.BAD_IDS:
+            with self.subTest(target_id=bad):
+                battle = self.two_target_battle()
+                contact = self.leased(9, 6.0)
+                contact['target_id'] = bad
+                log = self.observe(battle, {
+                    'type': 'bot_observation',
+                    'contacts': [contact, self.leased(10, 4.0)]})
+                self.assertEqual(
+                    0.0, battle._records['bot:9']['radio_spot_until'])
+                self.assertEqual(
+                    14.0, battle._records['bot:10']['radio_spot_until'])
+                self.assertIn('team observation skipped a contact: its '
+                              'target id is unreadable', log)
+
+    def test_a_bad_radio_recipient_id_skips_only_that_row(self):
+        for bad in self.BAD_IDS:
+            with self.subTest(id=bad):
+                battle = self.battle()
+                contact = self.contact(radio_recipients=[
+                    {'kind': 'human', 'id': bad, 'time_left': 9.0},
+                    {'kind': 'human', 'id': 1, 'time_left': 6.0}])
+                log = self.observe(battle, {'type': 'bot_observation',
+                                            'contacts': [contact]})
+                self.assertEqual(
+                    16.0, battle._records['bot:9']['radio_spot_until'])
+                self.assertIn('skipped a radio recipient row of the contact '
+                              'for bot 9: its id is unreadable', log)
+
+    BAD_RADIO_TIMES = (
+        ('unreadable', 'soon'),
+        ('unreadable', None),
+        ('not finite', float('nan')),
+        ('not finite', float('inf')),
+        ('out of range', -1.0),
+        ('out of range', spotting.MAX_SPOT_MEMORY_SECONDS + 1.0),
+    )
+
+    def test_a_bad_radio_recipient_time_skips_only_that_row(self):
+        for reason, bad in self.BAD_RADIO_TIMES:
+            with self.subTest(reason=reason, time_left=bad):
+                battle = self.battle()
+                contact = self.contact(radio_recipients=[
+                    {'kind': 'human', 'id': 1, 'time_left': bad},
+                    {'kind': 'human', 'id': 1, 'time_left': 3.0}])
+                log = self.observe(battle, {'type': 'bot_observation',
+                                            'contacts': [contact]})
+                self.assertEqual(
+                    13.0, battle._records['bot:9']['radio_spot_until'])
+                self.assertIn('skipped a radio recipient row of the contact '
+                              'for bot 9: its spot memory time is %s'
+                              % reason, log)
+
+    def test_each_bad_row_reason_is_logged_once(self):
+        battle = self.two_target_battle()
+        bad_team = self.leased(9, 6.0)
+        bad_team['observing_team'] = 'blue'
+        bad_rows = self.contact(target_id=10, radio_recipients=[
+            {'kind': 'human', 'id': 'one', 'time_left': 2.0},
+            {'kind': 'human', 'id': 1, 'time_left': float('nan')},
+            {'kind': 'human', 'id': 1, 'time_left': 4.0}])
+        message = {'type': 'bot_observation',
+                   'contacts': [bad_team, bad_rows, dict(bad_team),
+                                dict(bad_rows)],
+                   'radio_links': [
+                       {'kind': 'human', 'id': 'one'},
+                       {'kind': 'human', 'id': 1,
+                        'allies': [{'kind': 'bot', 'id': 'x'},
+                                   {'kind': 'bot', 'id': 'y'}]}]}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            battle._apply_team_observation(message, 10.0)
+            battle._apply_team_observation(message, 11.0)
+        lines = log.getvalue().splitlines()
+        self.assertEqual(5, len(lines))
+        for expected, line in zip((
+                'skipped a radio link row: its id is unreadable',
+                'skipped an ally row of the radio link for player 1: its id '
+                'is unreadable',
+                'skipped a contact: its observing team is unreadable',
+                'skipped a radio recipient row of the contact for bot 10: '
+                'its id is unreadable',
+                'skipped a radio recipient row of the contact for bot 10: '
+                'its spot memory time is not finite'), lines):
+            self.assertIn(expected, line)
+        self.assertEqual(15.0, battle._records['bot:10']['radio_spot_until'])
+
+    def test_a_bad_contact_does_not_hide_the_local_vehicle_from_sixth_sense(
+            self):
+        battle = self.battle()
+        observed = []
+        battle._sixth_sense = types.SimpleNamespace(
+            observe=lambda visible, now: observed.append(visible))
+        message = {'type': 'bot_observation', 'contacts': [
+            {'target_kind': 'human', 'target_id': 'me',
+             'observing_team': 2, 'fresh': True},
+            {'target_kind': 'human', 'target_id': 1,
+             'observing_team': None, 'fresh': True},
+            {'target_kind': 'human', 'target_id': 1,
+             'observing_team': 2, 'fresh': True}]}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            self.assertTrue(battle._observe_local_vehicle(message, 10.0))
+            self.assertTrue(battle._observe_local_vehicle(message, 10.4))
+        self.assertEqual([True, True], observed)
+        lines = log.getvalue().splitlines()
+        self.assertEqual(2, len(lines))
+        self.assertIn('Sixth Sense observation skipped a contact: its target '
+                      'id is unreadable', lines[0])
+        self.assertIn('Sixth Sense observation skipped the contact for '
+                      'player 1: its observing team is unreadable', lines[1])
+
+    def test_bad_rows_and_contacts_do_not_fail_the_round(self):
+        battle = self.two_target_battle()
+        battle.state = 'running'
+        battle._start_message = {'round_id': 7}
+        battle._clock = lambda: 10.0
+        failures = []
+        battle._fail = failures.append
+        observed = []
+        battle._sixth_sense = types.SimpleNamespace(
+            observe=lambda visible, now: observed.append(visible))
+        bad_team = self.leased(9, 6.0)
+        bad_team['observing_team'] = 'blue'
+        good = self.contact(target_id=10, radio_recipients=[
+            {'kind': 'human', 'id': None, 'time_left': 9.0},
+            {'kind': 'human', 'id': 1, 'time_left': 'soon'},
+            {'kind': 'human', 'id': 1, 'time_left': 4.0}])
+        sixth = {'target_kind': 'human', 'target_id': 'me',
+                 'observing_team': 2, 'fresh': True}
+        message = {'type': 'bot_observation', 'round_id': 7,
+                   'radio_links': [
+                       {'kind': 'human', 'id': 'one'},
+                       {'kind': 'human', 'id': 1,
+                        'allies': [{'kind': 'bot', 'id': None},
+                                   {'kind': 'bot', 'id': 11}]}],
+                   'contacts': [bad_team, good, sixth]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            battle.on_bot_observation(message)
+        self.assertEqual([], failures)
+        self.assertEqual('running', battle.state)
+        self.assertEqual(0.0, battle._records['bot:9']['radio_spot_until'])
+        self.assertEqual(14.0, battle._records['bot:10']['radio_spot_until'])
+        self.assertEqual({('bot', 11)}, battle._radio_ally_contacts)
+        self.assertEqual([False], observed)
 
 
 if __name__ == '__main__':

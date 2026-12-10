@@ -10,6 +10,7 @@ import copy
 import time
 
 from gui.mods.offline_lan_0922.account_rpc import commands, data, requests
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 def _refresh_garage_views(diff, after_refresh=None, after_failure=None,
@@ -41,7 +42,7 @@ def _refresh_garage_views(diff, after_refresh=None, after_failure=None,
             BigWorld.cancelCallback(timer[0])
             timer[0] = None
         if error is not None:
-            print('[Offline LAN 0.9.22] garage refresh failed: %s' % error)
+            print('[Offline LAN 0.9.22] garage refresh failed: %s' % _error_text(error))
             if callable(after_failure):
                 after_failure(error)
         elif callable(after_refresh):
@@ -192,7 +193,7 @@ class FakeServer(object):
                         notify()
                     except Exception as error:
                         print('[Offline LAN 0.9.22] refreshed garage could '
-                              'not be published to the room: %s' % error)
+                              'not be published to the room: %s' % _error_text(error))
 
         def fail(error):
             if not release():
@@ -200,7 +201,7 @@ class FakeServer(object):
             # Failure callbacks release transaction-owned pending state even
             # after the Account retires. Their command-response continuation
             # separately guards the captured player identity.
-            print('[Offline LAN 0.9.22] account update failed: %s' % error)
+            print('[Offline LAN 0.9.22] account update failed: %s' % _error_text(error))
             if callable(after_failure):
                 after_failure(error)
 
@@ -354,7 +355,7 @@ class FakeServer(object):
                     errors = self._context.setdefault('native_notice_errors', set())
                     if identifier not in errors:
                         print('[Offline LAN 0.9.22] NATIVE NOTICE pending id=%s error=%s' %
-                              (identifier, error))
+                              (identifier, _error_text(error)))
                         errors.add(identifier)
                     continue
                 # An obsolete empty message can be acknowledged too. The
@@ -403,7 +404,7 @@ class FakeServer(object):
                 if completed[0]:
                     raise
                 result.result_id = commands.RES_FAILURE
-                result.error = 'GARAGE_UPDATE_FAILED: %s' % error
+                result.error = 'GARAGE_UPDATE_FAILED: %s' % _error_text(error)
                 print('[Offline LAN 0.9.22] %s' % result.error)
             complete()
 

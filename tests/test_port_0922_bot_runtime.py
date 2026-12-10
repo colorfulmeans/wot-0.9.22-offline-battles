@@ -7011,24 +7011,30 @@ class BotRuntimeTests(unittest.TestCase):
                          injured[2]['invisibility_still'])
         self.assertEqual(0.285, injured[2]['camouflage_factor'])
 
-    def test_player_collision_manifest_rejects_missing_effective_params(self):
+    def test_player_collision_manifest_marks_missing_effective_params_unavailable(self):
         start = dict(self.start, human_ram_timeline=True, players=[
             {'id': 1, 'vehicle': 'ussr:R11_MS-1'},
         ])
 
-        with self.assertRaisesRegex(
-                ValueError, 'effective parameters are missing or invalid'):
-            self.runtime.battle_start(start)
+        outgoing = self.runtime.battle_start(start)
 
-    def test_player_collision_manifest_rejects_missing_descriptor(self):
+        self.assertEqual(
+            [{'id': 1, 'vehicle': 'ussr:R11_MS-1',
+              'unavailable': 'effective_params'}],
+            outgoing[0]['player_collision_profiles'])
+
+    def test_player_collision_manifest_marks_missing_descriptor_unavailable(self):
         self.runtime.player_descriptor_resolver = lambda unused: None
         start = dict(self.start, human_ram_timeline=True, players=[
             _admit_player({'id': 1, 'vehicle': 'ussr:R11_MS-1'}),
         ])
 
-        with self.assertRaisesRegex(
-                ValueError, 'collision manifest descriptor is unavailable'):
-            self.runtime.battle_start(start)
+        outgoing = self.runtime.battle_start(start)
+
+        self.assertEqual(
+            [{'id': 1, 'vehicle': 'ussr:R11_MS-1',
+              'unavailable': 'descriptor'}],
+            outgoing[0]['player_collision_profiles'])
 
     def test_injected_baked_graph_replaces_runtime_grid_and_never_supplies_routes(self):
         # A stale graph may still carry a routes member; only this round's
@@ -8838,22 +8844,45 @@ class BotRuntimeTests(unittest.TestCase):
             spawn_resolver=_spawn_resolver, baked_graph=_graph(),
             control_seconds=self.module.WORKER_CONTROL_SECONDS)
         runtime.battle_start(dict(self.start, bots=roster))
-        for state in runtime.states.values():
-            state.update(
-                x=0.0, y=0.0,
-                z=0.0 if state['team'] == 1 else 100.0)
+        # The test sight owner resolves each ray by the actors nearest to its
+        # ends, so every Bot stands at its own point.
+        for index, bot_id in enumerate(sorted(runtime.states)):
+            runtime.states[bot_id].update(
+                x=4.0 * index, y=0.0,
+                z=0.0 if runtime.states[bot_id]['team'] == 1 else 100.0)
+        control = runtime._native_simulation.control
 
-        runtime.update(1.0, 1.0)
+        def frontier_requests():
+            frontier = control._visibility_frontier
+            if frontier is None:
+                return 0
+            return frontier.service.backend.vis_frontier_snapshot(
+                frontier.service.context)[7]
 
-        self.assertEqual(5, runtime._last_update_control_steps)
-        self.assertEqual(1000000, runtime._sample_time_us)
-        self.assertEqual(29, len(runtime.adapter.calls))
-        self.assertLessEqual(
-            len(visibility_calls),
-            self.module.MAX_VISIBILITY_PROBES_PER_FRAME)
-        self.assertLessEqual(
-            len(lane_calls),
-            self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
+        # A render callback grants one budget of asks and one of answers,
+        # however many control steps it runs. A pair is answered in the
+        # callback after the one that asked for it, so the first callback
+        # alone casts no ray whatever the budget. Each answer here comes 1.0 s
+        # after its ask, past the frontier's sample age, so it re-prepares
+        # synchronously and these counts do not depend on worker threads.
+        budget = self.module.MAX_VISIBILITY_PROBES_PER_FRAME
+        for index in range(3):
+            rays = len(visibility_calls)
+            requests = frontier_requests()
+            runtime.update(1.0, 1.0 + index)
+
+            self.assertEqual(5, runtime._last_update_control_steps)
+            self.assertEqual(
+                0 if index == 0 else budget, len(visibility_calls) - rays)
+            self.assertEqual(
+                budget if index == 0 else 2 * budget,
+                frontier_requests() - requests)
+            if index == 0:
+                self.assertEqual(1000000, runtime._sample_time_us)
+                self.assertEqual(29, len(runtime.adapter.calls))
+                self.assertLessEqual(
+                    len(lane_calls),
+                    self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
 
     def test_full_roster_publication_projects_each_internal_state_once(self):
         roster = [
@@ -10564,6 +10593,116 @@ class BotRuntimeTests(unittest.TestCase):
         now += step
         runtime.update(step, now, players=[player])
         self.assertEqual(3, runtime.states[11]['fire_seq'])
+
+    def test_follow_up_shots_keep_the_reload_cadence_under_the_planner(self):
+        """A Bot's follow-up shot waits for its reload, not the next planning.
+
+        The worker, the production planner and order delivery run in one loop
+        as the LAN server runs them. Every BOT_PLANNER_INTERVAL_TICKS server
+        ticks the planner reads the latest worker rows and observations, each
+        row's age and the planning interval, and a changed revision reaches
+        the worker before its next frame. Two Bots face each other, so neither
+        target runs out of focus capacity.
+        """
+        from lan_battle_server import BOT_PLANNER_INTERVAL_TICKS, TICK_HZ
+        import test_port_0922_server_bot_ai as planner_fixture
+        command = self._stationary_command()
+
+        class OrderAdapter(_FixedAdapter):
+            # Hold position; aim and fire only as the server order says.
+            def decide_with_order(self, state, strategic, unused_clear):
+                result = dict(self.command)
+                result.update(
+                    target_id=strategic.get('target_id'),
+                    fire_allowed=bool(strategic.get('fire_allowed')),
+                    fire_range=float(strategic.get('fire_range') or 0.0),
+                    combat_mode=strategic.get('combat_mode'))
+                return result
+
+        roster = [dict(id=11, team=1, slot=0, name='Bot-11'),
+                  dict(id=12, team=2, slot=0, name='Bot-12')]
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor(
+                reload_time=2.6, clip=(1,))),
+            adapter_factory=lambda *unused, **kwargs: OrderAdapter(command),
+            direction_probe=lambda *unused: {
+                'clear': True, 'collision': False, 'slope': 0.0},
+            firing_lane_probe=lambda *unused: True,
+            ground_probe=lambda *unused: 0.0,
+            physics_ground_probe=lambda *unused: 0.0,
+            spawn_resolver=_spawn_resolver, baked_graph=_graph(),
+            control_seconds=self.module.WORKER_CONTROL_SECONDS)
+        runtime.battle_start(dict(self.start, bots=roster))
+        manifest = []
+        for entry, enemy in zip(roster, reversed(roster)):
+            own, other = runtime.states[entry['id']], runtime.states[enemy['id']]
+            # This measures cadence, not attrition.
+            own['health'] = own['max_health'] = 10 ** 6
+            route = planner_fixture._route('lane%d' % entry['team'], [
+                (own['x'], own['z'], False), (other['x'], other['z'], False)])
+            bot = planner_fixture._bot(
+                entry['id'], entry['team'], entry['slot'], route, 'mediumTank')
+            bot['profile'].update(desired_range=200.0, fire_range=500.0)
+            manifest.append(bot)
+        planner = BotPlanner()
+        rows, received = {}, {}
+        shots = dict((entry['id'], []) for entry in roster)
+
+        def states():
+            return [dict(rows[entry['id']], team=entry['team'],
+                         slot=entry['slot'], name=entry['name'])
+                    for entry in roster if entry['id'] in rows]
+
+        # The planner's phase against the worker's frames is arbitrary.
+        frame, first_planning = 1.0 / 30.0, 1.37
+        now, tick, built_revision, revision = 1.0, 0, None, 0
+        for unused in range(int(round(30.0 / frame))):
+            now += frame
+            # Each planning due by this frame uses the rows that arrived
+            # before it; a changed revision reaches this frame.
+            while first_planning + tick / TICK_HZ <= now:
+                planned_at = first_planning + tick / TICK_HZ
+                tick += 1
+                if (tick - 1) % BOT_PLANNER_INTERVAL_TICKS or not rows:
+                    continue
+                built = planner.build_orders(
+                    manifest, states(), [], planned_at,
+                    state_ages=dict((bot_id, planned_at - received[bot_id])
+                                    for bot_id in rows),
+                    planning_interval=BOT_PLANNER_INTERVAL_TICKS / TICK_HZ)
+                if built['revision'] == built_revision:
+                    continue
+                built_revision, revision = built['revision'], revision + 1
+                self.assertTrue(runtime._apply_orders(dict(
+                    bot_order_revision=revision, bot_orders=[dict(
+                        id=order['id'], team=order['team'],
+                        target_kind=order.get('target_kind'),
+                        target_id=order.get('target_id'),
+                        fire_allowed=bool(order.get('fire_allowed')),
+                        shell_index=0,
+                        fire_range=float(order.get('fire_range') or 0.0),
+                        combat_mode=order.get('combat_mode'))
+                        for order in built['orders']])))
+            for message in runtime.update(frame, now):
+                if message['type'] == 'bot_state':
+                    for row in bot_state_rows.bots(message):
+                        previous = rows.get(row['id'])
+                        if (previous is not None and
+                                row['fire_seq'] > previous['fire_seq']):
+                            shots[row['id']].append(now)
+                        rows[row['id']], received[row['id']] = row, now
+                elif message['type'] == 'bot_observation':
+                    planner.report_contacts(
+                        message['contacts'],
+                        planner.known_targets(states(), []), now)
+
+        intervals = [later - earlier for times in shots.values()
+                     for earlier, later in zip(times, times[1:])]
+        control = self.module.WORKER_CONTROL_SECONDS
+        # The worker completes a reload on a control step.
+        cadence = math.ceil(rows[11]['reload_duration'] / control) * control
+        self.assertGreaterEqual(len(intervals), 10)
+        self.assertLessEqual(sum(intervals) / len(intervals), cadence + control)
 
     def test_ballistic_aim_leads_a_moving_target_and_matches_barrel_pitch(self):
         descriptor = _combat_descriptor()
@@ -18969,6 +19108,120 @@ class BotRuntimeTests(unittest.TestCase):
             'visible_by_player_ids' in contact
             for contact in observation['contacts']))
 
+    def worker_runtime(self):
+        """A BotRuntime at the hidden worker's 0.1 s control period."""
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
+            adapter_factory=lambda *args: _Adapter(*args),
+            direction_probe=lambda *unused: {'clear': True, 'slope': .2},
+            ground_probe=lambda *unused: 0.0,
+            physics_ground_probe=lambda *unused: 0.0,
+            spawn_resolver=_spawn_resolver, baked_graph=_graph(),
+            control_seconds=self.module.WORKER_CONTROL_SECONDS)
+        runtime.battle_start(self.start)
+        return runtime
+
+    def attribution_rows(self, dts, appear_at):
+        """Run Bot 11 against human 2; return both teams' contact rows.
+
+        Human 2 stands 900 m away, beyond detection, until ``appear_at``
+        seconds after the start and then at (5, 0, 5), about 80 m from Bot
+        11, so sight starts at any phase of the 0.4 s observation clock.
+        """
+        runtime = self.worker_runtime()
+        player = _admit_player({'id': 2, 'team': 1, 'alive': True,
+                                'x': 5, 'y': 0, 'z': 905,
+                                'health': 100, 'max_health': 100})
+        rows = {(1, 'bot', 11): [], (2, 'human', 2): []}
+        start = now = 1.0
+        for dt in dts:
+            now += dt
+            player['z'] = 5 if now - start >= appear_at - 1e-9 else 905
+            for value in runtime.update(dt, now, players=[player]):
+                if value['type'] != 'bot_observation':
+                    continue
+                for contact in value['contacts']:
+                    key = (contact['observing_team'], contact['target_kind'],
+                           contact['target_id'])
+                    if key in rows:
+                        rows[key].append(contact)
+        return rows[(1, 'bot', 11)], rows[(2, 'human', 2)]
+
+    def assert_every_visible_contact_names(self, contacts, field, ids):
+        visible = [contact for contact in contacts if contact['visible']]
+        self.assertTrue(visible)
+        self.assertEqual([ids] * len(visible),
+                         [contact[field] for contact in visible])
+        self.assertTrue(all(contact['fresh'] for contact in visible))
+
+    def test_a_late_sighting_at_25_fps_is_attributed_in_every_observation(self):
+        # At 25 fps the worker ticks every 0.12 s, a pair alternates asking
+        # and answering ticks, and the 0.48 s observation could land on the
+        # asking tick every time: the server never credited the spotting.
+        for appear_at in (1.3, 1.34, 1.38, 1.42):
+            with self.subTest(appear_at=appear_at):
+                bot_rows, unused = self.attribution_rows(
+                    [0.04] * 150, appear_at=appear_at)
+                self.assert_every_visible_contact_names(
+                    bot_rows, 'visible_by_player_ids', [2])
+
+    def test_a_late_sighting_at_the_light_load_cadence_is_attributed(self):
+        # The v1.1.3 light-load windows ran about 46 callbacks per second:
+        # five callbacks bank one 0.108 s tick, four ticks one observation.
+        for appear_at in (1.3, 1.35, 1.4, 1.45):
+            with self.subTest(appear_at=appear_at):
+                bot_rows, unused = self.attribution_rows(
+                    [1.0 / 46.4] * 280, appear_at=appear_at)
+                self.assert_every_visible_contact_names(
+                    bot_rows, 'visible_by_player_ids', [2])
+
+    def test_a_bot_observer_is_attributed_in_every_visible_observation(self):
+        for appear_at in (1.3, 1.34, 1.38, 1.42):
+            with self.subTest(appear_at=appear_at):
+                unused, human_rows = self.attribution_rows(
+                    [0.04] * 150, appear_at=appear_at)
+                self.assert_every_visible_contact_names(
+                    human_rows, 'visible_by_bot_ids', [11])
+
+    def test_a_dead_or_departed_observer_is_not_published_from_the_window(self):
+        # The server credits no dead observer and rejects an observation
+        # that names a player who has left the round, so a window source
+        # that died or left after its sighting is dropped.
+        for change in ('dies', 'leaves'):
+            for change_at in (1.0, 1.1, 1.2, 1.3):
+                with self.subTest(change=change, change_at=change_at):
+                    runtime = self.worker_runtime()
+                    stays = _admit_player({
+                        'id': 2, 'team': 1, 'alive': True, 'x': 5, 'y': 0,
+                        'z': 5, 'health': 100, 'max_health': 100})
+                    other = _admit_player({
+                        'id': 3, 'team': 1, 'alive': True, 'x': 8, 'y': 0,
+                        'z': 5, 'health': 100, 'max_health': 100})
+                    start = now = 1.0
+                    before, after = [], []
+                    for unused in range(75):
+                        now += 0.04
+                        changed = now - start >= change_at - 1e-9
+                        players = [stays, other]
+                        if changed and change == 'dies':
+                            other.update(alive=False, health=0)
+                        elif changed:
+                            players = [stays]
+                        for value in runtime.update(0.04, now,
+                                                    players=players):
+                            if value['type'] != 'bot_observation':
+                                continue
+                            for contact in value['contacts']:
+                                if (contact['observing_team'],
+                                        contact['target_kind'],
+                                        contact['target_id']) == (1, 'bot', 11):
+                                    (after if changed else before).append(
+                                        contact)
+                    self.assert_every_visible_contact_names(
+                        before, 'visible_by_player_ids', [2, 3])
+                    self.assert_every_visible_contact_names(
+                        after, 'visible_by_player_ids', [2])
+
     def test_bot_without_any_server_order_holds_without_fire_permission(self):
         adapter = _Adapter()
         runtime = native_host.bot_runtime(self, self.module.BotRuntime,
@@ -19514,10 +19767,11 @@ class BotRuntimeTests(unittest.TestCase):
                 per_frame = []
                 observations = []
                 lane_complete_at = [None]
-                # The worker's supplemental scan samples at most
+                # The worker's supplemental scan earns
                 # MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME pairs per control
-                # frame, so the 435 pairs need 28 of them: 1.4 seconds at
-                # 40 FPS, where every second frame completes a period.
+                # period of elapsed time, so the 435 pairs take about 28
+                # periods: under one second at each rate here, including
+                # 24 and 40 FPS, whose frames do not divide the period.
                 for frame in range(int(fps * 2.0) + 1):
                     now = 1.0 + frame / float(fps)
                     frame_time[0] = now
@@ -19707,6 +19961,251 @@ class BotRuntimeTests(unittest.TestCase):
             0, completed_snapshot['shot_lane_pending_pairs'])
         self.assertEqual(
             0, completed_snapshot['shot_lane_oldest_due_age_ms'])
+
+    def full_roster_lane_runtime(self, firing_lane, orders=()):
+        """29 Bots that hold at the worker period; ``orders`` select targets."""
+        command = self._stationary_command()
+        roster = [
+            {'id': 11 + index,
+             'team': 1 if index < 14 else 2,
+             'slot': index if index < 14 else index - 14,
+             'name': 'WorkerLane-%d' % index}
+            for index in range(29)
+        ]
+
+        class HoldAdapter(_FixedAdapter):
+            def decide_with_order(self, state, strategic, unused_clear):
+                result = dict(self.command)
+                result['target_id'] = strategic.get('target_id')
+                result['fire_allowed'] = False
+                return result
+
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: _combat_descriptor()),
+            adapter_factory=lambda *unused, **unused_kwargs:
+                HoldAdapter(command),
+            direction_probe=lambda *unused: {
+                'clear': True, 'collision': False, 'slope': 0.0},
+            firing_lane_probe=firing_lane,
+            ground_probe=lambda *unused: 0.0,
+            physics_ground_probe=lambda *unused: 0.0,
+            spawn_resolver=_spawn_resolver,
+            baked_graph=_graph(),
+            control_seconds=self.module.WORKER_CONTROL_SECONDS)
+        runtime.battle_start(dict(self.start, bots=roster))
+        for bot_id, target_id in orders:
+            runtime._server_orders[bot_id] = {
+                'target_kind': 'bot', 'target_id': target_id,
+                'fire_allowed': False, 'shell_index': 0,
+                'fire_range': 500.0, 'combat_mode': 'engage',
+            }
+            runtime._server_order_tokens[bot_id] = 1
+        return runtime
+
+    def test_a_selected_clear_lane_stays_published_through_a_long_roster_cycle(self):
+        # The roster scan needs about 2.7 s for 420 pairs, but a receipt is
+        # published for 1.1 s. Bot 11's selected pair used to drop out of
+        # Bot 25's shooters until the scan came round again, and the server
+        # then withdrew its fire permission.
+        runtime = self.full_roster_lane_runtime(
+            lambda unused_source, unused_target: True, orders=((11, 25),))
+        shooters = []
+        for frame_index in range(80):
+            for message in runtime.update(
+                    self.module.WORKER_CONTROL_SECONDS,
+                    1.0 + frame_index * self.module.WORKER_CONTROL_SECONDS):
+                if message['type'] != 'bot_observation':
+                    continue
+                for contact in message['contacts']:
+                    if ((contact['observing_team'], contact['target_kind'],
+                            contact['target_id']) == (1, 'bot', 25) and
+                            contact['visible']):
+                        shooters.append(11 in contact['shootable_by_bot_ids'])
+        self.assertIn(True, shooters)
+        first = shooters.index(True)
+        self.assertGreater(len(shooters) - first, 10)
+        self.assertEqual([True] * (len(shooters) - first), shooters[first:])
+
+    def selected_lane_runtime(self, calls, sources=(11,)):
+        """Bots on team 1 at the origin; Bots 21 and 22 on team 2 in range."""
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(),
+            firing_lane_probe=lambda source, target: calls.append(
+                (source['id'], target['network_id'])) or True,
+            control_seconds=self.module.WORKER_CONTROL_SECONDS)
+        runtime.states = dict(
+            (bot_id, {'id': bot_id, 'team': 1, 'alive': True,
+                      'x': 0.0, 'y': 0.0, 'z': 0.0}) for bot_id in sources)
+        for target_id, x in ((21, 50.0), (22, 60.0)):
+            runtime.states[target_id] = {
+                'id': target_id, 'team': 2, 'alive': True,
+                'x': x, 'y': 0.0, 'z': 0.0}
+        runtime._shot_los_phase = lambda unused: 0.0
+        return runtime
+
+    def test_a_selected_lane_re_probes_on_its_own_cadence(self):
+        calls = []
+        runtime = self.selected_lane_runtime(calls)
+        visible = {(1, 'bot', 21): True, (1, 'bot', 22): True}
+        selected = {(11, 'bot', 21): 1}
+        runtime._service_shot_lane_work(
+            1.0, 1.0, visible, [], {}, set(), selected, [16])
+        self.assertEqual([(11, 21), (11, 22)], sorted(calls))
+        # The roster cycle stays at 1.0 and has no pair left. The selected
+        # receipt re-probes once it is 0.9 s old, so the next control
+        # refresh, up to 0.2 s later, still publishes it; 22 waits.
+        for now, probes, budget_left in (
+                (1.85, 2, 16), (1.9, 3, 15), (2.75, 3, 16), (2.8, 4, 15)):
+            with self.subTest(now=now):
+                budget = [16]
+                runtime._service_shot_lane_work(
+                    now, 1.0, visible, [], {}, set(), selected, budget)
+                self.assertEqual(probes, len(calls))
+                self.assertEqual(budget_left, budget[0])
+        self.assertEqual([(11, 21), (11, 21)], calls[2:])
+        self.assertEqual((2.8, True), runtime._shot_los_cache[(11, 'bot', 21)])
+
+    def test_a_hidden_or_unselected_target_is_not_re_probed(self):
+        for case in ('hidden', 'close threat', 'no budget'):
+            with self.subTest(case=case):
+                calls = []
+                runtime = self.selected_lane_runtime(calls)
+                visible = {(1, 'bot', 21): True, (1, 'bot', 22): True}
+                selected = {(11, 'bot', 21): 1}
+                runtime._service_shot_lane_work(
+                    1.0, 1.0, visible, [], {}, set(), selected, [16])
+                budget = [16]
+                if case == 'hidden':
+                    visible = {(1, 'bot', 21): False, (1, 'bot', 22): True}
+                elif case == 'close threat':
+                    selected = {(11, 'bot', 21): -1}
+                else:
+                    budget = [0]
+                runtime._service_shot_lane_work(
+                    2.0, 1.0, visible, [], {}, set(), selected, budget)
+                # The receipt expires as before; expiry never permits fire.
+                self.assertEqual(2, len(calls))
+                self.assertEqual(
+                    (1.0, True), runtime._shot_los_cache[(11, 'bot', 21)])
+
+    def test_selected_lanes_re_probe_in_priority_then_age_order(self):
+        calls = []
+        runtime = self.selected_lane_runtime(calls, sources=(11, 12, 13))
+        visible = {(1, 'bot', 21): True, (1, 'bot', 22): True}
+        runtime._service_shot_lane_work(
+            1.0, 1.0, visible, [], {}, set(), {}, [16])
+        self.assertEqual(6, len(calls))
+        runtime._shot_los_cache[(12, 'bot', 21)] = (0.9, True)
+        runtime._shot_los_cache[(13, 'bot', 22)] = (0.8, True)
+        # 11 may fire, so it goes first; then the oldest receipt.
+        selected = {(13, 'bot', 22): 1, (12, 'bot', 21): 1,
+                    (11, 'bot', 21): 0}
+        for unused in range(3):
+            runtime._service_shot_lane_work(
+                2.0, 1.0, visible, [], {}, set(), selected, [1])
+        self.assertEqual([(11, 21), (13, 22), (12, 21)], calls[6:])
+
+    def test_a_close_threat_is_probed_before_a_due_selected_re_probe(self):
+        calls = []
+        runtime = self.selected_lane_runtime(calls, sources=(11, 12))
+        visible = {(1, 'bot', 21): True, (1, 'bot', 22): True}
+        runtime._service_shot_lane_work(
+            1.0, 1.0, visible, [], {}, set(), {}, [16])
+        self.assertEqual(4, len(calls))
+        # In the next roster cycle 11's selected receipt is due for its own
+        # re-probe while 12 directly observes 22 as a close threat. Each step
+        # has budget for one pair: the close threat goes first, and the
+        # selected pair re-probes in the next step.
+        selected = {(11, 'bot', 21): 0, (12, 'bot', 22): -1}
+        for now in (2.0, 2.1):
+            runtime._service_shot_lane_work(
+                now, 2.0, visible, [], {}, set(), selected, [1])
+        self.assertEqual([(12, 22), (11, 21)], calls[4:])
+
+    def test_the_roster_lane_budget_follows_elapsed_time(self):
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(),
+            control_seconds=self.module.WORKER_CONTROL_SECONDS)
+        budget = runtime._supplemental_shot_lane_budget
+        # The first refresh pays one period. Each later refresh pays whole
+        # pairs for the time since the budget was paid up to, for at most one
+        # 0.2 s slice, and the rest of a pair waits: 0.12 s steps earn 19.2
+        # pairs, so the fifth pays 20; 0.135 s pays 21 and 0.6 waits; 0.3 s
+        # later only the last 0.2 s is paid, and nothing older is carried.
+        self.assertEqual(
+            [16, 16, 19, 19, 19, 19, 20, 21, 32, 16, 0],
+            [budget(now, True) for now in (
+                1.0, 1.1, 1.22, 1.34, 1.46, 1.58, 1.7, 1.835, 2.135, 2.235,
+                2.235)])
+        # A refresh whose window goes to cover work pays the lanes nothing
+        # and restarts the paid-up time, so neither cover's time nor the part
+        # of a pair that waited is paid to the lanes later.
+        self.assertEqual(
+            [19, 19, 19, 0, 19],
+            [budget(now, lanes) for now, lanes in (
+                (2.355, True), (2.475, True), (2.595, True), (2.715, False),
+                (2.835, True))])
+
+    def test_the_roster_lane_scan_keeps_its_rate_when_frames_do_not_divide_it(self):
+        # 25 fps gives 0.12 s control steps and 15 fps 0.133 s steps. A step
+        # pays whole pairs and the rest of a pair waits for the next one, so
+        # over two seconds the roster scan probes 160 pairs per second to
+        # within one pair, as it does at 10 Hz.
+        for fps in (25.0, 15.0, 10.0):
+            with self.subTest(fps=fps):
+                calls = []
+                runtime = self.full_roster_lane_runtime(
+                    lambda unused_source, unused_target:
+                        calls.append(True) or True)
+                refreshes = []
+                now = 1.0
+                while now < 3.4:
+                    before = len(calls)
+                    runtime.update(1.0 / fps, now)
+                    if len(calls) > before:
+                        refreshes.append((now, len(calls) - before))
+                    now += 1.0 / fps
+                # The scan is still on its first cycle of 420 pairs here, and
+                # every step has more pairs due than its budget.
+                window = [row for row in refreshes if 1.3 <= row[0] <= 3.3]
+                self.assertGreater(len(window), 14)
+                probed = sum(count for unused, count in window[1:])
+                earned = (self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME *
+                          (window[-1][0] - window[0][0]) /
+                          self.module.WORKER_CONTROL_SECONDS)
+                self.assertLessEqual(abs(probed - earned), 1.0)
+                self.assertLessEqual(max(count for unused, count in refreshes),
+                                     2 * self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME)
+
+    def test_the_roster_lane_budget_keeps_its_rate_across_roster_cycles(self):
+        # The roster scan above leaves the rest of the refresh that ends its
+        # cycle unspent, so its own count is checked within one cycle. The
+        # budget is not lost there: over six seconds and two cycle ends the
+        # refreshes pay 160 pairs per second to within one pair.
+        for fps in (25.0, 15.0, 10.0):
+            with self.subTest(fps=fps):
+                runtime = self.full_roster_lane_runtime(
+                    lambda unused_source, unused_target: True)
+                budget = runtime._supplemental_shot_lane_budget
+                paid = []
+
+                def record(now, *arguments):
+                    pairs = budget(now, *arguments)
+                    paid.append((now, pairs))
+                    return pairs
+
+                runtime._supplemental_shot_lane_budget = record
+                now = 1.0
+                while now < 7.0:
+                    runtime.update(1.0 / fps, now)
+                    now += 1.0 / fps
+                self.assertGreater(len(paid), 40)
+                earned = (self.module.MAX_WORKER_SHOT_LANE_PAIRS_PER_FRAME *
+                          (paid[-1][0] - paid[0][0]) /
+                          self.module.WORKER_CONTROL_SECONDS)
+                self.assertLessEqual(
+                    abs(sum(pairs for unused, pairs in paid[1:]) - earned),
+                    1.0)
 
     def test_worker_lane_queue_materializes_only_budgeted_current_pairs(self):
         roster = [

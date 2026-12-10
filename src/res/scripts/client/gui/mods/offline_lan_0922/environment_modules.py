@@ -7,6 +7,7 @@ a compartment hit from a vehicle class or a random module selection.
 from __future__ import print_function
 import math
 import json
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 FIRE_DEVICES = frozenset(('engineHealth', 'fuelTankHealth', 'ammoBayHealth',
                           'radioHealth', 'turretRotatorHealth'))
@@ -66,7 +67,7 @@ def normalize_contacts(rows):
     return [dict(name=name, weight=result[name]) for name in sorted(result)]
 
 
-def apply_losses(vehicle, losses, cause, allow_terminal=True):
+def apply_losses(vehicle, losses, cause):
     from gui.mods.offline_lan_0922 import critical_damage as cd
     from gui.mods.offline_lan_0922 import device_damage as dd
     before = cd._state(vehicle)
@@ -94,16 +95,16 @@ def apply_losses(vehicle, losses, cause, allow_terminal=True):
             # as a projectile. Publish ignition in this operation's payload.
             if (name == 'fuelTankHealth' and new <= 0.0 and
                     not getattr(vehicle, 'is_on_fire', False)):
-                cd._offh_ignite(vehicle, False, name + ' destroyed by ' + cause)
-            if allow_terminal and name == 'ammoBayHealth' and new <= 0.0:
+                cd._offh_ignite(vehicle, name + ' destroyed by ' + cause)
+            if name == 'ammoBayHealth' and new <= 0.0:
                 vehicle._ammo_rack_death = True
                 vehicle._is_killed = True
                 break
     cd._refresh_mobility_flags(vehicle)
     roster = (cd._crew_roster(cd._device_td(vehicle)) if
         getattr(getattr(cd._device_td(vehicle), 'type', None), 'crewRoles', ()) else ())
-    terminal = bool(allow_terminal and (getattr(vehicle, '_ammo_rack_death', False) or
-                    roster and all(role in vehicle._crew_ko for role in roster)))
+    terminal = bool(getattr(vehicle, '_ammo_rack_death', False) or
+                    roster and all(role in vehicle._crew_ko for role in roster))
     payload = cd._payload(before, cd._state(vehicle), cd._device_td(vehicle), cause)
     if applied:
         print('[Offline LAN 0.9.22] ENV MODULE DAMAGE ' + json.dumps(dict(
@@ -219,7 +220,7 @@ def collect_contacts(vehicle, witnesses, normal, impact_speed, math_module):
                         evidence.append(dict(name=name, distance=distance, source=source,
                             witness=point, ray=ray_index, direction=direction))
                 except Exception as error:
-                    errors.append(dict(source=source, ray=ray_index, error=str(error)))
+                    errors.append(dict(source=source, ray=ray_index, error=_error_text(error)))
     from gui.mods.offline_lan_0922 import device_damage
     known = set(device_damage._DEVICE_HP_SPEC) | set(device_damage.CREW_HEALTH_NAMES)
     merged = {}

@@ -68,7 +68,7 @@ def _notify(action, key, success, error):
     if action in ('expire_reserves', 'expire_rentals'):
         return
     if action in ('buy_reserve', 'activate_reserve'):
-        import dependency
+        from helpers import dependency
         from skeletons.gui.goodies import IGoodiesCache
         from gui.shared.money import Money
         from gui.shared.formatters import formatPrice

@@ -14,6 +14,7 @@ import random
 
 from gui.mods.offline_lan_0922 import burst_mechanics
 from gui.mods.offline_lan_0922 import shot_dispersion
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 def _field(value, name, default=None):
@@ -435,7 +436,7 @@ class GunState(object):
                 turret_term * turret_term)
         except (AttributeError, IndexError, TypeError, ValueError) as error:
             raise RuntimeError(
-                '#1513 shot dispersion descriptor is invalid: %s' % error)
+                '#1513 shot dispersion descriptor is invalid: %s' % _error_text(error))
         target_dispersion *= max(0.0, float(dispersion_factor))
         aiming_time = self.aim_time * max(0.0, float(aim_time_factor))
         if self.dispersion > target_dispersion:

@@ -23,6 +23,7 @@ from gui.mods.offline_lan_0922.worker_diagnostics import observed
 
 import math
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 # ---- Wargaming's own tuning, extracted from scripts/common/physics_shared.pyc
 # (the module THIS client ships; it parameterizes the BigWorld rigid-body
@@ -367,7 +368,7 @@ def descriptor_mass(td):
 	try:
 		return float(_physics(td)['weight'])
 	except (KeyError, TypeError, ValueError) as error:
-		raise RuntimeError('#1513 vehicle weight is invalid: %s' % error)
+		raise RuntimeError('#1513 vehicle weight is invalid: %s' % _error_text(error))
 
 
 def destructible_drive_speed_cap(descriptor, physics, speed,
@@ -437,7 +438,7 @@ def derive_params(td, factors=None):
 		values = tdp['rollingFrictionFactors']
 		rolling = (float(values[0]), float(values[1]), float(values[2]))
 	except (KeyError, IndexError, TypeError, ValueError) as error:
-		raise RuntimeError('#1513 vehicle physics is invalid: %s' % error)
+		raise RuntimeError('#1513 vehicle physics is invalid: %s' % _error_text(error))
 	# Exact #1513 initializes brakeForce to zero and never reads the similarly
 	# named chassis XML value. Zero means unavailable, not a frictionless
 	# brake; the recovered track grip then decelerates.
@@ -466,7 +467,7 @@ def derive_params(td, factors=None):
 		p['rotSpd'] = math.radians(raw) if raw > 6.3 else raw
 	except (AttributeError, KeyError, TypeError, ValueError) as error:
 		raise RuntimeError(
-			'#1513 chassis rotation speed is invalid: %s' % error)
+			'#1513 chassis rotation speed is invalid: %s' % _error_text(error))
 	# VehicleParams composes terrain resistance as the crew factor times the
 	# descriptor's own rolling-friction factors, which is where the grousers
 	# live.
@@ -516,7 +517,7 @@ def _finite_number(value, context):
 	try:
 		value = float(value)
 	except (TypeError, ValueError) as error:
-		raise ValueError('%s is invalid: %s' % (context, error))
+		raise ValueError('%s is invalid: %s' % (context, _error_text(error)))
 	if math.isnan(value) or math.isinf(value):
 		raise ValueError('%s is not finite' % context)
 	return value
@@ -528,7 +529,7 @@ def _number_tuple(values, context):
 			_finite_number(value, '%s[%d]' % (context, index))
 			for index, value in enumerate(values))
 	except TypeError as error:
-		raise ValueError('%s is invalid: %s' % (context, error))
+		raise ValueError('%s is invalid: %s' % (context, _error_text(error)))
 
 
 def _linear_interpolate(value, minimum, maximum, lower, upper):
@@ -617,7 +618,7 @@ def _bbox(component, context):
 			for index in range(3))
 	except (IndexError, TypeError) as error:
 		raise ValueError('%s hitTester bbox is invalid: %s' % (
-			context, error))
+			context, _error_text(error)))
 	if any(value <= 0.0 for value in dimensions):
 		raise ValueError('%s hitTester bbox has no volume' % context)
 	return minimum, maximum, dimensions
@@ -703,7 +704,7 @@ def derive_suspension_params(descriptor):
 			_finite_number(hull_position[1], 'chassis hullPosition.y') +
 			_finite_number(hull_minimum[1], 'hull bbox minimum.y'))
 	except (IndexError, TypeError) as error:
-		raise ValueError('selected chassis hullPosition is invalid: %s' % error)
+		raise ValueError('selected chassis hullPosition is invalid: %s' % _error_text(error))
 	if clearance_raw <= 0.0:
 		raise ValueError('descriptor ground clearance must be positive')
 	clearance = clearance_raw * CLEARANCE_SCALE
@@ -1798,7 +1799,7 @@ def suspension_contact_receipt(params, before, ground, pseudo_ground, position, 
 					point_plane_residual=None if expected is None else float(height)-expected))
 		return dict(scope='diagnostic_only', constraints=rows)
 	except Exception as error:
-		return dict(scope='diagnostic_only', error=type(error).__name__+': '+str(error))
+		return dict(scope='diagnostic_only', error=type(error).__name__+': '+_error_text(error))
 
 
 def suspension_contact_recovery(params, before, after, ground, pseudo_ground,

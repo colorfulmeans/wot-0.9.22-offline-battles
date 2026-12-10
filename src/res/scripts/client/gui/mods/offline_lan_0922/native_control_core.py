@@ -528,6 +528,13 @@ class NativeControl(object):
             runtime._visible_target_poses[key] = pose
             runtime._spot_until[key] = max(runtime._spot_until.get(key, 0.0),
                                           sampled + min(14.0, max(0.0, duration)))
+            # The next bot_observation names every direct source seen since
+            # the previous one, not only the sources of its own tick.
+            window = runtime._observation_window_sources.get(key)
+            if window is None:
+                window = runtime._observation_window_sources[key] = (
+                    set(), set())
+            window[0 if source[0] == 0 else 1].add(source[1])
             if team_visibility is not None:
                 team_visibility[key] = True
             if aggregate is not None:

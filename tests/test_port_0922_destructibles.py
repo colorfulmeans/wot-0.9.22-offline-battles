@@ -1,4 +1,5 @@
 from pathlib import Path
+import io
 import json
 import math
 import sys
@@ -549,6 +550,52 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
             destructibles_sensor.g_offh_destr_isolation_logs)
         self.assertNotIn((22, 0), destructibles_compat._SAFE_DESC_BY_WIRE)
 
+    def test_unprintable_cache_error_still_isolates_exact_slot(self):
+        # The isolation reason took the error's text with str(); on Python 2
+        # a non-ASCII message raised there before the slot was quarantined.
+        non_ascii = 'missing ' + chr(0x6e38) + chr(0x620f) + ' file'
+
+        class Python2Text(RuntimeError):
+            def __str__(self):
+                raise UnicodeEncodeError(
+                    'ascii', non_ascii, 8, 9, 'ordinal not in range(128)')
+
+        filename = 'speedtree/test/oak.spt'
+        descriptor = {'type': 1, 'health': 10}
+        manager = _Manager()
+        manager.space_id = 1
+        manager.set_chunk_count(22, 1)
+        lookup = mock.Mock(side_effect=(descriptor, Python2Text()))
+        area = types.ModuleType('AreaDestructibles')
+        area.g_destructiblesManager = manager
+        area.DESTR_TYPE_TREE = 1
+        area.DESTR_TYPE_FALLING_ATOM = 2
+        area.DESTR_TYPE_FRAGILE = 3
+        area.DESTR_TYPE_STRUCTURE = 4
+        area.g_cache = types.SimpleNamespace(getDescByFilename=lookup)
+        bigworld = types.ModuleType('BigWorld')
+        bigworld.wg_getChunkDestrFilenames = lambda *unused: (filename,)
+        bigworld.wg_getDestructibleEffectCategory = lambda *unused: 1
+
+        with mock.patch.dict(
+                sys.modules, {'AreaDestructibles': area,
+                              'BigWorld': bigworld}), \
+                mock.patch.object(sys, 'stdout', mock.Mock()):
+            self.assertFalse(
+                destructibles_sensor.validate_tree_identity_1513(
+                    1, 22, 0))
+            self.assertFalse(
+                destructibles_sensor.validate_tree_identity_1513(
+                    1, 22, 0))
+
+        self.assertEqual(2, lookup.call_count)
+        self.assertEqual(
+            {(22, 0)}, destructibles_sensor.g_offh_destr_isolated_slots)
+        self.assertEqual(
+            'Python2Text',
+            destructibles_sensor.g_offh_destr_isolation_reasons[
+                (22, 0)]['detail'])
+
     def test_safe_descriptor_cache_rejects_malformed_truthy_payload(self):
         cache = types.SimpleNamespace(
             getDescByFilename=lambda unused: object())
@@ -1065,6 +1112,94 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         self.assertEqual({current: 71, foreign: 72}, callbacks)
         method.assert_called_once()
         cancel.assert_not_called()
+
+    def test_failed_contact_completion_is_logged_once_per_round(self):
+        import functools
+        manager = _Manager()
+        area = _authority_environment(manager)
+        manager.space_id = 1
+        method = mock.Mock(side_effect=RuntimeError('native collision not ready'))
+        manager._DestructiblesManager__setFragileDestroyed = method
+        destructibles_authority.BigWorld.cancelCallback = mock.Mock()
+
+        def fail(item):
+            manager._DestructiblesManager__destroyCallbacks = {
+                functools.partial(
+                    method, 1, 22, item, True, False, False, None): 71}
+            return destructibles_authority._finish_contact_collision(
+                1, 22, item, None, 'fragile')
+
+        output = io.StringIO()
+        with mock.patch.dict(sys.modules, {'AreaDestructibles': area}), \
+                mock.patch.object(sys, 'stdout', output):
+            self.assertFalse(fail(37))
+            self.assertFalse(fail(38))
+            destructibles_authority.reset(1)
+            self.assertFalse(fail(39))
+        self.assertEqual([
+            '[Offline LAN 0.9.22] DestrAuth: contact collision completion '
+            'deferred chunk=22 item=%d kind=fragile: native collision not '
+            'ready; repeats are not logged this round' % item
+            for item in (37, 39)], output.getvalue().splitlines())
+
+    def test_failed_controller_ledger_sync_is_logged_once_per_round(self):
+        class Controller(object):
+            @property
+            def destroyedFragiles(self):
+                raise RuntimeError('controller mirror unavailable')
+
+        manager = _Manager()
+        manager.controller = Controller()
+        area = _authority_environment(manager)
+        output = io.StringIO()
+        with mock.patch.dict(sys.modules, {'AreaDestructibles': area}), \
+                mock.patch.object(sys, 'stdout', output):
+            for item in (37, 38):
+                self.assertTrue(destructibles_authority.destroy_fragile(
+                    1, 22, item, (10.0, 2.0, 20.0), True))
+            destructibles_authority.reset()
+            self.assertTrue(destructibles_authority.destroy_fragile(
+                1, 22, 39, (10.0, 2.0, 20.0), True))
+        # The native order and the authoritative ledger stay committed.
+        self.assertEqual(3, len(manager.orders))
+        self.assertTrue(destructibles_authority.is_destroyed(22, 39))
+        self.assertEqual([
+            '[Offline LAN 0.9.22] DestrAuth: controller ledger sync failed '
+            'chunk=22 kind=fragile: controller mirror unavailable; repeats '
+            'are not logged this round'] * 2, output.getvalue().splitlines())
+
+    def test_failed_tree_observation_is_logged_once_per_round(self):
+        class BrokenAnimator(object):
+            @property
+            def _DestructiblesAnimator__bodies(self):
+                raise RuntimeError('animator body access failed')
+
+        manager = _Manager()
+        manager.space_id = 1
+        manager.set_chunk_count(22, 3)
+        area = _authority_environment(manager)
+        area.g_destructiblesAnimator = BrokenAnimator()
+        destructibles_authority.BigWorld.wg_getDestructibleMatrix = (
+            lambda *unused: _ItemMatrix(_Vector(2.0, 3.0, 4.0)))
+        output = io.StringIO()
+        with mock.patch.dict(sys.modules, {
+                'AreaDestructibles': area,
+                'BigWorld': destructibles_authority.BigWorld,
+                'Math': destructibles_authority.Math}), \
+                mock.patch.object(sys, 'stdout', output):
+            for item in (0, 1):
+                self.assertTrue(destructibles_authority.destroy_validated_tree(
+                    1, 22, item, 0.25, 8.0, (10.0, 2.0, 20.0)))
+            destructibles_authority.reset()
+            self.assertTrue(destructibles_authority.destroy_validated_tree(
+                1, 22, 2, 0.25, 8.0, (10.0, 2.0, 20.0)))
+        self.assertEqual(3, len(manager.orders))
+        self.assertEqual([
+            '[Offline LAN 0.9.22] DestrAuth: tree presentation observation '
+            'failed chunk=22 item=%d: animator body access failed; repeats '
+            'are not logged this round' % item for item in (0, 2)],
+            [line for line in output.getvalue().splitlines()
+             if 'DestrAuth:' in line])
 
     def test_fragile_preserves_shot_encoding_without_unmatched_native_sync(self):
         manager = _Manager()

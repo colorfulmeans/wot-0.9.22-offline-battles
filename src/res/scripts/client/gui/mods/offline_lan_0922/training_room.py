@@ -10,6 +10,7 @@ entering the random queue. No native/shared movie is modified.
 from gui.mods.offline_lan_0922 import map_catalog
 from gui.mods.offline_lan_0922.ui_i18n import as_text, tr
 from gui.mods.offline_lan_0922.waiting_room_flash import RoomWindow
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 ALIAS = 'offlineLanTrainingRoom'
 _rooms = {}
@@ -42,7 +43,7 @@ def _view_type():
                 # BaseDAAPIModule.setFlashObject replaces this exception with
                 # a generic message. Preserve the binding reason first.
                 _log('native training bind_failed token=%s error=%s: %s' % (
-                    self._offline_token, type(error).__name__, as_text(error)[:300]))
+                    self._offline_token, type(error).__name__, _error_text(error)[:300]))
                 import traceback
                 traceback.print_exc()
                 raise

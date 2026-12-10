@@ -8,6 +8,7 @@ from __future__ import print_function
 
 import os
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 # Standalone native conformance tools also load this adapter by filename.
 # Observation is optional outside the client package, never a new dependency
@@ -105,7 +106,7 @@ def _report_failure(error):
         if stream is not None:
             try:
                 stream.write('[Offline LAN 0.9.22] native operation unavailable '
-                             'or rejected; the caller fails closed: %s\n' % error)
+                             'or rejected; the caller fails closed: %s\n' % _error_text(error))
             except Exception:
                 pass
 
@@ -169,7 +170,7 @@ def projectile_math(operation, vectors, scalars):
     except Exception as error:
         _rejected('projectile_math', (operation, vectors, scalars), error)
         raise NativeOperationError('native projectile_math %s failed: %s' %
-                                   (operation, error))
+                                   (operation, _error_text(error)))
     if result is None:
         _rejected('projectile_math', (operation, vectors, scalars))
         raise NativeOperationError('native projectile_math %s rejected its '
@@ -221,7 +222,7 @@ def report_world_failure(error):
         try:
             sys.stdout.write('[Offline LAN 0.9.22] native world operation '
                              'failed; blocking this motion without replay: '
-                             '%s\n' % error)
+                             '%s\n' % _error_text(error))
         except Exception:
             pass
 

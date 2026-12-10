@@ -9,6 +9,7 @@ import time
 
 from gui.mods.offline_lan_0922.personal_rating import personal_rating
 from gui.mods.offline_lan_0922.game_calendar import first_win_factor
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 VEHICLE_ITEM_TYPE = 1
@@ -386,7 +387,7 @@ def _validate_selected_vehicle(vehicle):
             raise
         except Exception as error:
             raise VehicleRestoreError(
-                str(error), record.get('vehicleTypeCompactDescr'))
+                _error_text(error), record.get('vehicleTypeCompactDescr'))
 
     if len(set(vehicle_ids)) != len(vehicle_ids):
         raise ValueError('vehicle inventory ids must be unique')

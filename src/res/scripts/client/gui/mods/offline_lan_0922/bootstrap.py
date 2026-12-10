@@ -19,6 +19,7 @@ from gui.mods.offline_lan_0922.vehicle_records import (
     STOCKED_ITEM_TYPES,
     default_consumables, default_vehicle_settings, offers_in_random_battle)
 from gui.mods.offline_lan_0922.account_rpc.state import AccountState
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 _callback_id = None
@@ -83,7 +84,7 @@ def _garage_store():
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the garage state store is unavailable: '
-                '%s\n' % error)
+                '%s\n' % _error_text(error))
             return None
     return _store
 
@@ -238,7 +239,7 @@ def _restore_garage(snapshot):
     except Exception as error:
         sys.stdout.write(
             '[Offline LAN 0.9.22] the saved garage could not be restored: '
-            '%s\n' % error)
+            '%s\n' % _error_text(error))
         return False
     if not restored:
         return restored
@@ -308,7 +309,7 @@ def _validate_restored_garage(snapshot):
             # Name the vehicle so the store can contain one refused record
             # instead of discarding the whole save.
             raise data.VehicleRestoreError(
-                str(error), record.get('vehicleTypeCompactDescr'))
+                _error_text(error), record.get('vehicleTypeCompactDescr'))
 
     # A crew member in the barracks is published too, so a descriptor this
     # client cannot parse has to be caught at the same boundary.
@@ -481,7 +482,7 @@ def _deliver_launcher_purchases(snapshot, vehicles, tankmen, settings):
     except Exception as error:
         sys.stdout.write(
             '[Offline LAN 0.9.22] launcher purchases could not be read: %s\n'
-            % error)
+            % _error_text(error))
         return 0
     if not pending:
         return 0
@@ -513,7 +514,7 @@ def _deliver_launcher_purchases(snapshot, vehicles, tankmen, settings):
             unbuilt.append(name)
             sys.stdout.write(
                 '[Offline LAN 0.9.22] this client cannot build the purchased '
-                'vehicle %s, it stays pending: %s\n' % (name, error))
+                'vehicle %s, it stays pending: %s\n' % (name, _error_text(error)))
             continue
         try:
             _validate_restored_garage(staged)
@@ -523,7 +524,7 @@ def _deliver_launcher_purchases(snapshot, vehicles, tankmen, settings):
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the purchased vehicle %s does not make '
                 'a publishable garage, it stays pending: %s\n'
-                % (name, error))
+                % (name, _error_text(error)))
             continue
         record = next(row for row in staged['vehicles']
                       if row.get('vehicleTypeCompactDescr') == compact_descr)
@@ -559,7 +560,7 @@ def _deliver_launcher_purchases(snapshot, vehicles, tankmen, settings):
     except Exception as error:
         sys.stdout.write(
             '[Offline LAN 0.9.22] launcher purchases could not be cleared: '
-            '%s\n' % error)
+            '%s\n' % _error_text(error))
     return len(delivered)
 
 
@@ -570,7 +571,7 @@ def _deliver_launcher_recruits(snapshot, vehicles, tankmen):
             port_config.save_slot_state_path(crew_recruits.FILE_NAME), crew_recruits.keep_pending,
             lambda text: sys.stdout.write('[Offline LAN 0.9.22] %s\n' % text))
     except Exception as error:
-        sys.stdout.write('[Offline LAN 0.9.22] launcher crew remains pending: %s\n' % error)
+        sys.stdout.write('[Offline LAN 0.9.22] launcher crew remains pending: %s\n' % _error_text(error))
         return 0
 
 
@@ -610,7 +611,7 @@ def _settle_launcher_campaign(snapshot, vehicles, tankmen):
         data._validate_selected_vehicle(staged)
     except Exception as error:
         sys.stdout.write('[Offline LAN 0.9.22] personal mission rewards '
-                         'could not be published: %s\n' % error)
+                         'could not be published: %s\n' % _error_text(error))
         return
     store = _garage_store()
     if store is None:
@@ -1175,18 +1176,18 @@ def _fail_startup(error, prefix='startup failed', worker_process=False):
     cleanup_error = _cleanup_runtime()
     if cleanup_error is None:
         sys.stdout.write('[Offline LAN 0.9.22] %s: %s\n' %
-                         (prefix, error))
+                         (prefix, _error_text(error)))
     else:
         sys.stdout.write(
             '[Offline LAN 0.9.22] %s: %s; cleanup failed: %s\n' %
-            (prefix, error, cleanup_error))
+            (prefix, _error_text(error), _error_text(cleanup_error)))
     if worker_process:
         try:
             BigWorld.quit()
         except Exception as quit_error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] simulation worker exit failed: %s\n' %
-                quit_error)
+                _error_text(quit_error))
 
 
 def _lobby_is_ready(app_loader, lobby):
@@ -1296,7 +1297,7 @@ def _install_worker_presentation():
         except Exception as cleanup_error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] worker presentation cleanup failed: '
-                '%s\n' % cleanup_error)
+                '%s\n' % _error_text(cleanup_error))
         _worker_presentation = None
         raise
     return True
@@ -1328,7 +1329,7 @@ def _install_intro_skip():
     except Exception as error:
         # The startup video is presentation only. Never let it stop startup.
         sys.stdout.write(
-            '[Offline LAN 0.9.22] the startup video stays: %s\n' % error)
+            '[Offline LAN 0.9.22] the startup video stays: %s\n' % _error_text(error))
         return None
     _intro_skip = intro_skip
     return intro_skip
@@ -1372,7 +1373,7 @@ def _wait_for_login_space():
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the vehicle dossier cache was not '
-                'scoped to this career: %s\n' % error)
+                'scoped to this career: %s\n' % _error_text(error))
         if _client_mode == port_config.SIMULATION_WORKER_MODE:
             # The worker needs a native lobby only as a safe map-lifecycle
             # bridge. It owns no Battle button, announcement or preference
@@ -1395,7 +1396,7 @@ def _wait_for_login_space():
             except Exception as error:
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] interface settings were not pinned: '
-                    '%s\n' % error)
+                    '%s\n' % _error_text(error))
         g_compatibility.connect(
             show_lobby=True, account_context=_account_context)
         _schedule(0.10, _wait_for_lobby)
@@ -1439,7 +1440,7 @@ def _autostart_selected_replay():
         sys.stdout.write('[Offline LAN 0.9.22] REPLAY_ENTRY auto_join\n')
         _session.join()
     except Exception as error:
-        sys.stdout.write('[Offline LAN 0.9.22] REPLAY_ENTRY failed: %s\n' % error)
+        sys.stdout.write('[Offline LAN 0.9.22] REPLAY_ENTRY failed: %s\n' % _error_text(error))
         _fail_startup(error)
 
 
@@ -1639,7 +1640,7 @@ def init():
     elif guard_error is not None:
         sys.stdout.write(
             '[Offline LAN 0.9.22] client guard release failed: %s\n' %
-            guard_error)
+            _error_text(guard_error))
 
     try:
         # Install this before every worker refusal path. A fresh preferences
@@ -1661,7 +1662,7 @@ def init():
                 except Exception as quit_error:
                     sys.stdout.write(
                         '[Offline LAN 0.9.22] simulation worker exit failed: '
-                        '%s\n' % quit_error)
+                        '%s\n' % _error_text(quit_error))
                 return
             _install_worker_presentation()
         _install_lobby_listener()

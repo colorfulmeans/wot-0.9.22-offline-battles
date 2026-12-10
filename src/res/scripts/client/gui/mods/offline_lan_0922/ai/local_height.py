@@ -6,6 +6,7 @@ an invented floor nor evidence of a disconnected surface.
 """
 import math
 from gui.mods.offline_lan_0922.worker_diagnostics import observed
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 RADIUS = 8.0
 STEP = 1.0
@@ -110,7 +111,7 @@ class LocalHeightLinks(object):
         except Exception as error:
             # Native/space teardown failures are local unknown evidence, never
             # an exception that terminates every Bot or the battle.
-            query_error = '%s: %s' % (type(error).__name__,str(error)[:160])
+            query_error = '%s: %s' % (type(error).__name__,_error_text(error)[:160])
             rows = None
         self.column_evidence.append(dict(position=(x,z),band=(low,high),
             status=(raw.get('status') if isinstance(raw,dict) else 'invalid')

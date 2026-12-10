@@ -5,6 +5,7 @@ an entity, appearance, rotator or callback. Stock deactivation still owns the
 display providers. No native filter sync or rotator animator is invoked here.
 """
 import math
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 class _WreckAim(object):
@@ -135,5 +136,5 @@ def restore(owner, appearance, context, yaw, pitch):
                     pass
         if getattr(owner, '_local_wreck_aim', None) is candidate:
             owner._local_wreck_aim = None
-        _record(owner, 'refused', lambda: dict(error=type(error).__name__, detail=str(error)))
+        _record(owner, 'refused', lambda: dict(error=type(error).__name__, detail=_error_text(error)))
         return False

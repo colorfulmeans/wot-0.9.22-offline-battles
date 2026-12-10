@@ -17,6 +17,7 @@ from gui.mods.offline_lan_0922.scenery_policy import railway_vehicle_resource
 import sys as _sys
 from contextlib import contextmanager
 from gui.mods.offline_lan_0922 import native_destructibles as _native_geometry
+from gui.mods.offline_lan_0922.error_text import _error_text
 _native_sensor = _sys.modules[__name__]
 
 _event_sink = None
@@ -333,10 +334,7 @@ def _log_destructible_validation_1513(
 		(_destructible_catalog or {}).get('map') or 'unknown'))
 	parts.append('repeats=suppressed_for_battle')
 	if detail is not None:
-		try:
-			text = str(detail).replace('\n', '?').replace('\r', '?')[:240]
-		except Exception:
-			text = 'unavailable'
+		text = _error_text(detail).replace('\n', '?').replace('\r', '?')[:240]
 		parts.append('detail=%s' % text)
 	try:
 		import sys
@@ -352,7 +350,7 @@ def _isolate_destructible_1513(
 	chunk_id = int(chunk_id)
 	identity = (chunk_id, None if item_index is None else int(item_index))
 	globals().setdefault('g_offh_destr_isolation_reasons', {}).setdefault(
-		identity, dict(reason=str(failure_type), detail=str(detail)[:1200]))
+		identity, dict(reason=str(failure_type), detail=_error_text(detail)[:1200]))
 	if item_index is None:
 		globals().setdefault(
 			'g_offh_destr_isolated_chunks', set()).add(chunk_id)
@@ -2170,7 +2168,7 @@ def _validate_native_effect_categories_1513(
 		except Exception as error:
 			_isolate_destructible_1513(
 				'effect_contract', chunk_id, item_index,
-				detail='material range error=%s' % error)
+				detail='material range error=%s' % _error_text(error))
 			return False
 		if (normal_min != _STRUCTURE_MAT_KIND_MIN_1513 or
 				normal_max != _STRUCTURE_MAT_KIND_MAX_1513):
@@ -2208,7 +2206,7 @@ def _validate_native_effect_categories_1513(
 			_isolate_destructible_1513(
 				'effect_query', chunk_id, item_index,
 				detail='operation=effect_category module=%s %s error=%s' % (
-					module_index, identity, error))
+					module_index, identity, _error_text(error)))
 			return False
 		if native_type == _NATIVE_EFFECT_CATEGORY_UNREGISTERED_1513:
 			# The item resolved but its native effect group has no handler, so
@@ -6824,7 +6822,7 @@ def _crush_gate_diagnostic_1513(candidate, speed, cap, td,
 				energy=0.5*mass*speed*speed*0.00015*correction,
 				cap_energy=None if cap is None else 0.5*mass*cap*cap*0.00015*correction)))
 	except Exception as error:
-		_sys.stdout.write('[Offline LAN 0.9.22] DESTR CRUSH GATE unavailable %s\n' % error)
+		_sys.stdout.write('[Offline LAN 0.9.22] DESTR CRUSH GATE unavailable %s\n' % _error_text(error))
 
 
 def _stock_crushable_1513(mat_info, vel, td, item_scale=None):
@@ -6992,7 +6990,7 @@ def _native_contact_slot_evidence_1513(space_id, surface):
 		result['native_category'] = BigWorld.wg_getDestructibleEffectCategory(
 			space_id, identity[0], identity[1], -1)
 	except Exception as error:
-		result['query_error'] = str(error)[:160]
+		result['query_error'] = _error_text(error)[:160]
 	return result
 
 
@@ -7120,15 +7118,15 @@ def report_sight_contact(spaceID, start, end, hit):
 			payload['native_contact_evidence'] = native_contact_evidence(
 				spaceID, start, end, hit[0], skip_flags=SIGHT_SKIP_FLAGS)
 		except Exception as error:
-			payload['native_contact_error'] = str(error)[:160]
+			payload['native_contact_error'] = _error_text(error)[:160]
 		try:
 			payload['material_probes'] = static_contact_evidence(
 				spaceID, start, hit[0], hit[1])
 		except Exception as error:
-			payload['material_probe_error'] = str(error)[:160]
+			payload['material_probe_error'] = _error_text(error)[:160]
 		_write_contact_diagnostic_1513('SIGHT CONTACT', payload)
 	except Exception as error:
-		_write_contact_diagnostic_1513('SIGHT CONTACT', {'error': str(error)[:160]})
+		_write_contact_diagnostic_1513('SIGHT CONTACT', {'error': _error_text(error)[:160]})
 
 
 def _try_destroy_solid_hit(spaceID, segment_start, hit_pt, surf_normal,

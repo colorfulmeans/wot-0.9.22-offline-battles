@@ -190,6 +190,11 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         self._capture_arrivals = {}
         self._artillery_anchors = {}
         self._recent_hits = {}
+        # Inputs of the current planning: how long before it the server
+        # received the reload each Bot's stored state holds, and the time to
+        # the next planning.
+        self._state_ages = {}
+        self._planning_interval = 0.0
 
     def reset(self, round_id=None):
         """Start a clean round.
@@ -678,7 +683,18 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         return order
 
     def build_orders(self, manifest, bot_states, players, now,
-                     defense=None, team_orders=None):
+                     defense=None, team_orders=None, state_ages=None,
+                     planning_interval=0.0, settle_shells=None):
+        """Return this planning's orders and their revision.
+
+        ``state_ages`` gives, by Bot id, how long before ``now`` the server
+        received the reload that Bot's stored state holds, and
+        ``planning_interval`` is the time until the next planning.
+        ``settle_shells`` lets the room's ammunition policy settle each
+        order's shell before the revision is decided.
+        """
+        self._state_ages = dict(state_ages or {})
+        self._planning_interval = _number(planning_interval)
         radii = dict((row['id'], _number(row.get('profile', {}).get(
             'parking_radius'), math.hypot(3.5, 1.7))) for row in manifest or ())
         self._wait_bodies = [dict(row, parking_kind='bot',
@@ -785,6 +801,10 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 order['route_assignment']['balance'] = balance
                 orders.append(order)
         orders.sort(key=lambda value: value["id"])
+        if settle_shells is not None:
+            # The shell is part of the order revision. Settle it first, or a
+            # shell change waits for the periodic order replay.
+            settle_shells(orders)
         payload = {"orders": orders}
         signature_orders = [_order_signature(order) for order in orders]
         signature_payload = {"orders": signature_orders}
@@ -1736,6 +1756,37 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         return True
 
     @staticmethod
+    def _weapon_ready_by(bot, horizon, age):
+        """Return whether this Bot's gun is loaded within ``horizon`` seconds.
+
+        ``age`` is how long ago the server received this reload, so that much
+        of it has already run. A reload that ends in time is applied as the
+        worker applies it: a reload the worker started between two rounds of
+        a magazine (``ammo_magazine_started``) keeps the loaded shell, and any
+        other reload loads the staged next shell. Every other check is
+        ``_weapon_ready``'s, so a destroyed gun is never predicted to recover.
+        """
+        if BotPlanner._weapon_ready(bot):
+            return True
+        state = bot.get("state") if isinstance(bot.get("state"), dict) else {}
+        reload_time = _number(state.get("reload_time"))
+        if (reload_time <= 0.0 or
+                reload_time - _number(age) > _number(horizon)):
+            return False
+        loaded = dict(state, ammo_reload_pending=False, reload_time=0.0)
+        if not state.get("ammo_magazine_started"):
+            # The magazine refills from the next shell's stock.
+            loaded["shell_index"] = state.get("next_shell_index")
+            loaded.pop("clip", None)
+        return BotPlanner._weapon_ready(dict(bot, state=loaded))
+
+    def _ready_before_next_planning(self, bot):
+        """Return whether this Bot's gun is loaded before the next planning."""
+        return self._weapon_ready_by(
+            bot, self._planning_interval,
+            self._state_ages.get(bot["id"], 0.0))
+
+    @staticmethod
     def _magazine_has_followup(bot):
         """Return whether an exposed magazine or burst still has a next shot."""
         state = bot.get("state") if isinstance(bot.get("state"), dict) else {}
@@ -2122,6 +2173,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         # sub-metre motion between two similar enemies flips the order every
         # server tick and repeatedly cancels the client's private A* search.
         for bot in bots:
+            observation = self._target_decisions[bot['id']]
             bot_candidates = sorted(
                 by_bot.get(bot["id"], ()), key=lambda value: value[0])
             previous = self._target_assignments.get(bot["id"])
@@ -2283,6 +2335,35 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             key = (contact.get("target_kind"), contact["id"])
             assigned[bot["id"]] = contact
             self._target_assignments[bot["id"]] = self._new_target_lease(bot, key, now)
+        # A gun loaded before the next planning is cleared to fire by this
+        # order, but only with the focus capacity current shooters left: its
+        # movement lease becomes a reservation of the same target while that
+        # target has room. Like a current shooter, artillery needs its lane.
+        upcoming = []
+        for bot in bots:
+            leased = assigned.get(bot["id"])
+            if (leased is None or not leased.get("movement_lease") or
+                    not self._ready_before_next_planning(bot)):
+                continue
+            key = (leased.get("target_kind"), leased["id"])
+            candidate = next((candidate for candidate in by_bot.get(
+                bot["id"], ()) if (candidate[2].get("target_kind"),
+                                   candidate[2]["id"]) == key), None)
+            if candidate is not None and bot["id"] in candidate[2].get(
+                    "shootable_by_bot_ids", ()):
+                upcoming.append(candidate[:4])
+        for (unused_sort_key, bot, contact, distance) in sorted(
+                upcoming, key=lambda value: value[0]):
+            key = (contact.get("target_kind"), contact["id"])
+            if self._focus_saturated(
+                    reservations, key, contact, distance):
+                self._target_decisions[bot['id']]['focus_refusals'].append(dict(
+                    target=key, distance=distance, health=contact.get('health'),
+                    limit=self._focus_limit(contact, distance),
+                    reservation=dict(reservations.get(key) or {}), stage='predicted_ready'))
+                continue
+            self._reserve_focus(reservations, key, bot, contact)
+            assigned[bot["id"]] = contact
         for bot in bots:
             if bot["id"] not in assigned:
                 self._target_assignments.pop(bot["id"], None)
@@ -2911,14 +2992,23 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                         fire_allowed=order['fire_allowed'])
 
     def _wait_place_occupied(self, bot_id, place, radius, height):
-        """Physical occupancy includes humans, with distinct identity domains."""
+        """Physical occupancy includes humans, with distinct identity domains.
+
+        A human without a collision shape has no collision body this round
+        and occupies no place, as on the worker.
+        """
         for body in getattr(self, '_wait_bodies', ()):
             if (body.get('parking_kind') == 'bot' and body.get('id') == bot_id or
                     body.get('world_pose') is not True):
                 continue
             shape = body.get('collision_shape')
-            other_radius = (math.hypot(shape[0], shape[1]) if shape else
-                _number(body.get('parking_radius'), math.hypot(3.5, 1.7)))
+            if shape:
+                other_radius = math.hypot(shape[0], shape[1])
+            elif body.get('parking_kind') == 'human':
+                continue
+            else:
+                # build_orders sets parking_radius on every Bot body.
+                other_radius = body['parking_radius']
             if (abs(_number(body.get('y')) - height) <= max(3.0, radius) and
                     math.hypot(place[0]-_number(body.get('x')),
                                place[1]-_number(body.get('z'))) < radius + other_radius + 0.5):
@@ -3407,8 +3497,15 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         order["target_kind"] = contact.get("target_kind")
         order["aim_position"] = dict(contact["position"])
         order["face_position"] = dict(contact["position"])
-        order["fire_allowed"] = bool(
-            fire_allowed and BotPlanner._weapon_ready(bot))
+        # The worker gets a new order only after the next planning, so a gun
+        # loaded before then is cleared to fire now. Permission is not a
+        # trigger: the worker's own reload gate stays the only gate that
+        # decides the moment of fire. A movement lease holds no focus
+        # capacity and keeps the current readiness.
+        ready = (BotPlanner._weapon_ready(bot)
+                 if contact.get("movement_lease")
+                 else self._ready_before_next_planning(bot))
+        order["fire_allowed"] = bool(fire_allowed and ready)
         # One engagement is one shell decision. Re-rolling per tick would
         # leave a Bot swapping rounds in front of the same tank.
         order["shell_index"] = BotPlanner._shell_index(

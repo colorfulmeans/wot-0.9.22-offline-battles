@@ -8,6 +8,7 @@ one-shot requests when a custom magazine is compressed into a short reload.
 """
 from __future__ import print_function
 import math
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 _MIN_CUE_SPACING = 0.06  # Cosmetic floor only; never clamps weapon fire rate.
 _MAX_CUES = 64
@@ -132,7 +133,7 @@ class ReplayReloadSound(object):
         self.counts['failed_sounds'] += 1
         if name not in self.errors:
             self.errors.add(name)
-            self._report('sound_error', event=name, error=str(error))
+            self._report('sound_error', event=name, error=_error_text(error))
 
     def _stop_lane(self):
         sound, self.lane = self.lane, None

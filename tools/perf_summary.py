@@ -26,6 +26,8 @@ _REPORT_LOGS = ('visible-client.log', 'hidden-worker.log')
 STAGES = ('house', 'sync', 'critical', 'drown', 'prewarm', 'transition', 'local',
           'outline', 'bots_update', 'bot_present', 'bot_events', 'spot', 'lock',
           'schedule', 'diag_emit')
+# The worker reports these as running totals that each round start zeroes.
+WORKER_TOTALS = ('control_steps', 'astar_budget_exhausted')
 WORKER_MAXIMA = (
     ('max_control_step_ms', 'max_control_step_ms'),
     ('control_debt_ms', 'control_debt_ms_max'),
@@ -86,6 +88,27 @@ def parse_windows(lines):
                 'stages_ms_avg_max', 'worker', 'projectile_avg_max',
                 'thread_cpu', 'details_ms_avg_max'):
             current[kind] = parse_fields(rest)
+    return windows
+
+
+def add_increments(windows):
+    """Give each window of one log its own share of the worker's running totals.
+
+    A window's share is its total less the latest earlier total of the same
+    round. The first total of a round counts from zero, and a total that
+    drops starts a new round, because only a reset lowers one.
+    """
+    round_id, previous = None, {}
+    for window in windows:
+        worker = window.get('worker') or {}
+        totals = dict((key, worker[key]) for key in WORKER_TOTALS
+                      if isinstance(worker.get(key), float))
+        if window['summary'].get('round') != round_id or any(
+                total < previous.get(key, 0.0) for key, total in totals.items()):
+            round_id, previous = window['summary'].get('round'), {}
+        window['increments'] = dict(
+            (key, total - previous.get(key, 0.0)) for key, total in totals.items())
+        previous.update(totals)
     return windows
 
 
@@ -190,15 +213,14 @@ def summarize_scene(windows):
             cpu_total += count
     result['thread_cpu_avg_ms'] = _round(cpu_weighted / cpu_total if cpu_total else None)
     workers = [window.get('worker') or {} for window in windows]
-    steps = _numbers(worker.get('control_steps') for worker in workers)
-    catchups = _numbers(worker.get('catchup') for worker in workers)
+    increments = [window.get('increments') or {} for window in windows]
+    steps = _numbers(increment.get('control_steps') for increment in increments)
     result['control_steps_per_s'] = _round(sum(steps) / seconds if steps and seconds else None, 2)
-    result['catchup_per_s'] = _round(sum(catchups) / seconds if catchups and seconds else None, 2)
     for key, name in WORKER_MAXIMA:
         result[name] = _round(_maximum(worker.get(key) for worker in workers))
     for key, name in WORKER_PAIR_MAXIMA:
         result[name] = _round(_maximum(_pair(worker, key, 1) for worker in workers))
-    exhausted = _numbers(worker.get('astar_budget_exhausted') for worker in workers)
+    exhausted = _numbers(increment.get('astar_budget_exhausted') for increment in increments)
     result['astar_budget_exhausted'] = sum(exhausted) if exhausted else None
     projectiles = [window.get('projectile_avg_max') or {} for window in windows]
     result['projectiles_active_max'] = _round(_maximum(_pair(p, 'active', 1) for p in projectiles))
@@ -213,7 +235,7 @@ def summarize(sources, labels=None, phase='live'):
     labels = labels or {}
     scenes = {}
     windows = [window for source in sources for lines in read_source(source)
-               for window in parse_windows(lines)]
+               for window in add_increments(parse_windows(lines))]
     for window in windows:
         summary = window['summary']
         if summary.get('phase') != phase:
@@ -272,9 +294,9 @@ def render(result):
             for unused, name in ranked)))
     worker_rows = [s for s in scenes if s['control_steps_per_s'] is not None]
     worker = _table(
-        ('scene', 'control steps/s', 'catch-ups/s', 'max step ms', 'sim caps/min',
+        ('scene', 'control steps/s', 'max step ms', 'sim caps/min',
          'A* pending max', 'A* budget exhausted', 'shot lane pending/oldest ms'),
-        [(s['label'], s['control_steps_per_s'], s['catchup_per_s'], s['max_control_step_ms'],
+        [(s['label'], s['control_steps_per_s'], s['max_control_step_ms'],
           s['sim_caps_per_min'], s['astar_pending_max'], s['astar_budget_exhausted'],
           '%s/%s' % (_cell(s['shot_lane_pending_max']), _cell(s['shot_lane_oldest_due_ms_max'])))
          for s in worker_rows])

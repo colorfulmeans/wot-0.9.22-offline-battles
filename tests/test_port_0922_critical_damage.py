@@ -1607,10 +1607,6 @@ class CriticalDamageTests(unittest.TestCase):
         self.bigworld.callback = lambda delay, function: scheduled.append(
             (delay, function))
         self.bigworld.cancelCallback = lambda handle: scheduled.clear()
-        panel = mock.Mock()
-        windows_manager = types.ModuleType('gui.WindowsManager')
-        windows_manager.g_windowsManager = types.SimpleNamespace(
-            battleWindow=types.SimpleNamespace(damagePanel=panel))
 
         for cause, terminal in (
                 ('drowning', critical_damage.apply_drowning),
@@ -1621,11 +1617,9 @@ class CriticalDamageTests(unittest.TestCase):
                 devices_hp={}, _destroyed_devices=set(), _crew_ko=set(),
                 is_on_fire=False)
             with mock.patch.dict(sys.modules, {
-                    'BigWorld': self.bigworld, 'Math': self.math,
-                    'gui.WindowsManager': windows_manager}):
+                    'BigWorld': self.bigworld, 'Math': self.math}):
                 terminal(vehicle)
             self.assertEqual([], scheduled, cause)
-            self.assertEqual([], panel.method_calls, cause)
             self.assertEqual(
                 set(critical_damage._OFFH_DEATH_DEVICES),
                 vehicle._destroyed_devices, cause)

@@ -49,6 +49,7 @@ from gui.mods.offline_lan_0922.entities.remote_vehicle import (
     reset_pose_animation_writes,
     vehicle_blast_probe_points_at_matrix)
 from gui.mods.offline_lan_0922.entities.runtime import EntityPropertyBuilder
+from gui.mods.offline_lan_0922.error_text import _ascii_text, _error_text
 from gui.mods.offline_lan_0922.projectile_manager import InFlightProjectiles
 from gui.mods.offline_lan_0922.projectile_runtime import (
     PROJECTILE_BROADPHASE_RADIUS, PROJECTILE_MAX_SUBSTEP_SECONDS, lerp3,
@@ -119,9 +120,31 @@ SIGHT_COLLISION_FILTER_SECONDS = 0.25
 SPACE_VISIBILITY_CHECK_SECONDS = 0.50
 OPTIONAL_WARNING_TEXT_LIMIT = 160
 DESTRUCTIBLE_UNAVAILABLE_REASON_LIMIT = 160
+# A Bot roster failure names the human whose vehicle profile could not be
+# built, or the Bot slots, and the error.
+BOT_ROSTER_FAILURE_TEXT_LIMIT = 160
+BOT_ROSTER_UNAVAILABLE = 'the Bot roster is not available in this client'
+
 
 class _LiveSpaceVisibilityPending(Exception):
     """The mapped native space has not reached BigWorld.spaces yet."""
+
+
+class BotRosterUnavailable(RuntimeError):
+    """This client could not prepare the round's Bot roster.
+
+    The message keeps a fixed prefix that the UI recognises. ``text`` is the
+    bounded failure text; ``player_id`` is the human whose vehicle profile
+    failed, or None when the failure was in the Bot slots.
+    """
+
+    def __init__(self, text=None, player_id=None):
+        message = BOT_ROSTER_UNAVAILABLE
+        if text:
+            message = '%s: %s' % (message, text)
+        RuntimeError.__init__(self, message)
+        self.text = text
+        self.player_id = player_id
 
 
 class _MutedShootingExtra(object):
@@ -1013,7 +1036,7 @@ class _FrameDiagnostics(object):
         bot_diagnostics = self._worker_runtime.get('bot_diagnostics') or {}
         lines.append(
             (prefix +
-             'worker control_steps=%s catchup=%s debt_callbacks=%s '
+             'worker control_steps=%s debt_callbacks=%s '
              'control_debt_ms=%s max_control_step_ms=%s '
              'astar_pending=%s astar_credit=%s astar_budget_remaining=%s '
              'astar_budget_exhausted=%s astar_completed=%s astar_failed=%s '
@@ -1022,7 +1045,6 @@ class _FrameDiagnostics(object):
              'shot_lane_completed_deferred=%s/%s '
              'pose_writes_skips=%s/%s aim_writes_skips=%s/%s\n') % (
                  control.get('control_steps'),
-                 control.get('catchup_callbacks'),
                  control.get('debt_callbacks'),
                  control.get('control_debt_ms'),
                  control.get('max_control_step_ms'),
@@ -1872,6 +1894,9 @@ class BattleRuntime(object):
         self.client = None
         self.state = 'idle'
         self.error = None
+        # This round's failure: code, player and detail, decided once in
+        # _fail for battle_failed and the hidden worker's leave frame.
+        self.failure_record = None
         self._generation = 0
         self._callback_id = None
         self._ammo_callback_id = None
@@ -1888,6 +1913,7 @@ class BattleRuntime(object):
         self._damage_info_failure_reported = False
         self._optional_failures_reported = set()
         self._disabled_optional_features = set()
+        self._skipped_observation_reasons = set()
         self._team_chat_initialized = False
         self._avatar = None
         self._binding = None
@@ -1921,11 +1947,9 @@ class BattleRuntime(object):
         self._worker_probe_bot_count = 0
         self._worker_probe_simulation_caps = 0
         self._worker_probe_control_steps = 0
-        self._worker_probe_catchup_callbacks = 0
         self._worker_probe_control_debt_callbacks = 0
         self._worker_probe_max_control_step = 0.0
         self._worker_probe_control_debt = 0.0
-        self._worker_probe_max_control_debt = 0.0
         self._worker_probe_astar_budget_exhausted = 0
         self._worker_probe_astar_max_pending = 0
         self._authority_pose_writes = 0
@@ -2144,6 +2168,8 @@ class BattleRuntime(object):
         self._spawn_overlap_done = set()
         self._spawn_overlap_retry = {}
         self._bot_vehicle_assignments = {}
+        # (bounded text, player id) of the last Bot roster failure.
+        self._bot_roster_failure = None
         self._spawn_cache = {}
         self._rules_state = {'bases': {}}
         self._ready_sent = False
@@ -2316,11 +2342,9 @@ class BattleRuntime(object):
         self._worker_probe_bot_count = 0
         self._worker_probe_simulation_caps = 0
         self._worker_probe_control_steps = 0
-        self._worker_probe_catchup_callbacks = 0
         self._worker_probe_control_debt_callbacks = 0
         self._worker_probe_max_control_step = 0.0
         self._worker_probe_control_debt = 0.0
-        self._worker_probe_max_control_debt = 0.0
         self._worker_probe_astar_budget_exhausted = 0
         self._worker_probe_astar_max_pending = 0
         self._authority_pose_writes = 0
@@ -2349,6 +2373,7 @@ class BattleRuntime(object):
         self._damage_info_failure_reported = False
         self._optional_failures_reported = set()
         self._disabled_optional_features = set()
+        self._skipped_observation_reasons = set()
         self._team_chat_initialized = False
         self._sixth_sense = None
         self._has_sixth_sense = False
@@ -2614,6 +2639,7 @@ class BattleRuntime(object):
         self._vehicle_ready_deadline = 0.0
         self.state = 'creating_map'
         self.error = None
+        self.failure_record = None
         try:
             arena_type = self._standard_arena(self._config.get('map'))
             if arena_type is None:
@@ -3194,11 +3220,7 @@ class BattleRuntime(object):
     @staticmethod
     def _bounded_failure_reason(error, limit=OPTIONAL_WARNING_TEXT_LIMIT):
         """Return one single-line diagnostic safe for logs and the wire."""
-        try:
-            message = str(error)
-        except Exception:
-            message = error.__class__.__name__
-        message = ' '.join(message.split())
+        message = ' '.join(_error_text(error).split())
         if not message:
             message = error.__class__.__name__
         return message[:max(1, int(limit))]
@@ -3303,7 +3325,7 @@ class BattleRuntime(object):
                 except Exception as cleanup_error:
                     error = RuntimeError(
                         '%s; disable cleanup failed: %s' % (
-                            error, cleanup_error))
+                            _error_text(error), _error_text(cleanup_error)))
             self._warn_optional_failure(feature, error, disable=disable)
             return False
 
@@ -3485,7 +3507,7 @@ class BattleRuntime(object):
             except Exception as error:
                 raise RuntimeError(
                     'the mounted vehicle descriptor is unreadable: %s' %
-                    error)
+                    _error_text(error))
         if not self._worker_mode:
             raise RuntimeError(
                 'the mounted vehicle descriptor does not match %s' %
@@ -3553,8 +3575,8 @@ class BattleRuntime(object):
             # Every Bot slot needs its own vehicle; no slot borrows the
             # player's vehicle when the roster cannot be prepared.
             if not self._prepare_bot_vehicle_assignments(descriptor):
-                raise RuntimeError(
-                    'the Bot roster is not available in this client')
+                text, player_id = self._bot_roster_failure or (None, None)
+                raise BotRosterUnavailable(text, player_id)
             self._prepare_spawn_assignments()
             position, yaw = self._state_world_pose(local)
             self._local_position = position
@@ -4848,7 +4870,7 @@ class BattleRuntime(object):
             return prepared
         raise RuntimeError(
             '#1513 vehicle %r has no loadable substitute: %s' %
-            (vehicle_name, failure))
+            (vehicle_name, _error_text(failure)))
 
     def _resolve_bot_fitted_descriptor(self, vehicle, tier, crew_level=None,
                                        restored=None, overrides=None):
@@ -4895,7 +4917,7 @@ class BattleRuntime(object):
         except Exception as error:
             raise RuntimeError(
                 'player mounted vehicle descriptor is unreadable: %s' %
-                error)
+                _error_text(error))
         expected = str(state.get('vehicle') or '')
         actual = str(getattr(descriptor.type, 'name', '') or '')
         if not expected or actual != expected:
@@ -5085,7 +5107,7 @@ class BattleRuntime(object):
         self._unusable_vehicles_reported.add(vehicle_name)
         sys.stdout.write(
             '[Offline LAN 0.9.22] vehicle %s cannot be loaded, substituting: '
-            '%s\n' % (vehicle_name, error))
+            '%s\n' % (vehicle_name, _error_text(error)))
 
     def _select_bot_vehicle(self, raw):
         return self._bot_vehicle_assignments[
@@ -5132,6 +5154,10 @@ class BattleRuntime(object):
         visible client pre-load different tanks before the canonical manifest
         arrives and the real line-up is loaded again during the countdown.
         """
+        # A failure while one human's vehicle profile is built names that
+        # player; any other failure is in the Bot slots.
+        human = None
+        self._bot_roster_failure = None
         try:
             planning_descriptor = player_descriptor
             server_players = []
@@ -5153,6 +5179,7 @@ class BattleRuntime(object):
                 # client a different speculative roster in a mixed-tier room.
                 anchor_id, anchor = server_players[0]
                 vehicle_name = anchor.get('vehicle')
+                human = (anchor_id, vehicle_name)
                 if vehicle_name and not (
                         not self._worker_mode and
                         anchor_id == getattr(
@@ -5162,6 +5189,7 @@ class BattleRuntime(object):
             player_profile = self._vehicle_profile(
                 planning_descriptor.type)
             tier = int(player_profile['level'])
+            human = None
             tier_mode = bot_lineup.normalize_bot_tier_mode(
                 self._start_message.get('bot_tier_mode'))
             excluded_names = set(
@@ -5181,7 +5209,9 @@ class BattleRuntime(object):
                     tier, candidate['level'], tier_mode)
             ]
             if not candidates:
-                return False
+                raise ValueError(
+                    'No eligible vehicle fits Bot tier mode %s at tier %d' %
+                    (tier_mode, tier))
             automatic_candidates = [candidate for candidate in candidates
                                     if candidate['name'] not in excluded_names]
             if automatic_candidates:
@@ -5232,6 +5262,7 @@ class BattleRuntime(object):
                             continue
                     except (TypeError, ValueError, OverflowError):
                         continue
+                human = (raw.get('id'), raw.get('vehicle'))
                 team = int(raw.get('team', 0) or 0)
                 if team not in humans_by_team:
                     continue
@@ -5243,6 +5274,7 @@ class BattleRuntime(object):
                         raw.get('vehicle'))
                 humans_by_team[team].append(
                     self._vehicle_profile(descriptor.type))
+            human = None
             if not humans_by_team[1] and not humans_by_team[2]:
                 team = int(getattr(self.client, 'team', 1) or 1)
                 humans_by_team[1 if team != 2 else 2].append(player_profile)
@@ -5389,41 +5421,53 @@ class BattleRuntime(object):
                         entry['name']
             allowed_names = set(
                 candidate['name'] for candidate in all_candidates)
+            # Each check raises into the handler below, which logs and
+            # records the reason for the Bot slots.
             for raw in self._start_message.get('bot_lineup') or ():
-                if not isinstance(raw, dict):
-                    self._bot_vehicle_assignments = {}
-                    return False
                 try:
                     team = int(raw.get('team'))
                     slot = int(raw.get('slot'))
                 except (TypeError, ValueError, OverflowError):
-                    self._bot_vehicle_assignments = {}
-                    return False
+                    raise ValueError(
+                        'Bot lineup row has no integer team and slot: '
+                        'team %.32s, slot %.32s' % (
+                            _ascii_text(raw.get('team')),
+                            _ascii_text(raw.get('slot'))))
                 vehicle = raw.get('vehicle')
                 if team not in (1, 2) or not 0 <= slot < 15:
-                    self._bot_vehicle_assignments = {}
-                    return False
+                    raise ValueError(
+                        'Bot lineup row is outside teams 1-2 and slots '
+                        '0-14: team %d, slot %d' % (team, slot))
                 if vehicle is None:
                     # A slot that pins only its Bot skill tier keeps the
                     # generated vehicle; the worker reads that tier directly.
                     continue
                 if vehicle not in allowed_names:
-                    self._bot_vehicle_assignments = {}
-                    return False
+                    raise ValueError(
+                        'Bot lineup vehicle %.64s for team %d, slot %d is '
+                        'not eligible' % (_ascii_text(vehicle), team, slot))
                 if (team, slot) in bot_slots:
                     assignments[(team, slot)] = vehicle
-            if set(assignments) != bot_slots:
-                self._bot_vehicle_assignments = {}
-                return False
             self._bot_vehicle_assignments = assignments
             return True
         except Exception as error:
             # Keep the actual preparation error instead of misreporting an
             # adapter failure as a missing vehicle in the client's catalog.
-            sys.stdout.write(
-                '[Offline LAN 0.9.22] Bot roster preparation failed: %s: %s\n' %
-                (type(error).__name__, error))
+            if human is None:
+                where, failed_player_id = 'the Bot slots', None
+            else:
+                where = 'player %s (vehicle %s)' % (
+                    _ascii_text(human[0]), _ascii_text(human[1]))
+                failed_player_id = lan_protocol._exact_int(human[0])
+            cause = _error_text(error, with_type=True)
+            self._bot_roster_failure = (
+                ('%s: %s' % (where, cause))[:BOT_ROSTER_FAILURE_TEXT_LIMIT],
+                failed_player_id)
             self._bot_vehicle_assignments = {}
+            sys.stdout.write(
+                '[Offline LAN 0.9.22] Bot roster preparation failed for '
+                '%s: %s\n' % (where, cause))
+            sys.stdout.write(traceback.format_exc())
             return False
 
     def _prepare_spawn_assignments(self):
@@ -6153,7 +6197,7 @@ class BattleRuntime(object):
                     self._vector((x, minimum_y, z)), ground_filter)
             except Exception as error:
                 raise RuntimeError(
-                    'native suspension ground query failed: %s' % error)
+                    'native suspension ground query failed: %s' % _error_text(error))
             if hit is None:
                 return None
             try:
@@ -6168,7 +6212,7 @@ class BattleRuntime(object):
             except (AttributeError, IndexError, TypeError, ValueError,
                     OverflowError) as error:
                 raise RuntimeError(
-                    'native suspension ground hit is malformed: %s' % error)
+                    'native suspension ground hit is malformed: %s' % _error_text(error))
             if (math.isnan(height) or math.isinf(height) or
                     math.isnan(normal_length) or math.isinf(normal_length) or
                     normal_length <= 0.000001):
@@ -6760,7 +6804,7 @@ class BattleRuntime(object):
         except Exception as error:
             if receipt is not None:
                 receipt.update(reason='native_water_exception',
-                    error=type(error).__name__ + ': ' + str(error)[:240])
+                    error=type(error).__name__ + ': ' + _error_text(error)[:240])
             return -1.0
         if receipt is not None:
             receipt.update(raw_distance=value, reason='no_water_hit' if value is None or value < 0.0 else 'water_hit')
@@ -6803,7 +6847,7 @@ class BattleRuntime(object):
                 OverflowError, RuntimeError) as error:
             if receipt is not None:
                 receipt.update(body_source='input_pose_body_error',
-                    body_error=type(error).__name__ + ': ' + str(error)[:240])
+                    body_error=type(error).__name__ + ': ' + _error_text(error)[:240])
             # Native model refreshes may temporarily withdraw a provider.
             # The existing copied pose remains valid; no new pose is guessed.
             return fallback
@@ -6862,7 +6906,7 @@ class BattleRuntime(object):
                 receipt['geometry'] = dict(bbox=[list(bbox[0]), list(bbox[1])] if bbox else None,
                                            hull_mount=list(mount))
             except (AttributeError, TypeError, IndexError, ValueError) as error:
-                receipt['geometry_error'] = type(error).__name__ + ': ' + str(error)[:240]
+                receipt['geometry_error'] = type(error).__name__ + ': ' + _error_text(error)[:240]
         if sample is None:
             if receipt is not None:
                 receipt['reason'] = 'hull_geometry_unavailable'
@@ -7082,7 +7126,7 @@ class BattleRuntime(object):
                     critical = critical_damage.propose_drowning(entity)
                 except Exception as error:
                     critical = None
-                    proposal_error = type(error).__name__ + ': ' + str(error)[:240]
+                    proposal_error = type(error).__name__ + ': ' + _error_text(error)[:240]
                 proposal_status = ('ready' if isinstance(critical, dict) else
                                    'exception' if proposal_error else 'no_transition')
                 if isinstance(critical, dict):
@@ -7101,7 +7145,7 @@ class BattleRuntime(object):
             sent = sender(observations, sequence)
         except Exception as error:
             self._log_drowning('publish', None, now, 'send_exception', sample_seq=sequence,
-                error=type(error).__name__ + ': ' + str(error)[:240], sent=False)
+                error=type(error).__name__ + ': ' + _error_text(error)[:240], sent=False)
             raise
         self._log_drowning('publish', None, now, 'batch_sent' if sent else 'batch_not_sent',
             sample_seq=sequence, sent=bool(sent),
@@ -7745,7 +7789,7 @@ class BattleRuntime(object):
 
     def _report_local_engine_audio(self, available, error=None):
         """Publish one line per distinct player engine-audio motion outcome."""
-        record = (bool(available), None if error is None else str(error))
+        record = (bool(available), None if error is None else _error_text(error))
         if record == self._local_engine_audio_report:
             return False
         self._local_engine_audio_report = record
@@ -7810,7 +7854,7 @@ class BattleRuntime(object):
 
     def _report_local_body_swinging(self, available, error=None):
         """Publish one line per distinct player body-swinging outcome."""
-        record = (bool(available), None if error is None else str(error))
+        record = (bool(available), None if error is None else _error_text(error))
         if record == self._local_swinging_report:
             return False
         self._local_swinging_report = record
@@ -7884,14 +7928,14 @@ class BattleRuntime(object):
                     setattr(swinging, name, value)
                 except Exception as rollback_error:
                     rollback_errors.append('%s: %s' % (
-                        name, rollback_error))
+                        name, _error_text(rollback_error)))
             if rollback_errors:
                 # Preserve the exact owner and stock values so teardown can
                 # retry after a transient native setter failure.
                 self._local_swinging_animator = swinging
                 self._local_swinging_restore = restore
                 error = RuntimeError('%s; rollback failed: %s' % (
-                    error, '; '.join(rollback_errors)))
+                    _error_text(error), '; '.join(rollback_errors)))
             else:
                 self._local_swinging_animator = None
                 self._local_swinging_restore = None
@@ -8040,7 +8084,7 @@ class BattleRuntime(object):
             # the animator that the player is actively evaluating.
             sys.stdout.write(
                 '[Offline LAN 0.9.22] SWING_FRAME event=%d error=%r\n' % (
-                    probe.get('event', 0), str(error)))
+                    probe.get('event', 0), _error_text(error)))
             self._local_swinging_probe = None
             return False
 
@@ -8869,7 +8913,7 @@ class BattleRuntime(object):
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the garage outfit is unavailable: %s\n'
-                % error)
+                % _error_text(error))
             return ''
 
     def _arena_outfit_season(self):
@@ -11124,7 +11168,7 @@ class BattleRuntime(object):
             # ``_present_combat_hit`` owns the fatal shell-descriptor contract
             # for a shot and runs first.  Losing the log's shell column must
             # never also cost the canonical damage, ribbon and counter events.
-            self._report_feedback_shell_failure(str(error))
+            self._report_feedback_shell_failure(_error_text(error))
             return none_shell, False
         # #1513 ``Shell.kind`` is a property over ``Shell.type.name``; the
         # copied law reads the same two shapes.
@@ -15618,11 +15662,8 @@ class BattleRuntime(object):
             if meta is not None:
                 meta['terminal_failure_boundary'] = \
                     'projectile_chord_exception'
-                try:
-                    meta['terminal_failure_error'] = '%s: %s' % (
-                        error.__class__.__name__, error)
-                except Exception:
-                    meta['terminal_failure_error'] = '<unprintable>'
+                meta['terminal_failure_error'] = _error_text(
+                    error, with_type=True)
             raise
 
     def _projectile_chord_impl(self, state, start, end,
@@ -17089,11 +17130,9 @@ class BattleRuntime(object):
                 return False
             reported.add(signature)
             boundary = meta.get('terminal_failure_boundary')
-            try:
-                detail = (error if isinstance(error, _STRING_TYPES) else
-                          repr(error) if error is not None else 'none')
-            except Exception:
-                detail = '<unprintable>'
+            detail = (error if isinstance(error, _STRING_TYPES) else
+                      _error_text(error, with_type=True) if error is not None
+                      else 'none')
             detail = detail.replace('\r', ' ').replace('\n', ' ')[:160]
             elapsed_ms = int(round(max(
                 0.0, _number(state.get('elapsed'))) * 1000.0))
@@ -17104,8 +17143,8 @@ class BattleRuntime(object):
                 % (meta.get('projectile_id'), stage, reason, boundary,
                    elapsed_ms, detail))
         except Exception:
-            # Diagnostics are best effort. A broken stdout stream or malformed
-            # exception representation must not become another lost terminal.
+            # Diagnostics are best effort. A broken stdout stream must not
+            # become another lost terminal.
             return False
         return True
 
@@ -18146,8 +18185,6 @@ class BattleRuntime(object):
         max_control_step = bots._last_update_max_control_step
         debt = max(0.0, bots._accumulator)
         self._worker_probe_control_debt = debt
-        self._worker_probe_max_control_debt = max(
-            self._worker_probe_max_control_debt, debt)
         if advanced > 0:
             if control_steps <= 0:
                 control_steps = 1
@@ -18155,9 +18192,10 @@ class BattleRuntime(object):
             self._worker_probe_max_control_step = max(
                 self._worker_probe_max_control_step, max_control_step)
             control_seconds = bots._control_seconds
-            if (control_steps > 1 or
-                    advanced / 1000000.0 > control_seconds + 1.0e-9):
-                self._worker_probe_catchup_callbacks += 1
+            # Banked time reaches a control period only when the update
+            # yielded at its callback deadline or a catch-up continuation
+            # stopped at the end of the callback that yielded. Any other
+            # update that advances ends with less than one period banked.
             if debt + 1.0e-9 >= control_seconds > 0.0:
                 self._worker_probe_control_debt_callbacks += 1
         navigator = bots.navigator
@@ -18192,13 +18230,10 @@ class BattleRuntime(object):
 
         return {
             'control_steps': self._worker_probe_control_steps,
-            'catchup_callbacks': self._worker_probe_catchup_callbacks,
             'debt_callbacks': self._worker_probe_control_debt_callbacks,
             'max_control_step_ms': (
                 self._worker_probe_max_control_step * 1000.0),
             'control_debt_ms': self._worker_probe_control_debt * 1000.0,
-            'max_control_debt_ms': (
-                self._worker_probe_max_control_debt * 1000.0),
             'astar_pending': pending,
             'astar_credit': finite_attribute('search_credit'),
             'astar_budget_remaining': finite_attribute('search_frame_budget'),
@@ -19329,7 +19364,7 @@ class BattleRuntime(object):
                 except Exception as error:
                     # A diagnostic failure never changes motion or the native
                     # collision verdict that has already been applied.
-                    trace['material_probe_error'] = str(error)
+                    trace['material_probe_error'] = _error_text(error)
             native_evidence = (None if self._destructibles is None else
                 self._destructibles.native_contact_evidence)
             if native_evidence is not None and all(key in trace for key in (
@@ -19339,7 +19374,7 @@ class BattleRuntime(object):
                         self._avatar.spaceID, self._vector(trace['ray_start']),
                         self._vector(trace['ray_end']), self._vector(trace['hit']))
                 except Exception as error:
-                    trace['native_contact_evidence_error'] = str(error)
+                    trace['native_contact_evidence_error'] = _error_text(error)
             trace['motion_skip_flags'] = VEHICLE_SKIP_FLAGS
             trace['spring_columns'] = (
                 'x,z,minimum,maximum,direct,support,flat_maximum,layers,patch_local_offset')
@@ -19494,7 +19529,7 @@ class BattleRuntime(object):
             if not self._local_hydraulic_motion_report_failed:
                 self._local_hydraulic_motion_report_failed = True
                 try:
-                    sys.stdout.write('[Offline LAN 0.9.22] hydraulic motion report failed: %s\n' % error)
+                    sys.stdout.write('[Offline LAN 0.9.22] hydraulic motion report failed: %s\n' % _error_text(error))
                 except Exception:
                     pass
 
@@ -19674,13 +19709,90 @@ class BattleRuntime(object):
         self._outline_blocked = True
         return True
 
+    @staticmethod
+    def _spot_seconds(value):
+        """Return (None, seconds), or (reason, None) for a bad memory time."""
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 'unreadable', None
+        if math.isnan(seconds) or math.isinf(seconds):
+            return 'not finite', None
+        if seconds < 0.0 or seconds > spotting.MAX_SPOT_MEMORY_SECONDS:
+            return 'out of range', None
+        return None, seconds
+
+    @classmethod
+    def _contact_spot_time(cls, contact):
+        """Return (None, time_left), or (reason, None) for a bad time."""
+        reason, time_left = cls._spot_seconds(contact.get('time_left'))
+        if (reason is None and
+                bool(contact.get('visible')) != (time_left > 0.0)):
+            return 'inconsistent with visible', None
+        return reason, time_left
+
+    @staticmethod
+    def _wire_int(value):
+        """Return (None, value), or ('unreadable', None) for a bad integer."""
+        try:
+            return None, int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 'unreadable', None
+
+    def _report_skipped_observation(self, source, subject, field, reason,
+                                    values, rows):
+        """Log the first skip for each kind of row, field and reason.
+
+        ``values`` holds (name, wire value) pairs for the log; ``rows`` names
+        the kind of row or contact that was skipped.
+        """
+        key = (source, rows, field, reason)
+        if key in self._skipped_observation_reasons:
+            return False
+        self._skipped_observation_reasons.add(key)
+        detail = ', '.join(
+            '%s=%s' % (name, ' '.join(repr(value).split())[:40])
+            for name, value in values)
+        sys.stdout.write(
+            '[Offline LAN 0.9.22] %s skipped %s: its %s is %s (%s); later %s '
+            'skipped for this reason are not logged this round\n' % (
+                source, subject, field, reason, detail, rows))
+        return True
+
+    def _radio_recipient_time(self, recipients, local_id, kind, target_id):
+        """Return the local player's radio time; skip a bad recipient row."""
+        time_left = 0.0
+        for row in recipients:
+            if row.get('kind') != 'human':
+                continue
+            reason, recipient_id = self._wire_int(row.get('id', 0))
+            field, values = 'id', (('id', row.get('id')),)
+            if reason is None:
+                if recipient_id != local_id:
+                    continue
+                reason, seconds = self._spot_seconds(row.get('time_left', 0.0))
+                field = 'spot memory time'
+                values = (('time_left', row.get('time_left')),)
+            if reason is not None:
+                self._report_skipped_observation(
+                    'team observation',
+                    'a radio recipient row of the contact for %s %d' % (
+                        kind, target_id),
+                    field, reason, values, 'radio recipient rows')
+                continue
+            time_left = max(time_left, seconds)
+        return time_left
+
     def _apply_team_observation(self, message, now):
         """Apply server-validated team radio spotting to presentation.
 
         The hidden worker performs native LOS for both bot and player
         observers; the server validates and relays one canonical team view
         here.  The worker owns the relative visibility clock, while the local
-        565 m presentation AOI remains stock client behaviour.
+        565 m presentation AOI remains stock client behaviour.  A radio row
+        or contact with a bad id, observing team or spot memory time is
+        skipped like a contact without radio recipients; the rest of the
+        snapshot still applies.
         """
         if message.get('type') != 'bot_observation' or self.client is None:
             return False
@@ -19688,44 +19800,67 @@ class BattleRuntime(object):
         now = float(now)
         deadlines = {}
         local_id = int(self.client.player_id)
+        skip = self._report_skipped_observation
         self._radio_ally_contacts = set()
         for row in message.get('radio_links') or ():
-            if row.get('kind') == 'human' and int(row.get('id', 0)) == local_id:
-                self._radio_ally_contacts.update(
+            if row.get('kind') != 'human':
+                continue
+            reason, row_id = self._wire_int(row.get('id', 0))
+            if reason is not None:
+                skip('team observation', 'a radio link row', 'id', reason,
+                     (('id', row.get('id')),), 'radio link rows')
+                continue
+            if row_id != local_id:
+                continue
+            for ally in row.get('allies') or ():
+                reason, ally_id = self._wire_int(ally.get('id', 0))
+                if reason is not None:
+                    skip('team observation',
+                         'an ally row of the radio link for player %d' %
+                         local_id, 'id', reason, (('id', ally.get('id')),),
+                         'ally rows')
+                    continue
+                self._radio_ally_contacts.add(
                     ('player' if ally.get('kind') == 'human' else 'bot',
-                     int(ally.get('id', 0))) for ally in row.get('allies') or ())
+                     ally_id))
         local_record = self._records.get('player:%s' % local_id) or {}
         spectating = not (local_record.get('state') or {}).get('alive', True)
         for contact in message.get('contacts') or ():
-            if (not isinstance(contact, dict) or
-                    int(contact.get('observing_team', 0)) != local_team):
+            if not isinstance(contact, dict):
+                continue
+            reason, observing_team = self._wire_int(
+                contact.get('observing_team', 0))
+            if reason is not None:
+                skip('team observation', 'a contact', 'observing team',
+                     reason, (('observing_team',
+                               contact.get('observing_team')),), 'contacts')
+                continue
+            if observing_team != local_team:
                 continue
             kind = contact.get('target_kind')
             record_kind = 'player' if kind == 'human' else kind
             if record_kind not in ('player', 'bot'):
                 continue
-            try:
-                target_id = int(contact.get('target_id'))
-            except (TypeError, ValueError):
+            reason, target_id = self._wire_int(contact.get('target_id'))
+            if reason is not None:
+                skip('team observation', 'a contact', 'target id', reason,
+                     (('target_id', contact.get('target_id')),), 'contacts')
                 continue
-            try:
-                time_left = float(contact.get('time_left'))
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError('team spot memory time is invalid')
-            if (math.isnan(time_left) or math.isinf(time_left) or
-                    time_left < 0.0 or
-                    time_left > spotting.MAX_SPOT_MEMORY_SECONDS or
-                    bool(contact.get('visible')) != (time_left > 0.0)):
-                raise ValueError('team spot memory time is invalid')
+            reason, time_left = self._contact_spot_time(contact)
+            if reason is not None:
+                skip('team observation',
+                     'the contact for %s %d' % (record_kind, target_id),
+                     'spot memory time', reason,
+                     (('time_left', contact.get('time_left')),
+                      ('visible', bool(contact.get('visible')))), 'contacts')
+                continue
             if not spectating:
                 recipients = contact.get('radio_recipients')
                 if not isinstance(recipients, list):
                     # The server relays every contact with its recipients.
                     continue
-                time_left = max([float(row.get('time_left', 0.0))
-                    for row in recipients
-                    if row.get('kind') == 'human' and
-                    int(row.get('id', 0)) == local_id] or [0.0])
+                time_left = self._radio_recipient_time(
+                    recipients, local_id, record_kind, target_id)
             deadlines[(record_kind, target_id)] = now + time_left
 
         # This is a complete worker-owned relative snapshot.  Replace its
@@ -19764,19 +19899,41 @@ class BattleRuntime(object):
         return changed
 
     def _observe_local_vehicle(self, message, now):
-        """Feed authority visibility into the native #1513 Sixth Sense HUD."""
+        """Feed authority visibility into the native #1513 Sixth Sense HUD.
+
+        A contact with a bad target id or observing team is skipped.
+        """
         if (self._sixth_sense is None or
                 message.get('type') != 'bot_observation'):
             return False
         local_id = int(self.client.player_id)
         local_team = int(self.client.team)
-        visible = any(
-            contact.get('target_kind') == 'human' and
-            int(contact.get('target_id', -1)) == local_id and
-            int(contact.get('observing_team', 0)) != local_team and
-            bool(contact.get('fresh'))
-            for contact in (message.get('contacts') or ())
-            if isinstance(contact, dict))
+        visible = False
+        for contact in message.get('contacts') or ():
+            if (not isinstance(contact, dict) or
+                    contact.get('target_kind') != 'human'):
+                continue
+            reason, target_id = self._wire_int(contact.get('target_id', -1))
+            if reason is not None:
+                self._report_skipped_observation(
+                    'Sixth Sense observation', 'a contact', 'target id',
+                    reason, (('target_id', contact.get('target_id')),),
+                    'contacts')
+                continue
+            if target_id != local_id:
+                continue
+            reason, observing_team = self._wire_int(
+                contact.get('observing_team', 0))
+            if reason is not None:
+                self._report_skipped_observation(
+                    'Sixth Sense observation',
+                    'the contact for player %d' % local_id, 'observing team',
+                    reason, (('observing_team',
+                              contact.get('observing_team')),), 'contacts')
+                continue
+            if observing_team != local_team and bool(contact.get('fresh')):
+                visible = True
+                break
         self._sixth_sense.observe(visible, now)
         return visible
 
@@ -20025,7 +20182,7 @@ class BattleRuntime(object):
                 self._local_tree_diagnostic_error = True
                 try:
                     sys.stdout.write('[Offline LAN 0.9.22] LOCAL TREE '
-                                     'diagnostic_error=%s\n' % error)
+                                     'diagnostic_error=%s\n' % _error_text(error))
                 except Exception:
                     pass
 
@@ -23507,7 +23664,7 @@ class BattleRuntime(object):
                 self._local_suspension_support_vertical_speed = 0.0
                 self._local_suspension_support_gradient = None
                 self._report_local_suspension_trial(
-                    'inactive: %s' % (error,))
+                    'inactive: %s' % (_error_text(error),))
                 self._warn_optional_failure(
                     'ten-spring suspension trial', error)
                 return None
@@ -23558,7 +23715,7 @@ class BattleRuntime(object):
         self._local_pseudo_ground_memory = None
         self._local_suspension_support_vertical_speed = 0.0
         self._local_suspension_support_gradient = None
-        self._report_local_suspension_trial('retired: %s' % (error,))
+        self._report_local_suspension_trial('retired: %s' % (_error_text(error),))
         self._warn_optional_failure('ten-spring suspension trial', error)
 
     def _local_suspension_ground_samples(
@@ -25625,7 +25782,7 @@ class BattleRuntime(object):
                     self._warn_optional_failure(
                         'bot pose %s' % bot_id,
                         RuntimeError('entity=%s position=%r rotation=%r: %s' % (
-                            engine_id, tuple(position), rotation, error)),
+                            engine_id, tuple(position), rotation, _error_text(error))),
                         disable=False)
                 else:
                     record['_authority_pose_signature'] = pose_signature
@@ -25649,7 +25806,7 @@ class BattleRuntime(object):
                     self._warn_optional_failure(
                         'bot aim %s' % bot_id,
                         RuntimeError('entity=%s aim=(%r, %r, %r): %s' % (
-                            engine_id, yaw, aim_yaw, gun_pitch, error)),
+                            engine_id, yaw, aim_yaw, gun_pitch, _error_text(error))),
                         disable=False)
                 else:
                     record['_authority_aim_signature'] = aim_signature
@@ -30105,7 +30262,7 @@ class BattleRuntime(object):
             # Python failures remain visible in the client log.
             sys.stdout.write(
                 '[Offline LAN 0.9.22] leave presentation cleanup failed: '
-                '%s\n' % error)
+                '%s\n' % _error_text(error))
 
         def leave_after_mailbox_returns():
             if (generation == self._generation and
@@ -30209,20 +30366,20 @@ class BattleRuntime(object):
                 # call g_appLoader separately or duplicate it.
                 self._runtime.compatibility.restore_lobby_account()
             except Exception as error:
-                restore_error = 'lobby restore failed: %s' % error
+                restore_error = 'lobby restore failed: %s' % _error_text(error)
                 if self.error:
                     self.error = '%s; %s' % (self.error, restore_error)
                 else:
                     self.error = restore_error
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] deferred lobby restore failed: '
-                    '%s\n' % error)
+                    '%s\n' % _error_text(error))
                 try:
                     self._runtime.compatibility.disconnect()
                 except Exception as disconnect_error:
                     sys.stdout.write(
                         '[Offline LAN 0.9.22] offline disconnect after lobby '
-                        'restore failure failed: %s\n' % disconnect_error)
+                        'restore failure failed: %s\n' % _error_text(disconnect_error))
             else:
                 lobby_restored = True
                 sys.stdout.write(
@@ -30241,7 +30398,7 @@ class BattleRuntime(object):
                     # must never escape into BigWorld's callback dispatcher.
                     sys.stdout.write(
                         '[Offline LAN 0.9.22] deferred lobby completion '
-                        'failed: %s\n' % error)
+                        'failed: %s\n' % _error_text(error))
 
         try:
             callback_id = self._runtime.bigworld.callback(
@@ -30591,11 +30748,9 @@ class BattleRuntime(object):
         self._worker_probe_bot_count = 0
         self._worker_probe_simulation_caps = 0
         self._worker_probe_control_steps = 0
-        self._worker_probe_catchup_callbacks = 0
         self._worker_probe_control_debt_callbacks = 0
         self._worker_probe_max_control_step = 0.0
         self._worker_probe_control_debt = 0.0
-        self._worker_probe_max_control_debt = 0.0
         self._worker_probe_astar_budget_exhausted = 0
         self._worker_probe_astar_max_pending = 0
         self._authority_pose_writes = 0
@@ -30877,7 +31032,8 @@ class BattleRuntime(object):
         active_traceback = None
         if sys.exc_info()[0] is not None:
             active_traceback = traceback.format_exc()
-        self.error = str(error)
+        self.error = _error_text(error)
+        self.failure_record = self._classify_failure(error)
         self._generation += 1
         self._cancel_callbacks()
         self._retain_native_teardown_owners()
@@ -30887,7 +31043,7 @@ class BattleRuntime(object):
         except Exception as cleanup_failure:
             cleanup_error = cleanup_failure
             self.error = '%s; cleanup failed: %s' % (
-                self.error, cleanup_failure)
+                self.error, _error_text(cleanup_failure))
         self.state = 'failed'
         if self._replay_mode:
             # This disposable process must not construct a fresh Account,
@@ -30906,7 +31062,7 @@ class BattleRuntime(object):
                 return
             except Exception as schedule_failure:
                 self.error = '%s; lobby restore scheduling failed: %s' % (
-                    self.error, schedule_failure)
+                    self.error, _error_text(schedule_failure))
         self._retired_native_owners = []
         # A failed cleanup/schedule cannot remain LOGGED_ON without a valid
         # Account or Avatar.  LANSession owns only its socket/picker and must
@@ -30915,17 +31071,38 @@ class BattleRuntime(object):
             self._runtime.compatibility.disconnect()
         except Exception as disconnect_failure:
             self.error = '%s; offline disconnect failed: %s' % (
-                self.error, disconnect_failure)
+                self.error, _error_text(disconnect_failure))
         self._report_failure(False, active_traceback)
+
+    def _classify_failure(self, error):
+        """Decide once what this round's failure tells the room.
+
+        battle_failed carries the code and player; the hidden worker reads
+        this same record for the failure in its leave frame.
+        """
+        if isinstance(error, BotRosterUnavailable):
+            code, player_id = 'bot_roster_failed', error.player_id
+            detail = error.text or self.error
+        else:
+            code, player_id, detail = 'worker_failed', None, self.error
+        return {
+            'round_id': (self._start_message or {}).get('round_id'),
+            'code': code,
+            'player_id': player_id,
+            'detail': detail,
+        }
 
     def _report_failure(self, lobby_restored, active_traceback):
         callback = getattr(self.client, 'on_event', None)
         if callable(callback):
+            failure = self.failure_record or {}
             try:
                 callback('battle_failed', {
                     'message': self.error,
                     'round_id': (self._start_message or {}).get('round_id'),
                     'lobby_restored': lobby_restored,
+                    'code': failure.get('code', 'worker_failed'),
+                    'player_id': failure.get('player_id'),
                 })
             except Exception:
                 # A recovery notification is not allowed to replace the first

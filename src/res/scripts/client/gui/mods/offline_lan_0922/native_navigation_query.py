@@ -5,6 +5,7 @@ import sys
 
 from .worker_diagnostics import current, observed
 from .collision_flags import VEHICLE_SKIP_FLAGS
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 try:
     _LONG_TYPE = long
@@ -22,7 +23,7 @@ def _report_failure(error):
         _reported_failure = True
         try:
             sys.stdout.write('[Offline LAN 0.9.22] native navigation oracle '
-                             'unavailable for an operation: %s\n' % error)
+                             'unavailable for an operation: %s\n' % _error_text(error))
         except Exception:
             pass
 

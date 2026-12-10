@@ -775,5 +775,28 @@ class WorldCollisionTests(unittest.TestCase):
                       world_collision._trace_collision_filter(native_filter, None))
         self.assertIsNone(world_collision._trace_collision_filter(None, {}))
 
+    def test_unprintable_world_error_still_records_the_rejection(self):
+        # A guard skipped the whole trace update when str() of the error
+        # raised, as it does on Python 2 for a non-ASCII message, so the
+        # blocked motion carried no reason.
+        non_ascii = 'missing ' + chr(0x6e38) + chr(0x620f) + ' file'
+
+        class Python2Text(RuntimeError):
+            def __str__(self):
+                raise UnicodeEncodeError(
+                    'ascii', non_ascii, 8, 9, 'ordinal not in range(128)')
+
+        trace = {}
+        with mock.patch.object(native_world, 'run',
+                               side_effect=Python2Text()), \
+                mock.patch.object(sys, 'stdout', mock.Mock()):
+            verdict = world_collision.check_horizontal_collision(
+                types.ModuleType('BigWorld'), types.ModuleType('Math'), 1,
+                _Vector(), 0.0, _Vector(0.0, 0.0, 1.0), return_status=True,
+                trace=trace)
+        self.assertEqual('hard', verdict)
+        self.assertEqual('native_world_error', trace.get('reason'))
+        self.assertEqual('Python2Text', trace.get('error'))
+
 if __name__ == '__main__':
     unittest.main()

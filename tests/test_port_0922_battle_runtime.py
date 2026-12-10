@@ -7059,7 +7059,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         third = diagnostics.begin(0.30, 0.18)
         diagnostics.note_worker_runtime({
             'control': {
-                'control_steps': 9, 'catchup_callbacks': 2,
+                'control_steps': 9,
                 'debt_callbacks': 1, 'control_debt_ms': 33.0,
                 'max_control_step_ms': 100.0,
                 'astar_pending': 3, 'astar_credit': 4.0,
@@ -7104,7 +7104,9 @@ class BattleRuntimeContractTests(unittest.TestCase):
         self.assertIn('logical_probes_hz_total', payloads[0])
         self.assertIn('logical_probe_ms_avg_max', payloads[0])
         self.assertIn('logical_probe_ms_per_s_total', payloads[0])
-        self.assertIn('worker control_steps=9 catchup=2', payloads[0])
+        self.assertIn('worker control_steps=9 debt_callbacks=1 '
+                      'control_debt_ms=33.0 ', payloads[0])
+        self.assertNotIn('catchup', payloads[0])
         self.assertNotIn('visibility_queue_depth_max', payloads[0])
         self.assertIn('shot_lane_pending_max=31/404', payloads[0])
         self.assertIn('shot_lane_oldest_due_ms_max=200/1700', payloads[0])
@@ -7135,7 +7137,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
             5.5, snapshot['python_callback_ms']['p50'])
         self.assertFalse(snapshot['raw_native_calls_measured'])
         self.assertEqual(
-            2, snapshot['worker_runtime']['control']['catchup_callbacks'])
+            1, snapshot['worker_runtime']['control']['debt_callbacks'])
         self.assertEqual(
             7, snapshot['logical_native_probes']['lane'][
                 'logical_count'])
@@ -17949,6 +17951,44 @@ class BattleRuntimeContractTests(unittest.TestCase):
             update[0] == runtime.constants.ARENA_UPDATE.AVATAR_READY
             for update in avatar.arena_updates))
 
+    def test_unprintable_vehicle_enter_failure_never_publishes_ready(self):
+        # failVehicleEnter took the error's text with str(); on Python 2 a
+        # non-ASCII message raised there before the failure was latched,
+        # so the deferred ready poll never saw it.
+        non_ascii = 'missing ' + chr(0x6e38) + chr(0x620f) + ' file'
+
+        class Python2Text(RuntimeError):
+            def __str__(self):
+                raise UnicodeEncodeError(
+                    'ascii', non_ascii, 8, 9, 'ordinal not in range(128)')
+
+        runtime = _runtime()
+        runtime.bigworld.defer_vehicle_entry = True
+        battle = with_runtime(BattleRuntime(), runtime)
+        start = {
+            'round_id': 1, 'map': '01_karelia', 'bot_authority_id': 1,
+            'players': [{
+                'id': 1, 'team': 1, 'slot': 0, 'name': 'Player',
+                'vehicle': 'ussr:R11_MS-1', 'health': 500}],
+            'bots': []}
+
+        self.assertTrue(battle.start({
+            'map': '01_karelia', 'vehicle': 'ussr:R11_MS-1',
+            'name': 'Player'}, start, _Client()))
+        runtime.bigworld.callbacks.pop(0)()
+        vehicle_id = battle._server.vehicle_id
+        avatar = battle._avatar
+        battle._server.acceptVehicleEnter(vehicle_id)
+        self.assertTrue(battle._server.failVehicleEnter(
+            vehicle_id, Python2Text()))
+        runtime.bigworld.callbacks.pop(0)()
+
+        self.assertEqual('failed', battle.state)
+        self.assertIn('Python2Text', battle.error)
+        self.assertFalse(any(
+            update[0] == runtime.constants.ARENA_UPDATE.AVATAR_READY
+            for update in avatar.arena_updates))
+
     @_basic_support
     def test_copied_player_physics_pose_is_published_to_lan(self):
         native_host.install(self)
@@ -19241,7 +19281,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
         sample = battle._authority_worker_probe_sample()
 
         self.assertEqual(5, sample['control']['control_steps'])
-        self.assertEqual(1, sample['control']['catchup_callbacks'])
+        self.assertNotIn('catchup_callbacks', sample['control'])
         self.assertEqual(1, sample['control']['debt_callbacks'])
         self.assertEqual(2, sample['control']['astar_pending'])
         self.assertEqual(
@@ -19250,6 +19290,7 @@ class BattleRuntimeContractTests(unittest.TestCase):
                                sample['control']['max_control_step_ms'])
         self.assertAlmostEqual(100.0,
                                sample['control']['control_debt_ms'])
+        self.assertNotIn('max_control_debt_ms', sample['control'])
         self.assertEqual(2, sample['bot_probes']['visibility'])
         self.assertAlmostEqual(
             0.01, sample['bot_probe_seconds']['visibility'])
@@ -32738,6 +32779,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
                 'message': 'entity loading failed',
                 'round_id': None,
                 'lobby_restored': True,
+                'code': 'worker_failed',
+                'player_id': None,
             })
 
     def test_failure_retains_native_owner_until_deferred_lobby_restore(self):
@@ -32762,6 +32805,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'message': 'entity loading failed',
             'round_id': None,
             'lobby_restored': True,
+            'code': 'worker_failed',
+            'player_id': None,
         })
         self.assertEqual([], battle._retired_native_owners)
 
@@ -32813,6 +32858,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'message': battle.error,
             'round_id': 9,
             'lobby_restored': False,
+            'code': 'worker_failed',
+            'player_id': None,
         })
 
     def test_retirement_failure_does_not_skip_map_destroy_or_disconnect(self):
@@ -32838,6 +32885,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'message': battle.error,
             'round_id': 11,
             'lobby_restored': False,
+            'code': 'worker_failed',
+            'player_id': None,
         })
 
     def test_force_clear_runs_after_native_retirement_failure(self):
@@ -33052,6 +33101,8 @@ class BattleRuntimeContractTests(unittest.TestCase):
             'message': 'worker bot manifest enqueue timed out',
             'round_id': 7,
             'lobby_restored': True,
+            'code': 'worker_failed',
+            'player_id': None,
         })
 
     def test_bot_manifest_normal_first_enqueue_does_not_retry(self):

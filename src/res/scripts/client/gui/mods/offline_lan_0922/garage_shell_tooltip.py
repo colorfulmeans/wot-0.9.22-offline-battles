@@ -3,6 +3,7 @@
 import math
 
 from gui.mods.offline_lan_0922.ui_i18n import tr
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 def _text(value):
@@ -83,7 +84,7 @@ class GarageShellTooltipPatch(object):
                 if not patch._warned:
                     patch._warned = True
                     print('[Offline LAN 0.9.22] garage shell speed unavailable: '
-                          '%s' % error)
+                          '%s' % _error_text(error))
                 return blocks
         return construct
 

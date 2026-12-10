@@ -19,6 +19,7 @@ from gui.mods.offline_lan_0922.entities.remote_vehicle import (
     _write_changed_pose, _native_ypr,
     clear_ground_decal_visibility_state, close_stock_presentation_extras,
     set_model_attachment_visibility)
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 
@@ -86,7 +87,7 @@ def _activate_new_audio_owner(entity, appearance, audition):
         activate()
     except Exception as error:
         _audio_rebuild_log(entity, 'activate_error', error_type=type(error).__name__,
-                           error=error, keep_receiver=True)
+                           error=_error_text(error), keep_receiver=True)
         return 'error'
     _audio_rebuild_log(entity, 'activate_returned', owner=id(audition),
                        audible_not_verified=True)
@@ -229,7 +230,7 @@ def set_engine_audible(entity, audible):
             appearance._offlineLANEngineRestoreReported = True
             sys.stdout.write(
                 '[Offline LAN 0.9.22] remote engine sound rebuild failed: '
-                '%s\n' % error)
+                '%s\n' % _error_text(error))
         return False
     return True
 
@@ -467,7 +468,7 @@ class _NativeRemoteState(object):
         if error is None:
             self.presentation_errors.pop(name, None)
         elif name not in self.presentation_errors:
-            self.presentation_errors[name] = str(error)
+            self.presentation_errors[name] = _error_text(error)
         entity = self.entity
         if entity is not None and self._engine_owns_entity():
             entity._offlinePresentationCapabilities = \
@@ -564,10 +565,10 @@ class _NativeRemoteState(object):
                             setattr(swinging, name, value)
                         except Exception as rollback_error:
                             rollback_errors.append('%s: %s' % (
-                                name, rollback_error))
+                                name, _error_text(rollback_error)))
                 if rollback_errors:
                     error = RuntimeError('%s; rollback failed: %s' % (
-                        error, '; '.join(rollback_errors)))
+                        _error_text(error), '; '.join(rollback_errors)))
                 self._record_capability('body_swinging', False, error)
         else:
             self._record_capability(
@@ -1005,7 +1006,7 @@ class NativeRemoteVehicleFactory(object):
             except Exception as cleanup_error:
                 raise RuntimeError(
                     'native remote arena registration failed: %s; '
-                    'entity cleanup failed: %s' % (error, cleanup_error))
+                    'entity cleanup failed: %s' % (_error_text(error), _error_text(cleanup_error)))
             raise
         return int(entity_id)
 

@@ -108,7 +108,6 @@ class _WorkerRuntime(object):
             'simulation_caps': 0,
             'alive_bot_ticks': 0,
             'control': {
-                'catchup_callbacks': 0,
                 'debt_callbacks': 0,
                 'astar_budget_exhausted_callbacks': 0,
                 'astar_completed': 0,
@@ -1853,7 +1852,6 @@ class AuthorityWorkerClientTests(unittest.TestCase):
                         'bot_count': 29,
                         'alive_bot_ticks': 116,
                         'control': {
-                            'catchup_callbacks': 3,
                             'debt_callbacks': 2,
                             'astar_budget_exhausted_callbacks': 4,
                             'astar_completed': 7,
@@ -1908,7 +1906,7 @@ class AuthorityWorkerClientTests(unittest.TestCase):
             {'lane': 8.5}, value['runtime']['logical_probe_hz'])
         self.assertEqual(
             {'lane': 34.0}, value['runtime']['timed_probe_ms_delta'])
-        self.assertEqual(3, value['runtime']['catchup_delta'])
+        self.assertNotIn('catchup_delta', value['runtime'])
         self.assertEqual(2, value['runtime']['debt_callback_delta'])
         self.assertEqual(
             4, value['runtime']['astar_budget_exhausted_delta'])

@@ -25,6 +25,7 @@ spawn overlap is separated using inverse-mass weighting instead of becoming an
 import math
 import struct
 from gui.mods.offline_lan_0922 import native_math
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 POSITION_SLOP = 0.01
@@ -179,7 +180,7 @@ def chassis_shape(type_descriptor):
         return shape
     except (AttributeError, IndexError, TypeError, ValueError) as error:
         raise RuntimeError('#1513 vehicle collision descriptor is invalid: %s' %
-                           error)
+                           _error_text(error))
 
 
 def pose_axes(yaw, pitch=0.0, roll=0.0):

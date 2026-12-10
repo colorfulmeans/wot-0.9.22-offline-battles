@@ -13,6 +13,7 @@ import json
 import math
 import os
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 MAGIC = 'WOT_OFFLINE_REPLAY'
 SCHEMA = 1
@@ -51,7 +52,7 @@ def native_recording_mode():
         value = int(BattleReplay.g_replayCtrl.isAutoRecordingEnabled)
         return value if value in (0, 1, 2) else 0
     except Exception as error:
-        log('settings_unavailable error=%s' % error)
+        log('settings_unavailable error=%s' % _error_text(error))
         return 0
 
 
@@ -262,7 +263,7 @@ def observe_wire(client, message, hint=None):
         if hasattr(recorder, 'poll_messages'):
             _FINISHING.append(recorder)
             _schedule_finishing()
-        log('record_failed error=%s part=%s' % (error, recorder.temp))
+        log('record_failed error=%s part=%s' % (_error_text(error), recorder.temp))
 
 
 def ensure_recording(runtime):
@@ -305,7 +306,7 @@ def ensure_recording(runtime):
         log('record_start_requested mode=%s independent_process=True path=%s' %
             (mode, client._offline_replay_recorder.path))
     except Exception as error:
-        log('record_start_failed error=%s' % error)
+        log('record_start_failed error=%s' % _error_text(error))
 
 
 def local_state(runtime):
@@ -350,7 +351,7 @@ def record_local(runtime):
         if hasattr(recorder, 'poll_messages'):
             _FINISHING.append(recorder)
             _schedule_finishing()
-        log('local_record_failed error=%s' % error)
+        log('local_record_failed error=%s' % _error_text(error))
 
 
 def finish(client, reason):
@@ -361,7 +362,7 @@ def finish(client, reason):
             recorder.close(reason)
         except Exception as error:
             recorder.abort()
-            log('record_finish_failed error=%s' % error)
+            log('record_finish_failed error=%s' % _error_text(error))
         if hasattr(recorder, 'poll_messages'):
             _drain_process(recorder)
             if recorder not in _FINISHING:

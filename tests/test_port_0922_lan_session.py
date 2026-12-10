@@ -2246,6 +2246,42 @@ class LANSessionTests(unittest.TestCase):
         self.assertTrue(self.session._picker_open)
         self.assertIn('invalid', self.statuses[-1])
 
+    def test_endpoint_errors_read_as_their_translated_sentence(self):
+        # parse_endpoint raises only six fixed ASCII sentences, so the notice
+        # tr(_error_text(error)) is exactly tr(sentence) in both languages.
+        translations = sys.modules[self.module.tr.__module__]._ZH
+        cases = (
+            ('LAN server must be text', None),
+            ('LAN server is empty', ''),
+            ('LAN server host is invalid', 'LAN SERVER: bad host:28782'),
+            ('LAN server port is invalid', 'LAN SERVER: 10.20.30.40:port'),
+            ('LAN server port must be 1-65535',
+             'LAN SERVER: 10.20.30.40:70000'),
+            # Text always yields a text host, so a stand-in parser raises
+            # the sixth.
+            ('LAN server host must be text',
+             ValueError('LAN server host must be text')))
+        for language in ('en', 'zh'):
+            for sentence, value in cases:
+                with self.subTest(language=language, sentence=sentence):
+                    before = len(self.statuses)
+                    with mock.patch.dict(
+                            os.environ, {'WOT_OFFLINE_UI_LANGUAGE': language}):
+                        if isinstance(value, ValueError):
+                            with mock.patch.object(
+                                    self.module.port_config, 'parse_endpoint',
+                                    side_effect=value):
+                                self.assertFalse(self.session._save_endpoint(
+                                    'LAN SERVER: 10.0.0.5'))
+                        else:
+                            self.assertFalse(
+                                self.session._save_endpoint(value))
+                        self.assertEqual([self.module.tr(sentence)],
+                                         self.statuses[before:])
+                    self.assertEqual(
+                        [translations[sentence] if language == 'zh'
+                         else sentence], self.statuses[before:])
+
     def test_initial_connection_failure_is_visible_and_retries(self):
         callbacks = {}
         cancelled = []
