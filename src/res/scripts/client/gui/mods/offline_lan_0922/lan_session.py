@@ -3,6 +3,7 @@ from __future__ import print_function
 """Coordinator between LAN protocol, stock map picker and battle runtime."""
 
 import base64
+import json
 import math
 import sys
 import time
@@ -49,9 +50,12 @@ def _show_status(message):
         from gui import SystemMessages
         SystemMessages.pushMessage(
             message, type=SystemMessages.SM_TYPE.Warning)
-    except Exception:
-        # A notification must never become a second connection failure.
-        pass
+    except Exception as error:
+        # A notification must never become a second connection failure, but
+        # its loss must be visible in the log.
+        sys.stdout.write(
+            '[Offline LAN 0.9.22] lobby notification failed: %s\n' %
+            _error_text(error))
 
 
 def _load_client():
@@ -2934,31 +2938,41 @@ class LANSession(object):
                 message, 'host_player_id',
                 getattr(self.client, 'host_player_id',
                         self._host_player_id))
-            if _message_value(message, 'code') == 'bot_class_pool_empty':
-                detail=_message_value(message,'class_error')
-                if not isinstance(detail,dict):detail={}
+            code = _message_value(message, 'code')
+            detail = _message_value(message, 'class_error')
+            if not isinstance(detail, dict):
+                detail = None
+            sys.stdout.write(
+                '[Offline LAN 0.9.22] START denied code=%s class_error=%s\n' %
+                (json.dumps(code), json.dumps(detail)))
+            if code == 'bot_class_pool_empty':
+                detail = detail or {}
                 reasons={'tier_window':tr('no shared battle-tier window can supply the selected classes'),
                          'slots':tr('not enough automatic Bot slots'),
                          'missing_class':tr('a selected class has no available vehicle at the current tier and exclusion settings'),
                          'pool':tr('the selected classes and artillery limit cannot fill the team')}
-                self._status_notifier(tr('Team %d cannot start: %s. Adjust the class selection or team size.') %
+                notice = (tr('Team %d cannot start: %s. Adjust the class selection or team size.') %
                     (detail.get('team',0),reasons.get(detail.get('reason'),tr('invalid Bot class selection'))+
                      (u' ('+u', '.join(tr(tag) for tag in detail.get('classes',[]))+u')' if detail.get('classes') else u'')))
-            elif _message_value(message, 'code') == 'empty_lineup_team':
-                self._status_notifier(tr('Custom lineup has an empty team. Configure at least one slot per team.'))
-            elif _message_value(message, 'code') == 'vehicle_catalog_missing':
-                self._status_notifier(tr(
+            elif code == 'empty_lineup_team':
+                notice = tr('Custom lineup has an empty team. Configure at least one slot per team.')
+            elif code == 'vehicle_catalog_missing':
+                notice = tr(
                     'The battle cannot start: your vehicle list has not reached the LAN '
                     'server. Leave the room and join it again; if this repeats, see the '
-                    'diagnostic logs.'))
-            elif _message_value(message, 'code') == 'host_only':
-                self._status_notifier(
-                    tr('Only the LAN room host can choose the map and start.'))
+                    'diagnostic logs.')
+            elif code == 'host_only':
+                notice = tr('Only the LAN room host can choose the map and start.')
             else:
-                self._status_notifier(
-                    tr('The LAN server refused the battle start (%s).') %
-                    failure_reason(_message_value(message, 'code')))
+                notice = (tr('The LAN server refused the battle start (%s).') %
+                          failure_reason(code))
+            self._status_notifier(notice)
             self._sync_waiting_surface()
+            # The room still says it is starting; replace that line with the
+            # refusal once the room is back.
+            reject = getattr(self._queue, 'reject_start', None)
+            if callable(reject):
+                reject(notice)
         elif kind == 'team_denied':
             code = _message_value(message, 'code')
             team = _message_value(message, 'team')

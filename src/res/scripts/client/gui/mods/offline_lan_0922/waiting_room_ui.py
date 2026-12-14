@@ -1257,6 +1257,12 @@ class WaitingRoomUI(object):
         self.refresh()
         return True
 
+    def reject_start(self, message):
+        """Replace the optimistic 'Starting...' line with the server refusal."""
+        self._message = message
+        self.refresh()
+        return True
+
     def _cycle_bot_tier_mode(self, step):
         status = self._bot_tier_status() or {}
         if (not self._host() or not callable(self._request_bot_tier_mode) or

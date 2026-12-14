@@ -702,6 +702,13 @@ class WaitingRoomTests(unittest.TestCase):
             room._labels['team1_capacity'].properties['text'])
         self.assertEqual('Refused.', self._label_for(room, 'message'))
 
+    def test_start_denial_replaces_the_starting_line(self):
+        self.room.open()
+        self.assertTrue(self.room.activate('start'))
+        self.assertTrue(self._label('message').startswith('Starting '))
+        self.assertTrue(self.room.reject_start('Team 2 cannot start.'))
+        self.assertEqual('Team 2 cannot start.', self._label('message'))
+
     @staticmethod
     def _label_for(room, role):
         return room._labels[role].properties['text']

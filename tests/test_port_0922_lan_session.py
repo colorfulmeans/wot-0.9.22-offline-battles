@@ -1,6 +1,7 @@
 from collections import OrderedDict
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -1663,6 +1664,46 @@ class LANSessionTests(unittest.TestCase):
             'The battle cannot start: your vehicle list has not reached the '
             'LAN server. Leave the room and join it again; if this repeats, '
             'see the diagnostic logs.', self.statuses[-1])
+
+    def test_start_refusal_replaces_the_room_line_and_is_logged(self):
+        self.emit('welcome', {'phase': 'waiting', 'map_pool': ['01_karelia']})
+        self.assertTrue(self.queues[0].request_start('01_karelia'))
+        rejected = []
+        self.queues[0].reject_start = rejected.append
+        output = io.StringIO()
+
+        with mock.patch.object(sys, 'stdout', output):
+            self.emit('start_denied', {
+                'code': 'bot_class_pool_empty',
+                'class_error': {'team': 2, 'reason': 'pool',
+                                'classes': ['SPG']}})
+
+        self.assertEqual('waiting', self.session.state)
+        self.assertIn('Team 2 cannot start', self.statuses[-1])
+        self.assertEqual([self.statuses[-1]], rejected)
+        line = next(row for row in output.getvalue().splitlines()
+                    if row.startswith('[Offline LAN 0.9.22] START denied '))
+        prefix = ('[Offline LAN 0.9.22] START denied '
+                  'code="bot_class_pool_empty" class_error=')
+        self.assertTrue(line.startswith(prefix), line)
+        self.assertEqual({'team': 2, 'reason': 'pool', 'classes': ['SPG']},
+                         json.loads(line[len(prefix):]))
+
+    def test_lost_lobby_notification_is_logged(self):
+        output = io.StringIO()
+        failing = types.SimpleNamespace(
+            SM_TYPE=types.SimpleNamespace(Warning='Warning'),
+            pushMessage=mock.Mock(side_effect=RuntimeError('lobby not ready')))
+
+        with mock.patch.object(sys.modules['gui'], 'SystemMessages', failing,
+                               create=True), \
+                mock.patch.object(sys, 'stdout', output):
+            self.module._show_status('Team 2 cannot start.')
+
+        failing.pushMessage.assert_called_once()
+        self.assertIn('[Offline LAN 0.9.22] lobby notification failed: ',
+                      output.getvalue())
+        self.assertIn('lobby not ready', output.getvalue())
 
     def _finish_first_round(self, garage):
         self.session._vehicle_provider = lambda: (garage[0], garage[1])

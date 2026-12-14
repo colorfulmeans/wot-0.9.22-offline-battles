@@ -156,6 +156,12 @@ class StartPreflightTests(unittest.TestCase):
         state.bot_excluded_vehicles=[names['heavyTank']]
         start,error=state.request_start(host.player_id)
         self.assertEqual('bot_class_pool_empty',error);self.assertEqual('missing_class',state.last_bot_class_error['reason'])
+    def test_a_later_refusal_does_not_repeat_an_old_class_error(self):
+        state,host,names=self.state();state.team_classes['2']=selection(['SPG'])
+        start,error=state.request_start(host.player_id)
+        self.assertEqual('bot_class_pool_empty',error);self.assertIsNotNone(state.last_bot_class_error)
+        start,error=state.request_start(host.player_id,battle_mode='bogus')
+        self.assertEqual('invalid_battle_mode',error);self.assertIsNone(state.last_bot_class_error)
     def test_one_bot_slot_can_replace_its_only_checked_type_without_a_toggle_trap(self):
         state,host,names=self.state(1)
         self.assertTrue(state.set_team_class(host.player_id,2,'random',False))

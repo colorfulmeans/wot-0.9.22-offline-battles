@@ -3980,6 +3980,9 @@ class BattleState:
                       requested_round_seconds=None, battle_mode="regular",
                       training_bots=False):
         with self.lock:
+            # Every refusal of this request reports only its own class error,
+            # never one left over from an earlier start attempt.
+            self.last_bot_class_error = None
             player = self.players.get(player_id)
             if player is None or not player.connected:
                 return None, "player_not_found"
@@ -4019,7 +4022,6 @@ class BattleState:
             assignment_plan = self._waiting_assignment_plan(connected)
             if assignment_plan is None:
                 return None, 'team_full'
-            self.last_bot_class_error=None
             if any([self._trim_team_classes(side,plan=assignment_plan) for side in (1,2)]):
                 self.state_revision+=1
             if battle_mode=='regular' or training_bots:
@@ -16990,19 +16992,23 @@ class ClientHandler(socketserver.BaseRequestHandler):
                                 message.get("battle_mode", "regular"),
                                 message.get("training_bots", False))
                             if start_message is None:
+                                class_error = copy.deepcopy(
+                                    server.state.last_bot_class_error)
                                 player.send({
                                     "type": "start_denied",
                                     "protocol": PROTOCOL_VERSION,
                                     "round_id": server.state.round_id,
                                     "state_revision": server.state.state_revision,
                                     "code": start_error,
-                                    "class_error": copy.deepcopy(server.state.last_bot_class_error),
+                                    "class_error": class_error,
                                     "players": len(server.state.players),
                                 })
                                 # Start preflight can trim class guarantees after
                                 # random human assignment, even when it refuses.
                                 server.state.broadcast_current_roster()
-                                _server_log("START denied for id=%d: %s" % (player.player_id, start_error))
+                                _server_log("START denied for id=%d: %s class_error=%s" % (
+                                    player.player_id, start_error,
+                                    json.dumps(class_error, sort_keys=True)))
                             else:
                                 _server_log("BATTLE LOADING round=%d map=%s players=%d requested_by=%s" % (
                                     start_message["round_id"],
