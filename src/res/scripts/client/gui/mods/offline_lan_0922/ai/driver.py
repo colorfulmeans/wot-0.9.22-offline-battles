@@ -36,6 +36,23 @@ RECOVERY_TIMING_STRIDE = 7
 RECOVERY_YAW_OFFSET = 0.85
 RECOVERY_SWEEP_FRACTIONS = (0.25, 0.50, 0.75, 1.0)
 RECOVERY_COMMIT_MINIMUM = 0.5
+# Realised hull positions retained for backing a pinned hull out along its own
+# track. Returning within one sample spacing of a recorded place erases the
+# loop in between, so shuffling inside a pocket cannot push the entry track
+# out of the bounded history.
+TRACK_SAMPLE_SPACING = 0.5
+TRACK_SAMPLE_HEIGHT = 2.0
+TRACK_SAMPLE_LIMIT = 64
+# One retrace decision proves at most this rotation toward its track. The
+# runtime still checks every realised substep of the turn.
+RETRACE_TURN_STEP = 0.25
+RETRACE_ALIGNMENT = 0.05
+# Backing straight still approaches the track within this heading error.
+RETRACE_STRAIGHT_ERROR = math.pi * 0.25
+# Only a track that lies behind the hull can be backed along. A hull that
+# reversed into its place has its own track ahead.
+RETRACE_TRACK_BEHIND = math.pi * 0.5
+RETRACE_LEASE_SECONDS = 20.0
 
 
 def recovery_probe_distance(half_length):
@@ -44,8 +61,13 @@ def recovery_probe_distance(half_length):
 
 
 def short_escape_remaining(command, position):
-	"""Keep a cached straight escape bounded by its original checked endpoint."""
-	if command.get('recovery_mode') not in ('short_forward_escape', 'short_reverse_escape'):
+	"""Keep a cached checked escape bounded by its original checked endpoint.
+
+	An own-track retrace may turn while it backs. Its endpoint is measured
+	along the reverse heading that was checked when the action was selected.
+	"""
+	if command.get('recovery_mode') not in ('short_forward_escape',
+			'short_reverse_escape', 'track_retrace'):
 		return None
 	origin = command.get('recovery_probe_origin')
 	if origin is None:
@@ -154,7 +176,7 @@ def combat_hull_aim(hull_yaw, target_yaw, minimum_yaw, maximum_yaw,
     held = recovery_mode in ('avoid', 'blocked', 'reverse_turn',
         'pivot_recovery', 'forward_escape', 'short_forward_escape',
         'short_reverse_escape', 'contact_escape', 'wreck_push', 'friendly_yield',
-        'nav_wait', 'physical_hold')
+        'nav_wait', 'physical_hold', 'track_retrace')
     mode = 1 if held else 2 if recovery_mode == 'reverse_withdraw' else 0
     result = native_math.call('driver_aim', 0,
         (hull_yaw, target_yaw, minimum_yaw, maximum_yaw, turn, throttle, rear_turn),
@@ -208,6 +230,7 @@ class LocalDriver(object):
 		self.recovery_seconds = max(0.25, float(recovery_seconds))
 		self.failure_ttl = max(0.25, float(failure_ttl))
 		self.states = {}
+		self.tracks = {}
 
 	@staticmethod
 	def resolve_order_positions(position, aim_position, move_position, face_position):
@@ -227,6 +250,7 @@ class LocalDriver(object):
 
 	def forget(self, bot_id):
 		self.states.pop(bot_id, None)
+		self.tracks.pop(bot_id, None)
 
 	def wait_for_traffic(self, bot_id, elapsed=None):
 		"""Suppress brief right-of-way waits without masking a deadlock forever.
@@ -644,13 +668,14 @@ class LocalDriver(object):
 		corners are already at the walls, so an unchecked turn only grinds
 		them and the column behind never moves.
 		"""
+		return self._arc_fits(pose_clear, yaw, float(direction) * RECOVERY_YAW_OFFSET)
+
+	def _arc_fits(self, pose_clear, yaw, extent):
+		"""Report whether the hull can sweep one in-place arc of signed ``extent``."""
 		if pose_clear is None:
 			return True
 		for fraction in RECOVERY_SWEEP_FRACTIONS:
-			if not self._pose_fits(
-					pose_clear,
-					float(yaw) + float(direction) *
-					RECOVERY_YAW_OFFSET * float(fraction)):
+			if not self._pose_fits(pose_clear, float(yaw) + float(extent) * float(fraction)):
 				return False
 		return True
 
@@ -925,6 +950,267 @@ class LocalDriver(object):
 		return dict(throttle=1.0, turn=0.0, target_yaw=escape['yaw'],
 			recovery_mode='forward_escape', recovery_probe_distance=remaining)
 
+	def record_track(self, bot_id, position):
+		"""Remember one realised hull position for an own-track retrace.
+
+		The adapter records every decision, whichever owner moves the hull.
+		Returning within one sample spacing of an older place erases the loop
+		in between. Recording pauses while a retrace backs along the track;
+		its terminal keeps only the part that still lies behind the hull.
+		"""
+		state = self.states.get(bot_id)
+		if state is not None and state.get('track_retrace') is not None:
+			return
+		track = self.tracks.setdefault(bot_id, [])
+		x, y, z = float(position[0]), float(position[1]), float(position[2])
+		spacing = TRACK_SAMPLE_SPACING * TRACK_SAMPLE_SPACING
+		# Every decision of every Bot records here: compare squared distances
+		# inline, and let a hull that has not moved stop at the newest sample.
+		if track:
+			crumb = track[-1]
+			dx = crumb[0] - x
+			dz = crumb[2] - z
+			if dx * dx + dz * dz < spacing and abs(crumb[1] - y) < TRACK_SAMPLE_HEIGHT:
+				return
+		for index, crumb in enumerate(track):
+			dx = crumb[0] - x
+			dz = crumb[2] - z
+			if dx * dx + dz * dz < spacing and abs(crumb[1] - y) < TRACK_SAMPLE_HEIGHT:
+				del track[index + 1:]
+				return
+		track.append((x, y, z))
+		del track[:-TRACK_SAMPLE_LIMIT]
+
+	def retracing(self, bot_id):
+		"""Whether an own-track retrace currently owns this hull's recovery."""
+		state = self.states.get(bot_id)
+		return bool(state is not None and state.get('track_retrace') is not None)
+
+	@staticmethod
+	def track_retrace_evidence(state):
+		"""Compact receipt of the active retrace, without its waypoint list."""
+		episode = state.get('track_retrace')
+		if episode is None:
+			return None
+		return dict((key, value) for key, value in episode.items()
+			if key not in ('waypoints', 'indices'))
+
+	def _retrace_path(self, bot_id, position, half_length):
+		"""Return track indices from the hull back to its retrace goal.
+
+		The goal is the first recorded place one pocket radius (two hull
+		half-lengths plus arrival, as recovery uses) from the hull, or the
+		farthest one when the recorded track is shorter.
+		"""
+		track = self.tracks.get(bot_id) or ()
+		reach = 2.0 * half_length + WAYPOINT_ARRIVAL_RADIUS
+		indices = []
+		for index in range(len(track) - 1, -1, -1):
+			indices.append(index)
+			if _distance(track[index], position) >= reach:
+				return indices
+		if not indices:
+			return None
+		farthest = max(range(len(indices)),
+			key=lambda item: _distance(track[indices[item]], position))
+		if _distance(track[indices[farthest]], position) < half_length:
+			return None
+		return indices[:farthest + 1]
+
+	def _start_track_retrace(self, bot_id, state, position, yaw, step,
+			neighbours, direction_clear, pose_clear, direction, rate, horizon,
+			half_length, half_width):
+		"""Back a pinned hull out along its own recorded track.
+
+		Pinned means that the full backing sweep was refused and neither
+		in-place pivot fits. Every step keeps the ordinary checks: realised
+		failures, the bounded reverse sweep, the vehicle sweep and the
+		in-place arc. The runtime still checks every realised substep.
+		"""
+		refusal = state.get('track_retrace_refusal')
+		if (refusal is not None and state['clock'] - refusal['at'] < 8.0 and
+				_distance(position, refusal['origin']) < 0.25 and
+				abs(_angle_delta(yaw, refusal['yaw'])) < 0.05):
+			return None
+		indices = self._retrace_path(bot_id, position, half_length)
+		if indices is None:
+			return None
+		track = self.tracks[bot_id]
+		waypoints = [track[index] for index in indices]
+		if abs(self._retrace_heading(waypoints, 0, position, yaw,
+				half_length)[1]) > RETRACE_TRACK_BEHIND:
+			return None
+		if (self._pivot_side_fits(pose_clear, yaw, direction) or
+				self._pivot_side_fits(pose_clear, yaw, -direction)):
+			return None
+		goal = waypoints[-1]
+		state['track_retrace'] = dict(origin=tuple(position), origin_yaw=float(yaw),
+			started_at=state['clock'], clock_basis='driver_elapsed_seconds',
+			indices=indices, waypoints=waypoints,
+			index=0, goal=goal, goal_distance=_distance(goal, position),
+			reach=2.0 * half_length + WAYPOINT_ARRIVAL_RADIUS,
+			best_distance=0.0, best_error=None, stalled=0.0, steps=0)
+		return self._track_retrace_command(bot_id, state, position, yaw, step,
+			neighbours, direction_clear, pose_clear, rate, horizon,
+			half_length, half_width)
+
+	@staticmethod
+	def _retrace_heading(waypoints, index, position, yaw, half_length):
+		"""Return the waypoint the rear backs onto and the hull's error to it."""
+		# Back the rear onto the first recorded place a half-length away.
+		while (index < len(waypoints) - 1 and
+				_distance(position, waypoints[index]) < half_length):
+			index += 1
+		return index, _angle_delta(_yaw_to(position, waypoints[index]) + math.pi, yaw)
+
+	def _track_retrace_command(self, bot_id, state, position, yaw, step,
+			neighbours, direction_clear, pose_clear, rate, horizon,
+			half_length, half_width):
+		"""Select the next checked action of the active own-track retrace."""
+		episode = state['track_retrace']
+		moved = _distance(position, episode['origin'])
+		credited = moved >= episode['best_distance'] + 0.1
+		if credited:
+			episode['best_distance'] = moved
+			episode['best_error'] = None
+		reason = None
+		command = None
+		if moved >= episode['reach'] or _distance(position, episode['goal']) <= 1.0:
+			reason = 'completed'
+		elif state['clock'] - episode['started_at'] >= RETRACE_LEASE_SECONDS:
+			reason = 'lease_expired'
+		else:
+			episode['index'], error = self._retrace_heading(episode['waypoints'],
+				episode['index'], position, yaw, half_length)
+			# Credit a new best alignment from this place, as ordinary recovery
+			# credits a new best heading; revisiting an angle earns nothing.
+			if episode['best_error'] is None or abs(error) + 0.02 < episode['best_error']:
+				credited = credited or episode['best_error'] is not None
+				episode['best_error'] = abs(error)
+			episode['stalled'] = 0.0 if credited else episode['stalled'] + step
+			if episode['stalled'] >= 2.0 * self.stuck_seconds:
+				reason = 'no_progress'
+			else:
+				command = self._track_retrace_action(state, position, yaw, error,
+					neighbours, direction_clear, pose_clear, rate, horizon,
+					half_length, half_width)
+				if command is None:
+					reason = 'blocked'
+		if reason is not None:
+			self._finish_track_retrace(bot_id, state, position, yaw, reason)
+			return None
+		episode['steps'] += 1
+		command['track_retrace'] = self.track_retrace_evidence(state)
+		return command
+
+	def _track_retrace_action(self, state, position, yaw, error, neighbours,
+			direction_clear, pose_clear, rate, horizon, half_length, half_width):
+		"""Choose a checked reverse, reverse turn or pivot toward the track.
+
+		The runtime holds the pedals of a turning drive whose next rotation is
+		refused, so a refused arc cannot ride on a reverse. Back straight, or
+		turn in place when only the arc fits.
+		"""
+		episode = state['track_retrace']
+		checks = dict(error=error, target=episode['waypoints'][episode['index']],
+			reverse=[], rotation=[], action=None)
+		episode['last_checks'] = checks
+		reverse_heading = float(yaw) + math.pi
+		reverse_distance = None
+		if abs(error) <= RETRACE_STRAIGHT_ERROR:
+			limit = max(RECOVERY_COMMIT_MINIMUM, _distance(position, episode['goal']))
+			for distance in (recovery_probe_distance(half_length), 2.0, 1.0,
+					RECOVERY_COMMIT_MINIMUM):
+				distance = min(distance, limit)
+				if any(row['distance'] == distance for row in checks['reverse']):
+					continue
+				if self._short_failure_applies(state, position, reverse_heading, distance):
+					checks['reverse'].append(dict(distance=distance, reason='realized_failure'))
+					continue
+				clear = self._clear(direction_clear, reverse_heading, distance)
+				proof = dict(self._last_direction_receipt)
+				blocker = (self._reverse_blocked_by_vehicle(position, yaw, neighbours,
+					half_length, half_width, maximum_distance=distance,
+					body=state.get('collision_body')) if clear else None)
+				checks['reverse'].append(dict(distance=distance, blocker=blocker,
+					reason=('vehicle_occupied' if blocker is not None else
+						proof.get('reason') or ('clear' if clear else
+						'direction_callback_rejected'))))
+				if clear and blocker is None:
+					reverse_distance = distance
+					break
+		rotation = None
+		if abs(error) > RETRACE_ALIGNMENT:
+			side = 1.0 if error > 0.0 else -1.0
+			for scale in (1.0, 0.5, 0.25):
+				extent = side * min(abs(error), RETRACE_TURN_STEP) * scale
+				fits = self._arc_fits(pose_clear, yaw, extent)
+				checks['rotation'].append(dict(extent=extent, clear=fits))
+				if fits:
+					rotation = extent
+					break
+		if rotation is not None:
+			if rate is not None and float(rate) > 0.0:
+				# Limit the command to the proved arc, as a partial pivot does.
+				magnitude = min(1.0, abs(rotation) / (float(rate) * max(0.001, float(horizon))))
+			else:
+				magnitude = min(1.0, abs(error) / 0.58)
+		if rotation is not None and reverse_distance is not None:
+			# The traverse law mirrors steering for an explicit reverse command.
+			action = dict(throttle=-1.0, turn=-math.copysign(magnitude, rotation),
+				target_yaw=float(yaw) + rotation)
+			checks['action'] = 'reverse_turn'
+		elif rotation is not None:
+			action = dict(throttle=0.0, turn=math.copysign(magnitude, rotation),
+				target_yaw=float(yaw) + rotation)
+			checks['action'] = 'pivot'
+		elif reverse_distance is not None:
+			action = dict(throttle=-1.0, turn=0.0, target_yaw=float(yaw))
+			checks['action'] = 'reverse'
+		else:
+			return None
+		action['recovery_mode'] = 'track_retrace'
+		if reverse_distance is not None and action['throttle'] < 0.0:
+			action.update(recovery_probe_distance=reverse_distance,
+				recovery_probe_origin=tuple(position), recovery_probe_yaw=reverse_heading,
+				recovery_probe_length=reverse_distance)
+		return action
+
+	def end_track_retrace(self, bot_id, position, yaw, reason):
+		"""End an active retrace whose decision another owner has taken."""
+		state = self.states.get(bot_id)
+		if state is not None:
+			self._finish_track_retrace(bot_id, state, position, yaw, reason)
+
+	def _finish_track_retrace(self, bot_id, state, position, yaw, reason):
+		"""Publish a retrace terminal and keep the track still behind the hull."""
+		episode = state.pop('track_retrace', None)
+		if episode is None:
+			return
+		waypoints = episode['waypoints']
+		nearest = min(range(len(waypoints)),
+			key=lambda item: _distance(position, waypoints[item]))
+		track = self.tracks.get(bot_id)
+		if track is not None:
+			del track[episode['indices'][nearest] + 1:]
+		terminal = dict((key, value) for key, value in episode.items()
+			if key not in ('waypoints', 'indices'))
+		terminal.update(reason=reason, at=state['clock'], position=tuple(position),
+			yaw=float(yaw), moved=_distance(position, episode['origin']),
+			elapsed=state['clock'] - episode['started_at'])
+		state['track_retrace_terminal'] = terminal
+		if reason == 'completed':
+			state.pop('track_retrace_refusal', None)
+			if state.get('recovery_time', 0.0) > 0.0:
+				state['recovery_count'] = state.get('recovery_count', 0) + 1
+			state['recovery_time'] = 0.0
+			state['recovery_side'] = 0.0
+			state['stuck_time'] = 0.0
+			state['heading_progress_yaw'] = None
+		elif reason in ('blocked', 'no_progress', 'lease_expired'):
+			state['track_retrace_refusal'] = dict(at=state['clock'],
+				origin=tuple(position), yaw=float(yaw), reason=reason)
+
 	def retire_local_target(self, bot_id, target):
 		"""Release only the alignment lease of an expired navigation modifier."""
 		state = self.states.get(int(bot_id))
@@ -1013,6 +1299,7 @@ class LocalDriver(object):
 			state['native_translation_stalled'] = False
 			state.pop('short_translation_escape', None)
 			state.pop('translation_escape', None)
+			self._finish_track_retrace(bot_id, state, position, yaw, 'movement_hold')
 			if preserve_progress:
 				# Pause an intentional firing hold, rather than either granting
 				# new travel or counting the hold itself as a failed movement.
@@ -1241,6 +1528,7 @@ class LocalDriver(object):
 		if (target_distance <= arrival and not objective_stalled and
 				not native_translation_stalled and not retained_recovery):
 			state.pop('short_translation_escape', None)
+			self._finish_track_retrace(bot_id, state, position, yaw, 'arrived')
 			# Reaching a waypoint is a stop, not a request to drive north: atan2(0, 0)
 			# is zero and previously produced full throttle until the next order tick.
 			state['stuck_time'] = 0.0
@@ -1266,6 +1554,12 @@ class LocalDriver(object):
 			neighbours, direction_clear, own_half_length, own_half_width)
 		if translation is not None:
 			return translation
+		if state.get('track_retrace') is not None:
+			retrace = self._track_retrace_command(bot_id, state, position, yaw, step,
+				neighbours, direction_clear, pose_clear, turn_speed_limit,
+				max(step, float(decision_horizon)), own_half_length, own_half_width)
+			if retrace is not None:
+				return retrace
 		# Credit only a new best alignment with a fixed heading anchor. Comparing
 		# adjacent samples lets a stationary left/right oscillation repeatedly
 		# earn back the stuck time from its previous half-cycle. Keep small goal
@@ -1363,6 +1657,15 @@ class LocalDriver(object):
 					position, yaw, neighbours,
 					own_half_length, own_half_width, body=state.get('collision_body'))
 			if not reverse_clear or reverse_blocker is not None:
+				# Neither the full backing sweep nor an in-place pivot fits.
+				# Back out along the hull's own recorded track before the
+				# fixed short shuffles, which cannot leave such a pocket.
+				retrace = self._start_track_retrace(bot_id, state, position, yaw,
+					step, neighbours, direction_clear, pose_clear, direction,
+					turn_speed_limit, max(step, float(decision_horizon)),
+					own_half_length, own_half_width)
+				if retrace is not None:
+					return retrace
 				if objective_stalled or translation_stalled or pocket_stalled:
 					# A slope may permit a short straight exit while rejecting
 					# the full backing sweep. Prefer proved translation after

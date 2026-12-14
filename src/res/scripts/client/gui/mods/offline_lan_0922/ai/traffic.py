@@ -178,7 +178,8 @@ class TrafficCoordinator(object):
                        command.get('recovery_mode') in
                        ('drive', 'avoid', 'blocked', 'reverse_turn',
                         'pivot_recovery', 'forward_escape', 'short_forward_escape',
-                        'short_reverse_escape', 'contact_escape', 'nav_wait'))
+                        'short_reverse_escape', 'contact_escape', 'nav_wait',
+                        'track_retrace'))
         # A route tank can itself be the neighbour occupying a proved reverse
         # escape. The driver already waited through its stuck threshold and
         # checked both pivots/forward travel before naming this blocker. Honour

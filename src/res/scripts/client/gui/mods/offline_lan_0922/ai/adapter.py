@@ -588,6 +588,8 @@ class BotAdapter(object):
 
     def _drive_order_controls(self, bot_id, state, position, strategic,
                                        direction_clear):
+        # Every owner's realised pose extends the hull's own track.
+        self.driver.record_track(bot_id, position)
         # Navigation waits, withdrawal and contact plans do not execute drive.
         # Their receipts must not reuse the previous drive call's distances.
         self.driver.states.get(bot_id, {}).pop('arrival_trace', None)
@@ -713,6 +715,9 @@ class BotAdapter(object):
         # Runtime supplies the producer status. A close bypass is not an A* wait.
         navigation_wait = navigation_wait and state.get(
             'navigation_status', 'pending') in ('pending', 'blocked')
+        # An own-track retrace owns recovery like a contact plan. A pending
+        # path search must not freeze its checked exit halfway out.
+        navigation_wait = navigation_wait and not self.driver.retracing(bot_id)
         # A centreline endpoint never removes the leading half of the hull.
         state['navigation_probe_distance'] = max(
             math.hypot(target_dx, target_dz),
@@ -766,6 +771,12 @@ class BotAdapter(object):
                         not strategic.get('parking_phase') and strategic.get('combat_mode') not in
                         ('base_defense', 'artillery_deploy') else None)),
                     arrival_radius=strategic.get('arrival_radius') if stop_at_target else None)
+        if local.get('recovery_mode') != 'track_retrace':
+            # Only drive continues an own-track retrace. A contact plan or a
+            # withdrawal that takes the decision ends it, so the paused track
+            # records again from the pose that owner leaves.
+            self.driver.end_track_retrace(bot_id, position,
+                float(state.get('yaw', 0.0)), 'owner_changed')
         # Preserve the mature face-position intent which is separate from the
         # gun target.  At a route/cover stop it gives armoured turreted tanks
         # their stable 12-30 degree hull angle while the turret keeps tracking
@@ -792,7 +803,7 @@ class BotAdapter(object):
         if ((vehicle_blockage or native_blockage or active_replan) and movement_intent and not navigation_wait and
                 not local.get('navigation_recovery') and recovery_mode in (
                 'blocked', 'pivot_recovery', 'reverse_turn', 'short_forward_escape',
-                'short_reverse_escape', 'forward_escape', 'avoid') and
+                'short_reverse_escape', 'forward_escape', 'avoid', 'track_retrace') and
                 self.driver.recovery_replan(bot_id, position,
                     float(state['half_length']))):
             local['navigation_replan'] = True
@@ -867,7 +878,8 @@ class BotAdapter(object):
                 strategic.get('hull_angle_degrees'))
         for name in ('forward_blocked_by', 'reverse_blocked_by', 'recovery_probe_distance',
                      'recovery_probe_origin', 'recovery_probe_yaw', 'recovery_probe_length',
-                     'navigation_recovery', 'navigation_replan', 'partial_pivot_search'):
+                     'navigation_recovery', 'navigation_replan', 'partial_pivot_search',
+                     'track_retrace'):
             if name in local:
                 result[name] = local[name]
         if state.get('_contact_escape_evidence') is not None:

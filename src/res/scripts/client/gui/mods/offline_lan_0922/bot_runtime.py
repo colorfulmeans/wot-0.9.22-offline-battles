@@ -5288,6 +5288,8 @@ class BotRuntime(object):
             control_sampled_at=(command.get('control_trace') or {}).get('sampled_at'),
             decision_id=planning.get('id'), decision_sampled_at=planning.get('sampled_at'),
             partial_pivot_search=command.get('partial_pivot_search'),
+            track_retrace=command.get('track_retrace'),
+            track_retrace_terminal=driver.get('track_retrace_terminal'),
             driver_blocked_observation=driver.get('blocked_observation'),
             driver_alignment=driver.get('alignment_observation'),
             failed_yaws=sorted((driver.get('failed_yaws') or {}).items())[:24],
@@ -5514,6 +5516,8 @@ class BotRuntime(object):
                 control_sampled_simulation_at=(command.get('control_trace') or {}).get('sampled_at'),
                 command_mode=command.get('recovery_mode'))
         driver_trace['failure_receipts'] = list(driver_state.get('failure_receipts') or ())
+        driver_trace['track_retrace'] = ai_driver.LocalDriver.track_retrace_evidence(driver_state)
+        driver_trace['track_retrace_terminal'] = dict(driver_state.get('track_retrace_terminal') or {})
         driver_trace['arrival_trace'] = dict(driver_state.get('arrival_trace') or {})
         blocked_observation = dict(driver_state.get('blocked_observation') or {})
         if blocked_observation:
@@ -15169,7 +15173,8 @@ class BotRuntime(object):
                     _distance(position, _point(move_position, position)) -
                     ai_driver.WAYPOINT_ARRIVAL_RADIUS)
                 maximum_probe_distance = min(remaining, reactive_horizon)
-            elif command.get('recovery_mode') in ('short_forward_escape', 'short_reverse_escape'):
+            elif command.get('recovery_mode') in (
+                    'short_forward_escape', 'short_reverse_escape', 'track_retrace'):
                 maximum_probe_distance = self._short_escape_commit_distance(
                     state, command, position, now)
                 if maximum_probe_distance <= 0.05:
@@ -15611,7 +15616,8 @@ class BotRuntime(object):
                 throttle = 0.0
                 state['movement_dir'] = 0
                 if ((command.get('recovery_mode') in
-                        ('short_forward_escape', 'short_reverse_escape') or
+                        ('short_forward_escape', 'short_reverse_escape',
+                         'track_retrace') or
                         (command.get('recovery_mode') == 'forward_escape' and
                          abs(state['_committed_corridor']['throttle_before']) > 0.01)) and
                         abs(_angle_delta(candidate_hull_yaw,
