@@ -1,7 +1,7 @@
 """Launcher logic for the exact supported 0.9.22 client.
 
 This module keeps the client contract explicit and writes only the user-owned
-settings files that the port already reads at client startup.
+settings files that the mod already reads at client startup.
 """
 
 from __future__ import annotations
@@ -17,9 +17,6 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
 
-PORT_0_9_22 = "0.9.22"
-SUPPORTED_PORTS = (PORT_0_9_22,)
-
 MODE_SINGLE = "single"
 MODE_JOIN = "join"
 MODES = (MODE_SINGLE, MODE_JOIN)
@@ -27,18 +24,11 @@ MODES = (MODE_SINGLE, MODE_JOIN)
 DEFAULT_SERVER_PORT = 28782
 DEFAULT_TEAM_SIZE = 15
 DEFAULT_PREFERRED_TEAM = 0
-MIN_TEAM_SIZE = 1
-MAX_TEAM_SIZE = 15
 LOCAL_HOST = "127.0.0.1"
 GAME_EXECUTABLE = "WorldOfTanks.exe"
-# The client can close its first process and start another one while it
-# starts up. The launcher waits this long after the last one before it
-# stops the LAN server.
-GAME_RESTART_GRACE_SECONDS = 8.0
 GAME_SHUTDOWN_TIMEOUT_SECONDS = 10.0
 GAME_SHUTDOWN_POLL_SECONDS = 0.1
-PAIRED_PLAYER_WINDOW_CLOSE_GRACE_SECONDS = 3.0
-PAIRED_PLAYER_WINDOW_POLL_SECONDS = 0.25
+PAIRED_PLAYER_POLL_SECONDS = 0.25
 KNOWN_FOLDER_LIMIT = 10
 COMMON_GAME_ROOTS = (
     "C:\\Games", "C:\\Program Files", "C:\\Program Files (x86)",
@@ -46,6 +36,9 @@ COMMON_GAME_ROOTS = (
     "E:\\", "E:\\Games",
 )
 SERVE_FLAG = "--serve"
+# The bundled server runs as "<launcher> --serve 0.9.22"; the CI workflows
+# start the frozen launcher with the same two arguments.
+SERVE_CLIENT_VERSION = "0.9.22"
 
 _VERSION_PATTERN = re.compile(r"v\.(\d+(?:\.\d+)+)(?:\s+#(\d+))?")
 _SUPPORTED_0_9_22_PREFIX = (0, 9, 22)
@@ -56,7 +49,6 @@ _BUILD_IDENTITY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 _MOD_MARKER_0_9_22 = os.path.join(
     "mods", "0.9.22.0.1", "*offline_lan_0922*.wotmod")
 
-SERVER_TEAM_SIZE_ENV_0922 = "WOT_0922_TEAM_SIZE"
 SERVER_TEAM1_SIZE_ENV_0922 = "WOT_0922_TEAM1_SIZE"
 SERVER_TEAM2_SIZE_ENV_0922 = "WOT_0922_TEAM2_SIZE"
 SERVER_BOT_LINEUP_ENV_0922 = "WOT_0922_BOT_LINEUP"
@@ -85,8 +77,6 @@ BUILD_IDENTITY_ENV = "WOT_OFFLINE_BUILD_IDENTITY"
 # Detailed diagnostic logging for one launch; the server, hidden worker and
 # visible client of that launch all receive the same explicit value.
 DIAGNOSTICS_ENV = "WOT_OFFLINE_DIAGNOSTICS"
-PLAYER_ENGINE_CONFIG_0922 = "engine_config.offline-player.xml"
-WORKER_ENGINE_CONFIG_0922 = "engine_config.offline-worker.xml"
 PLAYER_ARGUMENT_0922 = "--player"
 WORKER_ONLY_ARGUMENT_0922 = "--worker-only"
 PAIRED_PLAYER_ARGUMENT_0922 = "--paired-player"
@@ -115,22 +105,20 @@ _BUNDLED_SERVER_ENTRY_0_9_22 = os.path.join(
     "0.9.22", "server", "windows_server.py")
 _SOURCE_SERVER_ENTRY_0_9_22 = os.path.join("server", "windows_server.py")
 
-_SERVER_PROBES = {
-    PORT_0_9_22: {
-        "protocol": 5,
-        "client_build": "wot-0.9.22.0.1-cn-1513",
-        "vehicle": "ussr:R11_MS-1",
-        "capabilities": (
-            "projectile_ledger_v2", "destructible_catalog_v5",
-            "ram_contact_ledger_v2", "human_ram_timeline_v1",
-            "player_projectile_owner_v1", "player_environment_v2",
-            "effective_params_v1", "ricochet_continuation_v1"),
-        "server_capabilities": (
-            "destructible_catalog_v5", "ram_contact_ledger_v2",
-            "human_ram_timeline_v1", "player_projectile_owner_v1",
-            "player_environment_v2", "effective_params_v1",
-            "ricochet_continuation_v1"),
-    },
+_SERVER_PROBE = {
+    "protocol": 5,
+    "client_build": "wot-0.9.22.0.1-cn-1513",
+    "vehicle": "ussr:R11_MS-1",
+    "capabilities": (
+        "projectile_ledger_v2", "destructible_catalog_v5",
+        "ram_contact_ledger_v2", "human_ram_timeline_v1",
+        "player_projectile_owner_v1", "player_environment_v2",
+        "effective_params_v1", "ricochet_continuation_v1"),
+    "server_capabilities": (
+        "destructible_catalog_v5", "ram_contact_ledger_v2",
+        "human_ram_timeline_v1", "player_projectile_owner_v1",
+        "player_environment_v2", "effective_params_v1",
+        "ricochet_continuation_v1"),
 }
 
 LISTENER_FREE = "free"
@@ -138,11 +126,9 @@ LISTENER_COMPATIBLE = "compatible"
 LISTENER_OCCUPIED = "occupied"
 
 _DATASETS_0_9_22 = ("navgraphs", "foliage", "destructibles")
-_DATA_INVENTORIES = {
-    PORT_0_9_22: tuple((
-        "mods/configs/offline_lan_0922/%s" % dataset, 41)
-        for dataset in _DATASETS_0_9_22),
-}
+_BAKED_DATA_ROOTS = tuple(
+    ("mods/configs/offline_lan_0922/%s" % dataset, 41)
+    for dataset in _DATASETS_0_9_22)
 
 
 class LauncherError(Exception):
@@ -205,26 +191,20 @@ def launcher_log_path():
         LAUNCHER_LOG_FILENAME)
 
 
-def visible_client_command(game_root, port_version, paired_worker=False):
-    """Build the visible client command for one supported port."""
-    if port_version != PORT_0_9_22:
-        raise LauncherError("This client version is not supported.")
+def visible_client_command(game_root, paired_worker=False):
+    """Build the visible client command."""
     argument = (PAIRED_PLAYER_ARGUMENT_0922 if paired_worker
                 else PLAYER_ARGUMENT_0922)
     return [worker_starter_executable(game_root), argument]
 
 
-def visible_client_environment(port_version, host=LOCAL_HOST,
-                               port=DEFAULT_SERVER_PORT,
+def visible_client_environment(host=LOCAL_HOST, port=DEFAULT_SERVER_PORT,
                                paired_worker=False, environment=None,
-                               preferred_team=DEFAULT_PREFERRED_TEAM, language="en",
-                               diagnostics=False):
+                               language="en", diagnostics=False):
     """Keep worker-only state out of the visible game process."""
     environment = dict(os.environ if environment is None else environment)
-    if port_version != PORT_0_9_22:
-        return environment
     _apply_payload_identity_environment(
-        environment, bundled_payload_identity(port_version))
+        environment, bundled_payload_identity())
     _apply_diagnostics_environment(environment, diagnostics)
     for name in (HIDDEN_DESKTOP_ENV_0922, WORKER_READY_MARKER_ENV_0922,
                  "BW_RES_PATH", "WOT_OFFLINE_WORKER_RES_PATH"):
@@ -233,8 +213,9 @@ def visible_client_environment(port_version, host=LOCAL_HOST,
     environment[CLIENT_MODE_ENV_0922] = PLAYER_MODE_0922
     environment[CLIENT_SERVER_HOST_ENV_0922] = str(host)
     environment[CLIENT_SERVER_PORT_ENV_0922] = str(int(port))
-    environment[CLIENT_PREFERRED_TEAM_ENV_0922] = str(
-        parse_preferred_team(preferred_team))
+    # Keep the client's fallback at automatic assignment so an inherited value
+    # cannot pick a team; the waiting-room choice still wins.
+    environment[CLIENT_PREFERRED_TEAM_ENV_0922] = str(DEFAULT_PREFERRED_TEAM)
     if paired_worker:
         environment[ALLOW_MULTIPLE_CLIENTS_ENV_0922] = "1"
     else:
@@ -258,14 +239,11 @@ def starter_stop_command(game_root, process_id):
 
 
 def worker_environment(game_root, host=LOCAL_HOST,
-                       port=DEFAULT_SERVER_PORT,
-                       team_size=DEFAULT_TEAM_SIZE, environment=None,
-                       team1_size=None, team2_size=None, diagnostics=False):
+                       port=DEFAULT_SERVER_PORT, environment=None,
+                       diagnostics=False):
     """Build the endpoint inherited by the hidden simulation client."""
     environment = server_environment(
-        PORT_0_9_22, game_root, environment, team_size=team_size,
-        team1_size=team1_size, team2_size=team2_size,
-        diagnostics=diagnostics)
+        game_root, environment, diagnostics=diagnostics)
     environment[CLIENT_SERVER_HOST_ENV_0922] = str(host)
     environment[CLIENT_SERVER_PORT_ENV_0922] = str(int(port))
     # Both clients use the installed paths.xml, including its mod roots.
@@ -292,37 +270,21 @@ def read_client_identity(game_root):
     return (match.group(1), match.group(2))
 
 
-def read_client_version(game_root):
-    """Return the dotted client version recorded in the stock version.xml."""
-    identity = read_client_identity(game_root)
-    return identity[0] if identity is not None else None
-
-
-def port_for_version(version, build=None):
+def is_supported_version(version):
+    """Report whether a version.xml version is a 0.9.22 client."""
     if not version:
-        return None
+        return False
     try:
         parts = tuple(int(part) for part in str(version).split(".")[:3])
     except (TypeError, ValueError):
-        return None
-    if parts == _SUPPORTED_0_9_22_PREFIX:
-        return PORT_0_9_22
-    return None
+        return False
+    return parts == _SUPPORTED_0_9_22_PREFIX
 
 
-def installed_port(game_root):
-    """Return the port whose client mod is installed in this game folder."""
+def client_mod_installed(game_root):
+    """Report whether this game folder holds an installed offline mod package."""
     marker = os.path.join(game_root, _MOD_MARKER_0_9_22)
-    if any(os.path.isfile(candidate) for candidate in glob.glob(marker)):
-        return PORT_0_9_22
-    return None
-
-
-def detect_port(game_root):
-    identity = read_client_identity(game_root)
-    if identity is None:
-        return None
-    return port_for_version(identity[0], identity[1])
+    return any(os.path.isfile(candidate) for candidate in glob.glob(marker))
 
 
 def inspect_game_root(game_root):
@@ -330,56 +292,35 @@ def inspect_game_root(game_root):
     game_root = os.path.abspath(game_root or "")
     identity = read_client_identity(game_root)
     version, build = identity if identity is not None else (None, None)
-    installed = installed_port(game_root)
-    port_version = (port_for_version(version, build)
-                    if identity is not None else
-                    (installed if installed == PORT_0_9_22 else None))
+    mod_installed = client_mod_installed(game_root)
+    supported = (is_supported_version(version) if identity is not None
+                 else mod_installed)
     return {
         "path": game_root,
         "has_executable": os.path.isfile(game_executable(game_root)),
         "version": version,
         "build": build,
-        "client": port_version,
-        "mod_installed": (port_version is not None and
-                          installed == port_version),
+        "supported": supported,
+        "mod_installed": supported and mod_installed,
     }
 
 
-def plan_session(status, mode, join_text="", team_size=DEFAULT_TEAM_SIZE,
-                 vehicle_profile=None, team1_size=None, team2_size=None,
-                 preferred_team=DEFAULT_PREFERRED_TEAM):
+def plan_session(status, mode, join_text="", vehicle_profile=None):
     """Turn the window fields into one battle session, or explain the problem."""
     if not status.get("has_executable"):
         raise LauncherError(
             "Select the folder that contains %s." % GAME_EXECUTABLE)
-    port_version = status.get("client")
-    if port_version not in SUPPORTED_PORTS:
+    if not status.get("supported"):
         raise LauncherError("This client version is not supported.")
     if mode not in MODES:
         raise LauncherError("Select single player, host, or join.")
     host, tcp_port = endpoint_for_mode(mode, join_text)
-    effective_team_size = DEFAULT_TEAM_SIZE
-    effective_team1_size = DEFAULT_TEAM_SIZE
-    effective_team2_size = DEFAULT_TEAM_SIZE
-    if mode != MODE_JOIN:
-        effective_team1_size = parse_team_size(
-            team_size if team1_size is None else team1_size)
-        effective_team2_size = parse_team_size(
-            team_size if team2_size is None else team2_size)
-        effective_team_size = max(
-            effective_team1_size, effective_team2_size)
-    effective_preferred_team = parse_preferred_team(preferred_team)
     profile_name = str(vehicle_profile or "").strip() or None
     return {
-        "client": port_version,
         "mode": mode,
         "host": host,
         "tcp_port": tcp_port,
-        "needs_server": server_required(port_version, mode),
-        "team_size": effective_team_size,
-        "team1_size": effective_team1_size,
-        "team2_size": effective_team2_size,
-        "preferred_team": effective_preferred_team,
+        "needs_server": server_required(mode),
         "vehicle_profile": profile_name,
     }
 
@@ -405,45 +346,13 @@ def parse_endpoint(text, default_port=DEFAULT_SERVER_PORT):
     return (host, port)
 
 
-def parse_team_size(value):
-    """Validate the total number of tanks on each team, including players."""
-    if isinstance(value, bool):
-        raise LauncherError("Tanks per team must be a whole number from 1 to 15.")
-    try:
-        team_size = int(value)
-    except (TypeError, ValueError):
-        raise LauncherError("Tanks per team must be a number from 1 to 15.")
-    if isinstance(value, float) and value != team_size:
-        raise LauncherError("Tanks per team must be a whole number from 1 to 15.")
-    if team_size < MIN_TEAM_SIZE or team_size > MAX_TEAM_SIZE:
-        raise LauncherError("Tanks per team must be 1-15.")
-    return team_size
-
-
-def parse_preferred_team(value):
-    """Return zero for automatic assignment, or the explicit team 1/2."""
-    if value in (None, "", "auto", "Auto"):
-        return DEFAULT_PREFERRED_TEAM
-    if isinstance(value, bool):
-        raise LauncherError("Preferred team must be Automatic, Team 1, or Team 2.")
-    try:
-        team = int(value)
-    except (TypeError, ValueError):
-        raise LauncherError("Preferred team must be Automatic, Team 1, or Team 2.")
-    if isinstance(value, float) and value != team:
-        raise LauncherError("Preferred team must be Automatic, Team 1, or Team 2.")
-    if team not in (0, 1, 2):
-        raise LauncherError("Preferred team must be Automatic, Team 1, or Team 2.")
-    return team
-
-
 def endpoint_for_mode(mode, join_text="", default_port=DEFAULT_SERVER_PORT):
     if mode == MODE_JOIN:
         return parse_endpoint(join_text, default_port)
     return (LOCAL_HOST, default_port)
 
 
-def server_required(unused_port_version, mode):
+def server_required(mode):
     """Report whether the launcher must run a server for this mode.
 
     Every battle uses the LAN server, including a single-player battle, so only
@@ -492,8 +401,7 @@ def _read_json(path):
     return value if isinstance(value, dict) else None
 
 
-def write_0_9_22_settings(game_root, mode, host, port, name=None,
-                          save_slot=None):
+def write_settings(game_root, host, port, name=None, save_slot=None):
     config_dir = os.path.join(game_root, "mods", "configs", "offline_lan_0922")
     endpoint_path = os.path.join(config_dir, "server_endpoint.json")
     _write_json(endpoint_path, {
@@ -526,14 +434,6 @@ def write_0_9_22_settings(game_root, mode, host, port, name=None,
     return written
 
 
-def write_settings(game_root, port_version, mode, host, port, name=None,
-                   save_slot=None):
-    if port_version == PORT_0_9_22:
-        return write_0_9_22_settings(
-            game_root, mode, host, port, name, save_slot)
-    raise LauncherError("This game folder is not a supported client.")
-
-
 SERVER_PAYLOAD_DIR = "servers"
 CLIENT_PAYLOAD_DIR = "client"
 PROCDUMP_FILENAME = "procdump.exe"
@@ -547,59 +447,36 @@ PROCDUMP_ARCHIVE_MAX_BYTES = 8 * 1024 * 1024
 PROCDUMP_EXECUTABLE_MAX_BYTES = 8 * 1024 * 1024
 INSTALL_MARKER_NAME = "launcher_install.json"
 
-# Where each port keeps the files the launcher must not delete, and the
-# marker that records which package is installed.
-_USER_DIRS = {
-    PORT_0_9_22: "mods/configs/offline_lan_0922",
-}
-
-_MUTABLE_STATE_0_9_22 = (
-    "config.json",
-    "server_endpoint.json",
-    "account_state.json",
-    "garage_state.json",
-    "postbattle_state.json",
-)
-
-# Where save slots live below the user data directory.  It matches the client's
-# ``config.SAVES_DIR_NAME`` and only ever appears inside the game folder when
-# the installation has no APPDATA to use instead.
-SAVES_DIR_NAME_0_9_22 = "saves"
+# Where the mod keeps the files the launcher must not delete, and the marker
+# that records which package is installed.
+_USER_DIR = "mods/configs/offline_lan_0922"
 
 # Directories the launcher replaces as one unit, the files of its own package
 # it removes from a shared directory, and the members it writes only when they
 # are absent.  The replacement roots keep stale baked data out of a new server
 # run without touching the user's endpoint, account state, or configuration.
-_CLIENT_INSTALL = {
-    PORT_0_9_22: {
-        "replace": tuple(
-            "mods/configs/offline_lan_0922/%s" % name
-            for name in _DATASETS_0_9_22),
-        "prune": (
-            ("mods/0.9.22.0.1", "*offline_lan_0922*"),
-            ("mods/configs/offline_lan_0922",
-             BUILD_IDENTITY_FILENAME_0922),
-        ),
-        "keep": ("mods/configs/offline_lan_0922/config.json",),
-        "allowed": (
-            "mods/0.9.22.0.1/",
-            "mods/configs/offline_lan_0922/",
-            "res_mods/0.9.22.0.1/",
-            WORKER_STARTER_FILENAME_0922,
-        ),
-        "suffixes": (".exe", ".json", ".pyd", ".wotmod", ".xml"),
-        "required": tuple(
-            "mods/configs/offline_lan_0922/%s/manifest.json" % name
-            for name in _DATASETS_0_9_22) + (
-            "mods/configs/offline_lan_0922/config.json",
-        ) + _CLIENT_RUNTIME_FILES_0_9_22,
-        "owned_files": (
-            (BUILD_IDENTITY_RELATIVE_PATH_0922,) +
-            _CLIENT_RUNTIME_FILES_0_9_22),
-        "package_pattern": (
-            "mods/0.9.22.0.1/*offline_lan_0922*.wotmod"),
-    },
-}
+_INSTALL_REPLACE = tuple(
+    "mods/configs/offline_lan_0922/%s" % name for name in _DATASETS_0_9_22)
+_INSTALL_PRUNE = (
+    ("mods/0.9.22.0.1", "*offline_lan_0922*"),
+    ("mods/configs/offline_lan_0922", BUILD_IDENTITY_FILENAME_0922),
+)
+_INSTALL_KEEP = ("mods/configs/offline_lan_0922/config.json",)
+_INSTALL_ALLOWED_PREFIXES = (
+    "mods/0.9.22.0.1/",
+    "mods/configs/offline_lan_0922/",
+    "res_mods/0.9.22.0.1/",
+    WORKER_STARTER_FILENAME_0922,
+)
+_INSTALL_SUFFIXES = (".exe", ".json", ".pyd", ".wotmod", ".xml")
+_INSTALL_REQUIRED = tuple(
+    "mods/configs/offline_lan_0922/%s/manifest.json" % name
+    for name in _DATASETS_0_9_22) + (
+    "mods/configs/offline_lan_0922/config.json",
+) + _CLIENT_RUNTIME_FILES_0_9_22
+_INSTALL_OWNED_FILES = (
+    (BUILD_IDENTITY_RELATIVE_PATH_0922,) + _CLIENT_RUNTIME_FILES_0_9_22)
+_INSTALL_PACKAGE_PATTERN = "mods/0.9.22.0.1/*offline_lan_0922*.wotmod"
 
 
 def repository_root():
@@ -847,13 +724,12 @@ def server_root(base_dir=None):
     return repository_root()
 
 
-def client_archive(port_version, base_dir=None):
-    """Return the bundled client archive for one port, when it exists."""
+def client_archive(base_dir=None):
+    """Return the bundled client archive, when it exists."""
     if base_dir is None:
         bundle_dir = getattr(sys, "_MEIPASS", None)
         base_dir = bundle_dir or repository_root()
-    path = os.path.join(base_dir, CLIENT_PAYLOAD_DIR,
-                        "%s.zip" % port_version)
+    path = os.path.join(base_dir, CLIENT_PAYLOAD_DIR, "0.9.22.zip")
     return path if os.path.isfile(path) else None
 
 
@@ -883,8 +759,8 @@ def _decode_payload_identity(payload):
     return _normalize_payload_identity(value)
 
 
-def _archive_payload_identity(path, port_version):
-    if port_version != PORT_0_9_22 or path is None:
+def _archive_payload_identity(path):
+    if path is None:
         return None
     import zipfile
 
@@ -896,16 +772,13 @@ def _archive_payload_identity(path, port_version):
     return _decode_payload_identity(payload)
 
 
-def bundled_payload_identity(port_version, base_dir=None):
+def bundled_payload_identity(base_dir=None):
     """Read the identity generated into this launcher's trusted payload."""
-    return _archive_payload_identity(
-        client_archive(port_version, base_dir), port_version)
+    return _archive_payload_identity(client_archive(base_dir))
 
 
-def installed_payload_identity(game_root, port_version):
+def installed_payload_identity(game_root):
     """Read the loose identity installed beside the package-owned data."""
-    if port_version != PORT_0_9_22:
-        return None
     try:
         with open(_relative_path(
                 game_root, BUILD_IDENTITY_RELATIVE_PATH_0922), "rb") as stream:
@@ -938,16 +811,18 @@ def _apply_diagnostics_environment(environment, diagnostics):
     return environment
 
 
-def _payload_release(path, port_version):
-    """Return a stable package label without hashing the trusted payload."""
+def _payload_release(path):
+    """Return a stable package label without hashing the trusted payload.
+
+    Installed launcher_install.json markers hold this label, so it keeps the
+    "0.9.22:" prefix they were written with.
+    """
     import zipfile
 
-    if port_version == PORT_0_9_22:
-        identity = _archive_payload_identity(path, port_version)
-        if identity is not None:
-            return "%s:%s:%s" % (
-                port_version, identity["semanticVersion"],
-                identity["buildIdentity"])
+    identity = _archive_payload_identity(path)
+    if identity is not None:
+        return "0.9.22:%s:%s" % (
+            identity["semanticVersion"], identity["buildIdentity"])
 
     with zipfile.ZipFile(path, "r") as archive:
         packages = sorted(
@@ -955,22 +830,21 @@ def _payload_release(path, port_version):
             if name.lower().endswith(".wotmod") and
             "offline_lan_0922" in os.path.basename(name))
     if packages:
-        return "%s:%s" % (port_version, ",".join(packages))
+        return "0.9.22:%s" % ",".join(packages)
     stat_result = os.stat(path)
     modified_ns = getattr(
         stat_result, "st_mtime_ns", int(stat_result.st_mtime * 1000000000))
-    return "%s:%s:%d:%d" % (
-        port_version, os.path.basename(path), stat_result.st_size, modified_ns)
+    return "0.9.22:%s:%d:%d" % (
+        os.path.basename(path), stat_result.st_size, modified_ns)
 
 
-def install_marker_path(game_root, port_version):
+def install_marker_path(game_root):
     return os.path.join(game_root,
-                        *(_USER_DIRS[port_version].split("/") +
-                          [INSTALL_MARKER_NAME]))
+                        *(_USER_DIR.split("/") + [INSTALL_MARKER_NAME]))
 
 
-def installed_release(game_root, port_version):
-    marker = _read_json(install_marker_path(game_root, port_version))
+def installed_release(game_root):
+    marker = _read_json(install_marker_path(game_root))
     return (marker or {}).get("release")
 
 
@@ -999,11 +873,11 @@ def _path_is_covered(path, roots):
     return False
 
 
-def _data_inventory(port_version, read_member, has_member):
+def _data_inventory(read_member, has_member):
     """Return the complete baked-data member set, or None when incomplete."""
     expected = set()
     try:
-        for data_root, map_count in _DATA_INVENTORIES[port_version]:
+        for data_root, map_count in _BAKED_DATA_ROOTS:
             manifest_member = "%s/manifest.json" % data_root
             expected.add(manifest_member)
             manifest = json.loads(read_member(manifest_member).decode("utf-8"))
@@ -1028,7 +902,7 @@ def _data_inventory(port_version, read_member, has_member):
     return expected
 
 
-def _validate_archive(archive, game_root, port_version, layout):
+def _validate_archive(archive, game_root):
     """Return safe file members after validating the complete client ZIP."""
     import stat
 
@@ -1042,10 +916,10 @@ def _validate_archive(archive, game_root, port_version, layout):
         if (not member or "\\" in member or
                 any(not part or part in (".", "..") for part in parts) or
                 not any(member.startswith(prefix)
-                        for prefix in layout["allowed"]) or
-                not member.lower().endswith(layout["suffixes"])):
+                        for prefix in _INSTALL_ALLOWED_PREFIXES) or
+                not member.lower().endswith(_INSTALL_SUFFIXES)):
             raise LauncherError(
-                "The bundled %s mod contains an invalid path." % port_version)
+                "The bundled 0.9.22 mod contains an invalid path.")
         target = os.path.join(game_root, *parts)
         if not _inside(game_root, target):
             raise LauncherError(
@@ -1053,30 +927,27 @@ def _validate_archive(archive, game_root, port_version, layout):
         key = member.casefold()
         if key in seen:
             raise LauncherError(
-                "The bundled %s mod contains duplicate paths." % port_version)
+                "The bundled 0.9.22 mod contains duplicate paths.")
         seen.add(key)
         mode = int(info.external_attr) >> 16
         if mode and stat.S_ISLNK(mode):
             raise LauncherError(
-                "The bundled %s mod contains a symbolic link." % port_version)
+                "The bundled 0.9.22 mod contains a symbolic link.")
         members.append((info, member))
     names = set(member for unused, member in members)
-    missing = [name for name in layout["required"] if name not in names]
-    pattern = layout["package_pattern"]
-    packages = [name for name in names if pattern and
-                fnmatch.fnmatch(name, pattern)]
-    if missing or (pattern and len(packages) != 1):
-        raise LauncherError(
-            "The bundled %s mod is incomplete." % port_version)
+    missing = [name for name in _INSTALL_REQUIRED if name not in names]
+    packages = [name for name in names
+                if fnmatch.fnmatch(name, _INSTALL_PACKAGE_PATTERN)]
+    if missing or len(packages) != 1:
+        raise LauncherError("The bundled 0.9.22 mod is incomplete.")
     inventory = _data_inventory(
-        port_version, archive.read, lambda member: member in names)
+        archive.read, lambda member: member in names)
     if inventory is None:
-        raise LauncherError(
-            "The bundled %s baked data is incomplete." % port_version)
-    owned_files = set(layout["owned_files"])
+        raise LauncherError("The bundled 0.9.22 baked data is incomplete.")
+    owned_files = set(_INSTALL_OWNED_FILES)
     if BUILD_IDENTITY_RELATIVE_PATH_0922 not in names:
         owned_files.discard(BUILD_IDENTITY_RELATIVE_PATH_0922)
-    expected = (inventory | set(layout["keep"]) | set(packages) |
+    expected = (inventory | set(_INSTALL_KEEP) | set(packages) |
                 owned_files)
     if names != expected:
         raise LauncherError(
@@ -1084,26 +955,23 @@ def _validate_archive(archive, game_root, port_version, layout):
     bad_member = archive.testzip()
     if bad_member is not None:
         raise LauncherError(
-            "The bundled %s mod is corrupt: %s" %
-            (port_version, bad_member))
+            "The bundled 0.9.22 mod is corrupt: %s" % bad_member)
     return members
 
 
-def _installation_complete(game_root, port_version, layout):
+def _installation_complete(game_root):
     if any(not os.path.isfile(_relative_path(game_root, relative))
-           for relative in layout["required"]):
+           for relative in _INSTALL_REQUIRED):
         return False
-    pattern = layout["package_pattern"]
-    if pattern is not None:
-        matches = glob.glob(_relative_path(game_root, pattern))
-        if len([path for path in matches if os.path.isfile(path)]) != 1:
-            return False
+    matches = glob.glob(_relative_path(game_root, _INSTALL_PACKAGE_PATTERN))
+    if len([path for path in matches if os.path.isfile(path)]) != 1:
+        return False
     def read_member(member):
         with open(_relative_path(game_root, member), "rb") as stream:
             return stream.read()
 
     if _data_inventory(
-            port_version, read_member,
+            read_member,
             lambda member: os.path.isfile(
                 _relative_path(game_root, member))) is None:
         return False
@@ -1129,7 +997,7 @@ def _stage_archive(archive, members, game_root, transaction_root):
     return staged_root
 
 
-def _transactional_install(game_root, staged_root, members, layout):
+def _transactional_install(game_root, staged_root, members):
     """Swap staged package-owned paths in, restoring every old path on error."""
     transaction_root = os.path.dirname(staged_root)
     backup_root = os.path.join(transaction_root, "backup")
@@ -1138,9 +1006,9 @@ def _transactional_install(game_root, staged_root, members, layout):
     os.makedirs(failed_root)
 
     replace_targets = [
-        _relative_path(game_root, relative) for relative in layout["replace"]]
+        _relative_path(game_root, relative) for relative in _INSTALL_REPLACE]
     operations = []
-    for relative, target in zip(layout["replace"], replace_targets):
+    for relative, target in zip(_INSTALL_REPLACE, replace_targets):
         source = os.path.join(staged_root, *relative.split("/"))
         if not os.path.isdir(source):
             raise LauncherError(
@@ -1151,13 +1019,13 @@ def _transactional_install(game_root, staged_root, members, layout):
         target = _relative_path(game_root, member)
         if _path_is_covered(target, replace_targets):
             continue
-        if member in layout["keep"] and os.path.isfile(target):
+        if member in _INSTALL_KEEP and os.path.isfile(target):
             continue
         operations.append((source, target))
 
     operation_targets = [target for unused, target in operations]
     prune_targets = []
-    for relative, pattern in layout["prune"]:
+    for relative, pattern in _INSTALL_PRUNE:
         directory = _relative_path(game_root, relative)
         for path in sorted(glob.glob(os.path.join(directory, pattern))):
             if (os.path.isfile(path) and
@@ -1248,7 +1116,7 @@ def describe_exit_code(code):
     return str(value)
 
 
-def install_client_mod(game_root, port_version, base_dir=None, force=False):
+def install_client_mod(game_root, base_dir=None, force=False):
     """Install the bundled mod and report what changed.
 
     The user's own files stay: this only clears the directories the package
@@ -1259,21 +1127,16 @@ def install_client_mod(game_root, port_version, base_dir=None, force=False):
     import tempfile
     import zipfile
 
-    layout = _CLIENT_INSTALL.get(port_version)
-    if layout is None:
-        raise LauncherError("This game folder is not a supported client.")
-    archive_path = client_archive(port_version, base_dir)
+    archive_path = client_archive(base_dir)
     if archive_path is None:
-        raise LauncherError(
-            "This launcher carries no %s mod files." % port_version)
+        raise LauncherError("This launcher carries no 0.9.22 mod files.")
     try:
-        release = _payload_release(archive_path, port_version)
+        release = _payload_release(archive_path)
     except (IOError, OSError, ValueError, zipfile.BadZipFile) as error:
         raise LauncherError(
-            "The bundled %s mod cannot be read: %s" %
-            (port_version, error))
-    payload_identity = bundled_payload_identity(port_version, base_dir)
-    installed_identity = installed_payload_identity(game_root, port_version)
+            "The bundled 0.9.22 mod cannot be read: %s" % error)
+    payload_identity = bundled_payload_identity(base_dir)
+    installed_identity = installed_payload_identity(game_root)
     identity_actions = [
         "Bundled 0.9.22 payload: %s." %
         payload_identity_text(payload_identity),
@@ -1288,9 +1151,9 @@ def install_client_mod(game_root, port_version, base_dir=None, force=False):
     identity_current = (
         payload_identity is not None and
         installed_identity == payload_identity)
-    if (not force and installed_release(game_root, port_version) == release
+    if (not force and installed_release(game_root) == release
             and identity_current
-            and _installation_complete(game_root, port_version, layout)):
+            and _installation_complete(game_root)):
         identity_actions.append(
             "Install decision: keep the installed 0.9.22 payload; "
             "the build identity and package-owned files are current.")
@@ -1298,7 +1161,7 @@ def install_client_mod(game_root, port_version, base_dir=None, force=False):
         return identity_actions
     if force:
         decision = "forced reinstall"
-    elif installed_port(game_root) == port_version:
+    elif client_mod_installed(game_root):
         decision = "reinstall"
     else:
         decision = "install"
@@ -1319,19 +1182,17 @@ def install_client_mod(game_root, port_version, base_dir=None, force=False):
             archive = zipfile.ZipFile(archive_path)
         except (IOError, OSError, zipfile.BadZipFile) as error:
             raise LauncherError(
-                "The bundled %s mod cannot be opened: %s" %
-                (port_version, error))
+                "The bundled 0.9.22 mod cannot be opened: %s" % error)
         try:
-            members = _validate_archive(
-                archive, game_root, port_version, layout)
+            members = _validate_archive(archive, game_root)
             staged_root = _stage_archive(
                 archive, members, game_root, transaction_root)
         finally:
             archive.close()
         actions, written = _transactional_install(
-            game_root, staged_root, members, layout)
+            game_root, staged_root, members)
         actions[0:0] = identity_actions
-        actions.append("Installed %d %s mod paths" % (written, port_version))
+        actions.append("Installed %d 0.9.22 mod paths" % written)
         try:
             marker = {"release": release}
             if payload_identity is not None:
@@ -1339,14 +1200,13 @@ def install_client_mod(game_root, port_version, base_dir=None, force=False):
                     "semanticVersion": payload_identity["semanticVersion"],
                     "buildIdentity": payload_identity["buildIdentity"],
                 })
-            _write_json(install_marker_path(game_root, port_version), marker)
+            _write_json(install_marker_path(game_root), marker)
         except (IOError, OSError):
             actions.append(
                 "The mod was installed, but its update marker could not be saved.")
         actions.append(
             "Installed 0.9.22 payload after installation: %s." %
-            payload_identity_text(installed_payload_identity(
-                game_root, port_version)))
+            payload_identity_text(installed_payload_identity(game_root)))
         actions.extend(_upgrade_default_save(game_root))
         return actions
     except LauncherError as error:
@@ -1374,8 +1234,6 @@ def _valid_0_9_22_config(path):
                      "battleDurationSeconds"):
             if name in value:
                 float(value[name])
-        if "max_health" in value:
-            int(value["max_health"])
         if "enabled" in value and not isinstance(value["enabled"], bool):
             return False
         for name in ("vehicle", "name"):
@@ -1387,22 +1245,6 @@ def _valid_0_9_22_config(path):
         if "save_slot" in value and not save_slots.valid_slot_id(
                 value["save_slot"]):
             return False
-        for name in ("physics_tuning", "he_tuning"):
-            if name in value and not isinstance(value[name], dict):
-                return False
-        if ("perfect_accuracy" in value and
-                not isinstance(value["perfect_accuracy"], bool)):
-            return False
-        if "authority_worker_probe" in value:
-            probe = value["authority_worker_probe"]
-            if (not isinstance(probe, dict) or
-                    not isinstance(probe.get("enabled"), bool)):
-                return False
-            seconds = float(probe.get("stageSeconds"))
-            if (seconds != seconds or seconds in (float("inf"),
-                                                  float("-inf")) or
-                    seconds < 15.0 or seconds > 60.0):
-                return False
     except (IOError, OSError, TypeError, ValueError):
         return False
     return True
@@ -1428,7 +1270,7 @@ def _require_0_9_22_maintenance_target(game_root, is_running=None):
     if not status["has_executable"]:
         raise LauncherError(
             "Select the folder that contains %s." % GAME_EXECUTABLE)
-    if status["client"] != PORT_0_9_22:
+    if not status["supported"]:
         raise LauncherError(
             "Startup repair and saved-data reset require the supported "
             "0.9.22 client.")
@@ -1450,7 +1292,7 @@ def other_launcher_is_running(enumerator=None):
     except Exception as error:
         raise LauncherError('Could not check other offline launcher processes: %s' % error)
     own = os.path.basename(sys.executable).lower()
-    for name in {own, 'wot-0.9.22-offline-battles.exe', 'wot-0.9.22-lan-server.exe'}:
+    for name in {own, 'wot-0.9.22-offline-battles.exe'}:
         if names.count(name) > (1 if name == own else 0):
             return True
     return False
@@ -1484,44 +1326,6 @@ def _normal_client_preferences_path(environment=None):
     return preferences_overlay.normal_profile_path(environment)
 
 
-def backup_normal_client_preferences(game_root, is_running=None,
-                                     environment=None, timestamp=None):
-    """Move the stock client's preferences aside as a recoverable backup."""
-    import time
-
-    _require_0_9_22_maintenance_target(game_root, is_running)
-    path = _normal_client_preferences_path(environment)
-    if path is None:
-        raise LauncherError(
-            "The normal World of Tanks preferences path could not be "
-            "resolved from APPDATA.")
-    if not os.path.lexists(path):
-        return [
-            "The normal World of Tanks preferences.xml is already absent."
-        ]
-    if os.path.islink(path) or not os.path.isfile(path):
-        raise LauncherError(
-            "The normal World of Tanks preferences path is not a regular "
-            "file; it was left unchanged.")
-
-    stamp = str(timestamp or time.strftime("%Y%m%d-%H%M%S"))
-    backup = "%s.wot-offline-backup-%s" % (path, stamp)
-    suffix = 1
-    while os.path.lexists(backup):
-        backup = "%s.wot-offline-backup-%s-%d" % (path, stamp, suffix)
-        suffix += 1
-    try:
-        os.replace(path, backup)
-    except (IOError, OSError) as error:
-        raise LauncherError(
-            "The normal World of Tanks preferences could not be backed up: "
-            "%s" % error)
-    return [
-        "Moved the normal World of Tanks preferences.xml to backup: %s" %
-        backup
-    ]
-
-
 def repair_0_9_22_startup(game_root, base_dir=None, is_running=None):
     """Refresh package-owned files and preserve every usable saved value."""
     _require_0_9_22_maintenance_target(game_root, is_running)
@@ -1531,8 +1335,7 @@ def repair_0_9_22_startup(game_root, base_dir=None, is_running=None):
     if os.path.isfile(config_path) and not _valid_0_9_22_config(config_path):
         quarantined = _quarantine_file(config_path)
     try:
-        actions = install_client_mod(
-            game_root, PORT_0_9_22, base_dir, force=True)
+        actions = install_client_mod(game_root, base_dir, force=True)
         actions.append(ensure_0_9_22_preferences_isolation(game_root))
     except Exception:
         if quarantined is not None and os.path.exists(quarantined):
@@ -1546,130 +1349,6 @@ def repair_0_9_22_startup(game_root, base_dir=None, is_running=None):
     actions.append(
         "Startup repair kept the saved endpoint, named saves and isolated "
         "client preferences; obsolete defaults follow the one-time replacement policy.")
-    return actions
-
-
-def _reset_state_name(name):
-    for base_name in _MUTABLE_STATE_0_9_22:
-        if name == base_name or name in (
-                base_name + ".tmp", base_name + ".bak",
-                base_name + ".invalid"):
-            return True
-        prefix = base_name + ".invalid."
-        if name.startswith(prefix) and name[len(prefix):].isdigit():
-            return True
-        # The client keeps rotated and quarantined copies of a state file
-        # beside it (``garage_state.backup1.json``,
-        # ``garage_state.rejected-...json``).  A confirmed reset promises to
-        # remove what the player earned, and a copy of it is still that.
-        stem, extension = os.path.splitext(base_name)
-        if (name.startswith(stem + ".") and name.endswith(extension) and
-                name != base_name):
-            return True
-    return False
-
-
-def reset_0_9_22_state(game_root, base_dir=None, is_running=None):
-    """Delete this mod's mutable state after the caller confirms the reset."""
-    import shutil
-    import tempfile
-
-    try:
-        from . import save_slots
-    except ImportError:
-        import save_slots
-
-    _require_0_9_22_maintenance_target(game_root, is_running)
-    state_root = _relative_path(
-        game_root, "mods/configs/offline_lan_0922")
-    targets = []
-    fallback_saves_root = os.path.join(
-        state_root, SAVES_DIR_NAME_0_9_22)
-    if os.path.isdir(state_root):
-        targets = [os.path.join(state_root, name)
-                   for name in sorted(os.listdir(state_root))
-                   if _reset_state_name(name) and
-                   os.path.isfile(os.path.join(state_root, name))]
-        # An installation without APPDATA keeps its save slots here instead,
-        # so a reset that skipped this directory would leave every earned
-        # garage behind and contradict what the confirmation promised.
-        if (os.path.isdir(fallback_saves_root) and
-                not os.path.islink(fallback_saves_root)):
-            targets.append(fallback_saves_root)
-    active_saves_root = save_slots.saves_root(game_root)
-    same_saves_root = (
-        os.path.normcase(os.path.abspath(active_saves_root)) ==
-        os.path.normcase(os.path.abspath(fallback_saves_root)))
-    if not same_saves_root:
-        # The default slot deliberately keeps the old APPDATA-root files for
-        # downgrade safety. A confirmed reset must remove those copies too,
-        # otherwise the next start migrates them straight back into default.
-        active_state_root = os.path.dirname(active_saves_root)
-        if os.path.isdir(active_state_root):
-            targets.extend(
-                os.path.join(active_state_root, name)
-                for name in sorted(os.listdir(active_state_root))
-                if _reset_state_name(name) and
-                os.path.isfile(os.path.join(active_state_root, name)))
-        if os.path.lexists(active_saves_root):
-            if (os.path.islink(active_saves_root) or
-                    not os.path.isdir(active_saves_root)):
-                raise LauncherError(
-                    "The offline saves path is not a regular directory; it "
-                    "was left unchanged.")
-            targets.append(active_saves_root)
-    preferences_path = _isolated_0_9_22_preferences_path()
-    if preferences_path is not None and os.path.lexists(preferences_path):
-        if (os.path.islink(preferences_path) or
-                not os.path.isfile(preferences_path)):
-            raise LauncherError(
-                "The isolated client preferences path is not a regular file; "
-                "it was left unchanged.")
-        targets.append(preferences_path)
-
-    backup_root = tempfile.mkdtemp(prefix=".wot-offline-reset-", dir=game_root)
-    backup_roots = [backup_root]
-    moved = []
-    try:
-        external_backup_roots = {}
-        absolute_game_root = os.path.abspath(game_root)
-        for target in targets:
-            absolute_target = os.path.abspath(target)
-            try:
-                target_is_external = os.path.commonpath(
-                    (absolute_game_root, absolute_target)) != absolute_game_root
-            except ValueError:
-                target_is_external = True
-            if target_is_external:
-                # APPDATA and the game can be on different volumes. Keep each
-                # external backup beside its target so both the delete and
-                # rollback remain atomic filesystem replacements.
-                external_backup = tempfile.mkdtemp(
-                    prefix=".wot-offline-reset-",
-                    dir=os.path.dirname(target))
-                external_backup_roots[target] = external_backup
-                backup_roots.append(external_backup)
-        for index, target in enumerate(targets):
-            target_backup_root = external_backup_roots.get(
-                target, backup_root)
-            backup = os.path.join(target_backup_root, str(index))
-            os.replace(target, backup)
-            moved.append((target, backup))
-        actions = install_client_mod(
-            game_root, PORT_0_9_22, base_dir, force=True)
-        actions.append(ensure_0_9_22_preferences_isolation(game_root))
-    except Exception as error:
-        for target, backup in reversed(moved):
-            if os.path.exists(backup):
-                os.replace(backup, target)
-        for directory in reversed(backup_roots):
-            shutil.rmtree(directory, ignore_errors=True)
-        if isinstance(error, LauncherError):
-            raise
-        raise LauncherError("Offline data reset failed: %s" % error)
-    for directory in reversed(backup_roots):
-        shutil.rmtree(directory, ignore_errors=True)
-    actions.insert(0, "Deleted %d offline saved-data file(s)." % len(targets))
     return actions
 
 
@@ -1909,7 +1588,7 @@ def factory_reset_offline(game_root, base_dir=None, is_running=None):
     targets.extend(path for path, unused_member in
                    vehicle_overlays.default_restore_targets(game_root, is_running=is_running))
     def rebuild():
-        actions = install_client_mod(game_root, PORT_0_9_22, base_dir, force=True)
+        actions = install_client_mod(game_root, base_dir, force=True)
         actions.append(ensure_0_9_22_preferences_isolation(game_root))
         _fresh_default_save(game_root)
         # Ensure the public default tactics are usable immediately after reset.
@@ -1922,56 +1601,44 @@ def factory_reset_offline(game_root, base_dir=None, is_running=None):
     return _maintenance_replace(targets, rebuild)
 
 
-def server_script(port_version, base_dir=None):
-    if port_version != PORT_0_9_22:
-        return None
+def server_script(base_dir=None):
     if base_dir is None and not getattr(sys, "_MEIPASS", None):
         return os.path.join(repository_root(), _SOURCE_SERVER_ENTRY_0_9_22)
     return os.path.join(
         server_root(base_dir), _BUNDLED_SERVER_ENTRY_0_9_22)
 
 
-def server_argv(port_version, base_dir=None):
-    script = server_script(port_version, base_dir)
-    if script is None:
-        return None
-    return [script]
+def server_argv(base_dir=None):
+    return [server_script(base_dir)]
 
 
-def server_environment(port_version, game_root, environment=None,
-                       team_size=DEFAULT_TEAM_SIZE, loopback_only=False,
-                       team1_size=None, team2_size=None, bot_lineup=None,
+def server_environment(game_root, environment=None,
+                       loopback_only=False, bot_lineup=None,
                        bot_excluded_vehicles=None, diagnostics=False):
     """Build the endpoint and roster environment for one LAN server."""
     environment = dict(os.environ if environment is None else environment)
-    if port_version == PORT_0_9_22:
-        _apply_payload_identity_environment(
-            environment, bundled_payload_identity(port_version))
-        _apply_diagnostics_environment(environment, diagnostics)
-        team1_size = parse_team_size(
-            team_size if team1_size is None else team1_size)
-        team2_size = parse_team_size(
-            team_size if team2_size is None else team2_size)
-        environment[SERVER_TEAM_SIZE_ENV_0922] = str(
-            max(team1_size, team2_size))
-        environment[SERVER_TEAM1_SIZE_ENV_0922] = str(team1_size)
-        environment[SERVER_TEAM2_SIZE_ENV_0922] = str(team2_size)
-        environment[SERVER_BOT_LINEUP_ENV_0922] = json.dumps(
-            list(bot_lineup or ()), separators=(",", ":"))
-        environment[SERVER_BOT_EXCLUDED_VEHICLES_ENV_0922] = json.dumps(
-            list(bot_excluded_vehicles or ()), separators=(",", ":"))
-        environment[SERVER_VEHICLE_OVERLAY_ROOT_ENV_0922] = os.path.abspath(
-            game_root)
-        if loopback_only:
-            environment[SERVER_LOOPBACK_ONLY_ENV_0922] = "1"
-        else:
-            environment.pop(SERVER_LOOPBACK_ONLY_ENV_0922, None)
+    _apply_payload_identity_environment(
+        environment, bundled_payload_identity())
+    _apply_diagnostics_environment(environment, diagnostics)
+    # Full 15-tank capacity for both teams; writing them keeps inherited
+    # team-size variables away from the server.
+    for name in (SERVER_TEAM1_SIZE_ENV_0922, SERVER_TEAM2_SIZE_ENV_0922):
+        environment[name] = str(DEFAULT_TEAM_SIZE)
+    environment[SERVER_BOT_LINEUP_ENV_0922] = json.dumps(
+        list(bot_lineup or ()), separators=(",", ":"))
+    environment[SERVER_BOT_EXCLUDED_VEHICLES_ENV_0922] = json.dumps(
+        list(bot_excluded_vehicles or ()), separators=(",", ":"))
+    environment[SERVER_VEHICLE_OVERLAY_ROOT_ENV_0922] = os.path.abspath(
+        game_root)
+    if loopback_only:
+        environment[SERVER_LOOPBACK_ONLY_ENV_0922] = "1"
+    else:
+        environment.pop(SERVER_LOOPBACK_ONLY_ENV_0922, None)
     return environment
 
 
-def server_child_command(port_version, launcher_script=None, executable=None,
-                         frozen=None):
-    """Build the command that runs one server in a child of this launcher."""
+def server_child_command(launcher_script=None, executable=None, frozen=None):
+    """Build the command that runs the server in a child of this launcher."""
     executable = executable or sys.executable
     if frozen is None:
         frozen = bool(getattr(sys, "frozen", False))
@@ -1979,11 +1646,11 @@ def server_child_command(port_version, launcher_script=None, executable=None,
     if not frozen:
         command.append(launcher_script or os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "wot_launcher.py"))
-    command.extend([SERVE_FLAG, port_version])
+    command.extend([SERVE_FLAG, SERVE_CLIENT_VERSION])
     return command
 
 
-def run_server_payload(port_version, base_dir=None):
+def run_server_payload(base_dir=None):
     """Run one bundled server inside this process."""
     import runpy
 
@@ -1991,9 +1658,7 @@ def run_server_payload(port_version, base_dir=None):
     # standard-library imports reach PyInstaller only through this module.
     import server_imports  # noqa: F401
 
-    argv = server_argv(port_version, base_dir)
-    if argv is None:
-        raise LauncherError("Unknown client port: %s" % port_version)
+    argv = server_argv(base_dir)
     script = argv[0]
     if not os.path.isfile(script):
         raise LauncherError("The bundled server is missing: %s" % script)
@@ -2002,13 +1667,6 @@ def run_server_payload(port_version, base_dir=None):
         sys.path.insert(0, directory)
     sys.argv = list(argv)
     runpy.run_path(script, run_name="__main__")
-
-
-def connection_report(mode, host, port, answered):
-    """Describe one connection test for the launcher window."""
-    return listener_report(
-        mode, host, port,
-        LISTENER_COMPATIBLE if answered else LISTENER_FREE)
 
 
 def listener_report(mode, host, port, status):
@@ -2047,11 +1705,9 @@ def probe_endpoint(host, port, timeout=1.5, connect=None):
     return True
 
 
-def probe_server_protocol(port_version, host, port, timeout=1.5, connect=None):
-    """Report whether the endpoint speaks the selected client's LAN protocol."""
-    contract = _SERVER_PROBES.get(port_version)
-    if contract is None:
-        return False
+def probe_server_protocol(host, port, timeout=1.5, connect=None):
+    """Report whether the endpoint speaks the client's LAN protocol."""
+    contract = _SERVER_PROBE
     connect = connect or socket.create_connection
     connection = None
     try:
@@ -2069,8 +1725,7 @@ def probe_server_protocol(port_version, host, port, timeout=1.5, connect=None):
         }
         hello["role"] = "probe"
         hello["vehicle_compact_descr"] = "AA=="
-        if contract["capabilities"] is not None:
-            hello["capabilities"] = list(contract["capabilities"])
+        hello["capabilities"] = list(contract["capabilities"])
         connection.sendall(
             (json.dumps(hello, separators=(",", ":")) + "\n").encode(
                 "utf-8"))
@@ -2088,13 +1743,11 @@ def probe_server_protocol(port_version, host, port, timeout=1.5, connect=None):
                 int(reply.get("protocol", -1)) != contract["protocol"] or
                 reply.get("client_build") != contract["client_build"]):
             return False
-        capabilities = contract["capabilities"]
-        compatible = (capabilities is None or set(capabilities).issubset(
-            set(reply.get("capabilities") or ())))
-        server_capabilities = contract.get("server_capabilities")
-        compatible = (compatible and (
-            server_capabilities is None or set(server_capabilities).issubset(
-                set(reply.get("server_capabilities") or ()))))
+        compatible = (
+            set(contract["capabilities"]).issubset(
+                set(reply.get("capabilities") or ())) and
+            set(contract["server_capabilities"]).issubset(
+                set(reply.get("server_capabilities") or ())))
         if compatible:
             try:
                 connection.sendall(b'{"type":"leave"}\n')
@@ -2158,9 +1811,7 @@ def fetch_vehicle_overlay(host, port, timeout=5.0, connect=None):
     - ``{"supported": True, "present": True, "manifest": ..., "payload": ...}``
       with the host overlay ready to install.
     """
-    contract = _SERVER_PROBES.get(PORT_0_9_22)
-    if contract is None:
-        raise LauncherError("The 0.9.22 vehicle-data probe is unavailable.")
+    contract = _SERVER_PROBE
     connect = connect or socket.create_connection
     connection = connect((host, int(port)), timeout)
     try:
@@ -2271,37 +1922,21 @@ def fetch_vehicle_overlay(host, port, timeout=5.0, connect=None):
             pass
 
 
-def listener_status(port_version, host, port, timeout=1.5,
+def listener_status(host, port, timeout=1.5,
                     endpoint_probe=None, protocol_probe=None):
     """Classify a free port, a matching server, or an unrelated listener."""
     endpoint_probe = endpoint_probe or probe_endpoint
     protocol_probe = protocol_probe or probe_server_protocol
     if not endpoint_probe(host, port, timeout=timeout):
         return LISTENER_FREE
-    if protocol_probe(port_version, host, port, timeout=timeout):
+    if protocol_probe(host, port, timeout=timeout):
         return LISTENER_COMPATIBLE
     return LISTENER_OCCUPIED
 
 
-def wait_for_listener(host, port, timeout=20.0, interval=0.25, connect=None,
-                      clock=None, sleep=None):
-    """Wait until the local server accepts a connection."""
-    import time as time_module
-
-    clock = clock or time_module.monotonic
-    sleep = sleep or time_module.sleep
-    deadline = clock() + float(timeout)
-    while True:
-        if probe_endpoint(host, port, timeout=interval, connect=connect):
-            return True
-        if clock() >= deadline:
-            return False
-        sleep(interval)
-
-
-def wait_for_server(port_version, host, port, timeout=20.0, interval=0.25,
+def wait_for_server(host, port, timeout=20.0, interval=0.25,
                     probe=None, clock=None, sleep=None, cancelled=None):
-    """Wait until the selected client's protocol answers at the endpoint."""
+    """Wait until the client's LAN protocol answers at the endpoint."""
     import time as time_module
 
     probe = probe or probe_server_protocol
@@ -2311,7 +1946,7 @@ def wait_for_server(port_version, host, port, timeout=20.0, interval=0.25,
     while True:
         if callable(cancelled) and cancelled():
             return False
-        if probe(port_version, host, port, timeout=interval):
+        if probe(host, port, timeout=interval):
             return True
         if clock() >= deadline:
             return False
@@ -2442,102 +2077,15 @@ def game_is_running(executable=GAME_EXECUTABLE, enumerator=None):
         for name in names)
 
 
-def _visible_window_process_paths():
-    """Return executable paths owning visible windows on this desktop."""
-    if os.name != "nt":
-        return None
-
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-    process_ids = set()
-    callback_type = ctypes.WINFUNCTYPE(
-        wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user32.IsWindowVisible.argtypes = [wintypes.HWND]
-    user32.IsWindowVisible.restype = wintypes.BOOL
-    user32.GetWindowThreadProcessId.argtypes = [
-        wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-    user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
-    user32.EnumWindows.restype = wintypes.BOOL
-    kernel32.OpenProcess.argtypes = [
-        wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.QueryFullProcessImageNameW.argtypes = [
-        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-        ctypes.POINTER(wintypes.DWORD)]
-    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    @callback_type
-    def collect(window, unused):
-        if user32.IsWindowVisible(window):
-            process_id = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(
-                window, ctypes.byref(process_id))
-            if process_id.value:
-                process_ids.add(process_id.value)
-        return True
-
-    if not user32.EnumWindows(collect, 0):
-        raise ctypes.WinError()
-
-    query_limited_information = 0x1000
-    paths = []
-    for process_id in process_ids:
-        process = kernel32.OpenProcess(
-            query_limited_information, False, process_id)
-        if not process:
-            continue
-        try:
-            path = ctypes.create_unicode_buffer(32768)
-            path_length = wintypes.DWORD(len(path))
-            if kernel32.QueryFullProcessImageNameW(
-                    process, 0, path, ctypes.byref(path_length)):
-                paths.append(path.value)
-        finally:
-            kernel32.CloseHandle(process)
-    return paths
-
-
-def game_window_is_visible(game_root, enumerator=None):
-    """Report whether this game's visible client window still exists.
-
-    ``None`` means the Windows window lookup was unavailable. The hidden
-    simulation client lives on a private desktop, so it is deliberately absent
-    from this lookup.
-    """
-    try:
-        paths = (_visible_window_process_paths() if enumerator is None
-                 else enumerator())
-    except Exception:
-        return None
-    if paths is None:
-        return None
-    target = os.path.normcase(os.path.realpath(game_executable(game_root)))
-    return any(
-        os.path.normcase(os.path.realpath(path)) == target
-        for path in paths)
-
-
 def wait_for_paired_player_exit(
-        process, game_root, window_visible=None, required_process=None,
-        close_grace=PAIRED_PLAYER_WINDOW_CLOSE_GRACE_SECONDS,
-        poll=PAIRED_PLAYER_WINDOW_POLL_SECONDS, sleep=None, clock=None,
-        stop_process=None,
-        shutdown_timeout=GAME_SHUTDOWN_TIMEOUT_SECONDS):
+        process, required_process=None, poll=PAIRED_PLAYER_POLL_SECONDS,
+        sleep=None):
     """Wait for the paired player's native starter process to exit.
 
     The starter owns the complete visible-client job and follows process
     handoffs. Its process handle is therefore the lifecycle authority. The
     #1513 client destroys and recreates its top-level window while loading a
     map, so window visibility must never terminate a still-live player job.
-
-    The unused compatibility arguments remain for older launcher integrations;
-    they no longer participate in the shutdown decision.
 
     If the required hidden worker exits, retire the paired player job instead
     of leaving a visible client running without its simulation authority. The
@@ -2580,26 +2128,6 @@ def kill_game(runner=None, executable=GAME_EXECUTABLE):
     except Exception:
         return False
     return True
-
-
-def wait_for_game_exit(is_running, on_restart=None,
-                       grace=GAME_RESTART_GRACE_SECONDS, poll=2.0,
-                       sleep=None, clock=None):
-    """Wait until no game process has run for the whole grace period."""
-    import time as time_module
-
-    clock = clock or time_module.monotonic
-    sleep = sleep or time_module.sleep
-    restarted = False
-    quiet_since = clock()
-    while clock() - quiet_since < grace:
-        if is_running():
-            if not restarted and callable(on_restart):
-                on_restart()
-            restarted = True
-            quiet_since = clock()
-        sleep(poll)
-    return restarted
 
 
 def wait_for_game_shutdown(

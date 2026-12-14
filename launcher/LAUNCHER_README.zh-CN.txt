@@ -1,4 +1,4 @@
-wot-0.9.22-offline-battles v1.1.3
+wot-0.9.22-offline-battles v1.1.4
 中文使用说明
 
 安装和语言设置
@@ -164,7 +164,7 @@ BOT 战术、阵容和车辆属性
 ----------------
 
 英文发布说明：
-https://github.com/colorfulmeans/wot-0.9.22-offline-battles/releases/tag/v1.1.3
+https://github.com/colorfulmeans/wot-0.9.22-offline-battles/releases/tag/v1.1.4
 
 本离线 Mod 免费提供，禁止转卖。不包含坦克世界游戏资源。本项目为非官方制作，
 未获 Wargaming 认可。许可条款见 LICENSE、THIRD_PARTY_NOTICES.md 和 licenses。

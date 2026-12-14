@@ -10,6 +10,7 @@ from collections import deque
 
 from gui.mods.offline_lan_0922.lan_client import LANClient
 from gui.mods.offline_lan_0922 import offline_replay, replay_reader, replay_resources
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 class ReplayClient(LANClient):
@@ -204,7 +205,7 @@ class ReplayClient(LANClient):
                 self._replay_reader_logged=True
                 offline_replay.log('play_reader pid=%s isolated=True interpolation=True' % self.reader.pid)
         except Exception as error:
-            self._end_replay(str(error))
+            self._end_replay(_error_text(error))
             return
         self._schedule_replay()
 

@@ -87,37 +87,9 @@ DEFAULT_CONFIG = {
     'port': 28782,
     'name': 'Player',
     'vehicle': 'ussr:R11_MS-1',
-    'max_health': 90,
-    # Zero keeps the legacy automatic balancing behavior.
-    'preferred_team': 0,
     'startupTimeoutSeconds': 30.0,
     'prebattleCountdownSeconds': 10.0,
     'battleDurationSeconds': 900.0,
-    'physics_tuning': {},
-    'he_tuning': {},
-    'perfect_accuracy': False,
-    # Belt animation for the compound-only fallback below.  Off: a
-    # client-created compound owns no engine filter, so WGVehicleFilter
-    # cannot turn its belts.  This flag does not reach the default
-    # native_remote_vehicles path, whose stock Vehicle entities always feed
-    # belt speed and engine mode.  See COMPATIBILITY_REVIEW.md.
-    'bot_track_animation': False,
-    # Stock remote Vehicle entities provide native wheels, suspension,
-    # acceleration swing and engine audio. Copied LAN physics remains
-    # authoritative because #1513 has no legal remote pose setter. The hidden
-    # simulation worker overrides this to False before any entities are made.
-    'native_remote_vehicles': True,
-    # One-shot measurement for a future non-rendering authority process.
-    # This is intentionally off and does not change LAN authority or launch a
-    # second client. The hidden-window phase also requires the external tools/
-    # authority_worker_probe_supervisor.py process.
-    'authority_worker_probe': {
-        'enabled': False,
-        'stageSeconds': 15.0,
-    },
-    # Per-chunk destructible and bot-steering traces. PERF summaries are
-    # always published; these are the noisy per-event lines.
-    'debug_logging': False,
 }
 
 
@@ -331,18 +303,8 @@ def _load_config_file(path):
         value = json.load(stream)
     if not isinstance(value, dict):
         raise ValueError('config root must be an object')
-    try:
-        source_schema = int(value.get('schema', 1))
-    except (TypeError, ValueError, OverflowError):
-        source_schema = 1
     for key in DEFAULT_CONFIG:
         if key in value:
-            # Schema 1 shipped the native remote-vehicle implementation only
-            # as a disabled internal experiment. Schema 2 makes the completed
-            # stock presentation path the visible-client default, so an old
-            # generated ``false`` must not pin upgrades to compound models.
-            if key == 'native_remote_vehicles' and source_schema < 2:
-                continue
             config[key] = value[key]
     config['schema'] = DEFAULT_CONFIG['schema']
     config['startupTimeoutSeconds'] = max(
@@ -358,19 +320,6 @@ def _load_config_file(path):
         base_endpoint = (
             DEFAULT_CONFIG['host'], DEFAULT_CONFIG['port'])
     config['host'], config['port'] = base_endpoint
-    config['max_health'] = max(1, int(config['max_health']))
-    preferred = config.get('preferred_team', 0)
-    if preferred in ('auto', '', None):
-        preferred = 0
-    if isinstance(preferred, bool):
-        raise ValueError('preferred_team must be 0, 1, or 2')
-    try:
-        preferred = int(preferred)
-    except (TypeError, ValueError, OverflowError):
-        raise ValueError('preferred_team must be 0, 1, or 2')
-    if preferred not in (0, 1, 2):
-        raise ValueError('preferred_team must be 0, 1, or 2')
-    config['preferred_team'] = preferred
     if not isinstance(config.get('enabled'), bool):
         raise ValueError('enabled must be true or false')
     if (not isinstance(config.get('client_mode'), string_types) or
@@ -384,34 +333,6 @@ def _load_config_file(path):
         raise ValueError('vehicle must be a non-empty string')
     if not isinstance(config.get('name'), string_types) or not config['name']:
         raise ValueError('name must be a non-empty string')
-    if not isinstance(config.get('physics_tuning'), dict):
-        raise ValueError('physics_tuning must be an object')
-    if not isinstance(config.get('he_tuning'), dict):
-        raise ValueError('he_tuning must be an object')
-    if not isinstance(config.get('perfect_accuracy'), bool):
-        raise ValueError('perfect_accuracy must be true or false')
-    if not isinstance(config.get('native_remote_vehicles'), bool):
-        raise ValueError('native_remote_vehicles must be true or false')
-    probe = config.get('authority_worker_probe')
-    if not isinstance(probe, dict):
-        raise ValueError('authority_worker_probe must be an object')
-    if not isinstance(probe.get('enabled'), bool):
-        raise ValueError(
-            'authority_worker_probe.enabled must be true or false')
-    try:
-        stage_seconds = float(probe.get('stageSeconds'))
-    except (TypeError, ValueError, OverflowError):
-        raise ValueError(
-            'authority_worker_probe.stageSeconds must be a number')
-    if (stage_seconds != stage_seconds or
-            stage_seconds in (float('inf'), float('-inf')) or
-            stage_seconds < 15.0 or stage_seconds > 60.0):
-        raise ValueError(
-            'authority_worker_probe.stageSeconds must be 15-60 seconds')
-    config['authority_worker_probe'] = {
-        'enabled': probe['enabled'],
-        'stageSeconds': stage_seconds,
-    }
     return config, base_endpoint
 
 
@@ -432,11 +353,10 @@ def client_mode(config, environ=None):
     return mode
 
 
-def preferred_team(config, environ=None):
+def preferred_team(environ=None):
     """Resolve the process-local team choice; zero preserves auto-balance."""
     environ = os.environ if environ is None else environ
-    value = environ.get(
-        PREFERRED_TEAM_ENV, (config or {}).get('preferred_team', 0))
+    value = environ.get(PREFERRED_TEAM_ENV)
     if value in ('auto', '', None):
         return 0
     if isinstance(value, bool):
@@ -559,10 +479,6 @@ def migrate_legacy_user_file(path, legacy_path):
         except (IOError, OSError):
             pass
         return legacy_path
-
-
-# Backward-compatible private name for older extracted packages.
-_write = write_json
 
 
 class _ActiveSaveSlot(object):

@@ -5,6 +5,7 @@ from unittest import mock
 from test_port_0922_battle_runtime import BattleRuntime, _runtime, _Vehicle, _Vector
 from test_port_0922_turret_obstacles import descriptor, row
 from gui.mods.offline_lan_0922 import rigid_turret
+from runtime_bundle_fixture import with_runtime
 
 
 class TurretRuntimeContactTests(unittest.TestCase):
@@ -22,7 +23,7 @@ class TurretRuntimeContactTests(unittest.TestCase):
 
     def setup_body(self):
         runtime = _runtime()
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         td = descriptor()
         td.turret.weight, td.gun.weight = 4000., 1000.
@@ -32,8 +33,7 @@ class TurretRuntimeContactTests(unittest.TestCase):
             battle._records[key] = dict(engine_id=engine_id, ready=True, kind=key.split(':')[0], network_id=int(key.split(':')[1]))
         battle.client = types.SimpleNamespace(player_id=1)
         battle._bots = types.SimpleNamespace(
-            states={17: dict(id=17, x=100., y=0., z=0., yaw=0., speed=0., alive=False)},
-            _native_motion_for=lambda unused: None)
+            states={17: dict(id=17, x=100., y=0., z=0., yaw=0., speed=0., alive=False)})
         battle._collide_rigid_turret = lambda a,b: None
         battle._apply_turret_bot_response = lambda *args: None
         return runtime, battle

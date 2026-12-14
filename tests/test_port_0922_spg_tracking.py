@@ -1,16 +1,21 @@
 """SPG target/driver/arc feedback regressions, not native-map acceptance."""
 import contextlib
-import copy
 import io
 import math
-from pathlib import Path
 import sys
+import types
 import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as harness
 from test_port_0922_server_bot_ai import _bot, _contact, _route, _state
 from server_bot_ai import BotPlanner
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class SPGTrackingTests(unittest.TestCase):
@@ -69,12 +74,12 @@ class SPGTrackingTests(unittest.TestCase):
         # ArtilleryController queues. Only engine geometry and descriptors are
         # simulated; no injected fire_allowed=True or fabricated launch receipt.
         graph = harness._flat_open_graph()
-        graph['routes']['1'] = ({'id': 'rear', 'waypoints': (
-            (0., -30., False), (0., 0., False), (0., 40., False), (0., 200., False))},)
         descriptor = harness._combat_descriptor(
             reload_time=15, clip=(1, 0), turret_yaw_limits=(-.15, .15),
             turret_speed=.3, gun_speed=.3, dispersion=.03, max_ammo=30)
         descriptor.chassis.rotationSpeed = .25
+        descriptor.type = types.SimpleNamespace(
+            name=bot_descriptor_resolvers.CLASS_VEHICLES['SPG'], tags=frozenset(('SPG',)))
         descriptor.gun.pitchLimits = {'absolute': (-.9, .15)}
         descriptor.gun.shots = ({'shell': {'effectsIndex': 0, 'kind': 'HIGH_EXPLOSIVE'}, 'speed': 425.,
                                 'gravity': 143., 'maxDistance': 10000.},)
@@ -102,10 +107,9 @@ class SPGTrackingTests(unittest.TestCase):
                 return tuple(start[i] + (end[i]-start[i])*factor for i in range(3))
             return None
 
-        runtime = self.runtime_module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+        runtime = native_host.bot_runtime(self, self.runtime_module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             direction_probe=lambda *args: {'clear': True, 'slope': 0.},
-            visibility_probe=lambda *args: True,
             firing_lane_probe=lane, ballistic_solution_probe=controller.solution,
             artillery_launch_probe=launch, artillery_launch_cancel=controller.cancel_launch,
             artillery_friendly_lane_probe=lambda *args: True,
@@ -114,7 +118,8 @@ class SPGTrackingTests(unittest.TestCase):
         runtime.battle_start({
             'round_id': 7, 'map': '01_karelia', 'bot_authority_id': 1,
             'bot_skill_mode': 'brutal', 'bots': [{
-                'id': 11, 'team': 1, 'slot': 0, 'vehicle': 'test:SPG', 'name': 'SPG',
+                'id': 11, 'team': 1, 'slot': 0,
+                'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES['SPG'], 'name': 'SPG',
                 'profile': {'class_tag': 'SPG', 'speed': 12., 'dominant_role': 'artillery',
                             'desired_range': 650., 'fire_range': 1250., 'shells': []}}]})
         player = harness._admit_player({'id': 2, 'team': 2, 'alive': True,
@@ -161,54 +166,22 @@ class SPGTrackingTests(unittest.TestCase):
         self.assertFalse(runtime._artillery_intents)
 
     def _position_fixture(self):
-        runtime = self.runtime_module.BotRuntime(1)
+        runtime = native_host.bot_runtime(self, self.runtime_module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         state = {'id': 11, 'x': 0., 'y': 0., 'z': 0., 'yaw': 0., 'speed': 0.,
                  'profile': {'class_tag': 'SPG'},
                  'route': {'waypoints': ((0., -30., False), (0., 0., False), (0., 200., False))},
-                 '_spg_obstruction': {'stamp': ((0., 0., 0.), 0., ('human', 2)),
-                                      'since': 1., 'last': 5.}}
+                 '_spg_obstruction': {'stamp': ((0., 0., 0.), 0., ('human', 2))}}
         order = {'combat_mode': 'artillery_hold', 'move_position': (0., 0., 0.),
                  'target_id': 1000002, 'target_kind': 'human', 'fire_allowed': True}
         targets = {1000002: {'id': 1000002, 'kind': 'human', 'network_id': 2,
                             'position': (200., 0., 0.)}}
         return runtime, state, order, targets
 
-    def test_near_wall_relocation_uses_rear_waypoint_without_moving_pose(self):
+    def test_obstructed_hold_without_a_position_stays_in_place(self):
         runtime, state, order, targets = self._position_fixture()
-        result = runtime._artillery_position_order(state, order, targets, 5.)
-        self.assertEqual((0., 0., -30.), result['move_position'])
-        self.assertEqual('artillery_relocate', result['combat_mode'])
-        self.assertIsNone(result['target_id'])
-        self.assertFalse(result['fire_allowed'])
-        self.assertEqual((0., 0., 0.), tuple(state[k] for k in ('x', 'y', 'z')))
-        # Once reached, do not return to the old obstructed server anchor.
-        state['z'] = -30.
-        held = runtime._artillery_position_order(state, order, targets, 20.)
-        self.assertEqual('artillery_hold', held['combat_mode'])
-        self.assertEqual((0., 0., -30.), held['move_position'])
-        self.assertEqual(1000002, held['target_id'])
-
-    def test_missing_or_stale_evidence_never_moves_an_artillery_hold(self):
-        for change in ('absent', 'stale', 'moving', 'pose_changed'):
-            runtime, state, order, targets = self._position_fixture()
-            if change == 'absent': state.pop('_spg_obstruction')
-            elif change == 'stale': state['_spg_obstruction']['last'] = 0.
-            elif change == 'moving': state['speed'] = 3.
-            else: state['x'] = 1.
-            self.assertEqual(order, runtime._artillery_position_order(state, order, targets, 5.))
-
-    def test_base_defense_preempts_a_local_relocation(self):
-        runtime, state, order, targets = self._position_fixture()
-        runtime._artillery_position_order(state, order, targets, 5.)
+        self.assertEqual(order, runtime._artillery_position_order(state, order, targets, 5.))
         defense = dict(order, combat_mode='base_defense')
         self.assertEqual(defense, runtime._artillery_position_order(state, defense, targets, 6.))
-        self.assertNotIn('_spg_position', state)
-
-    def test_no_route_does_not_invent_a_destination_or_teleport(self):
-        runtime, state, order, targets = self._position_fixture()
-        state['route'] = {}
-        self.assertEqual(order, runtime._artillery_position_order(state, order, targets, 5.))
-        self.assertEqual('no_safe_rear_waypoint', state['_spg_position_event'])
 
     def test_arc_status_distinguishes_close_world_hit_and_missing_proof(self):
         from gui.mods.offline_lan_0922.artillery_arc_queue import ArcProbeQueue
@@ -261,4 +234,3 @@ class SPGTrackingTests(unittest.TestCase):
         self.assertEqual([], native_calls)
         self.assertEqual(1, output.getvalue().count('SPG FIRE GATE '))
         self.assertIn('planning_pending', output.getvalue())
-        self.assertNotIn('_spg_position', state)

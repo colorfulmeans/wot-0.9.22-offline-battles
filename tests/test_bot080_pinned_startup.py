@@ -6,11 +6,17 @@ from unittest import mock
 
 from test_port_0922_battle_runtime import (
     BattleRuntime, _runtime, _Client, _minimal_start, _Descriptor,
-    _plain_bot_factors, bot_runtime)
+    _plain_bot_factors, _serve_navigation_graphs, bot_runtime)
+from runtime_bundle_fixture import with_runtime
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PinnedBotStartupTests(unittest.TestCase):
     def test_hidden_worker_reaches_running_with_human_and_pinned_bot(self):
+        _serve_navigation_graphs(self)
         runtime = _runtime()
         runtime.bigworld.defer_vehicle_entry = True
         runtime.nations = types.SimpleNamespace(
@@ -27,7 +33,7 @@ class PinnedBotStartupTests(unittest.TestCase):
             return _Descriptor(typeName or compactDescr or name, loaded=False)
 
         runtime.vehicles.VehicleDescr = descriptor
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         client = _Client()
         client.player_id = -1
         client.name = 'Worker'

@@ -1,18 +1,13 @@
-from __future__ import print_function
-
 """#1513 critical-damage law derived from the 0.8.2 reconstruction.
 
-The active module now intentionally diverges from the legacy extractor for
-#1513 penetration, internal geometry, HE and persistent device states.
-``generate_critical_damage.py`` remains an audit-only baseline extractor and
-must not overwrite this file.
+It intentionally diverges from that reconstruction for #1513 penetration,
+internal geometry, HE and persistent device states.
 """
-
-import math
-import random
+from __future__ import print_function
 
 from gui.mods.offline_lan_0922 import device_damage as _device_damage
 from gui.mods.offline_lan_0922 import track_damage as _track_damage
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 def _descriptor_value(value, name, default=None):
@@ -50,23 +45,12 @@ def LOG_DEBUG(*unused_args):
     return None
 
 
-_OFFH_VOICE_BURST = [None]
 loaded_models = {}
 
 _OFFH_DEATH_DEVICES = ('engineHealth', 'ammoBayHealth', 'fuelTankHealth',
                        'radioHealth', 'gunHealth',
                        'turretRotatorHealth', 'surveyingDeviceHealth',
                        'leftTrackHealth', 'rightTrackHealth')
-
-
-def _push_device_ui(*unused_args, **unused_kwargs):
-    # #1513 presentation is applied after the authoritative payload arrives.
-    return None
-
-
-def _offh_play_crit_voice(*unused_args, **unused_kwargs):
-    # PlayerAvatar.showVehicleDamageInfo owns the #1513 sound/UI mapping.
-    return None
 
 
 def _sync_crashed_track(vehicle, before, after):
@@ -102,144 +86,72 @@ def _sync_crashed_track(vehicle, before, after):
             # This is optional native presentation; retain the authoritative
             # device state even if a streamed or retiring appearance declines
             # the visual update.
-            LOG_DEBUG('crashed-track presentation failed:', str(error))
+            LOG_DEBUG('crashed-track presentation failed:', _error_text(error))
             continue
         changed = True
     return changed
 
 
-class _SynthDeviceExtra(object):
-	'''Stand-in for a vehicle-type extra, carrying the one field the crit loop
-	reads off it.'''
+class _InteriorHitExtra(object):
+	'''The extra of one interior hit; the crit loop reads only its name.'''
 	__slots__ = ('name',)
 
 	def __init__(self, name):
 		self.name = name
 
 
-class _SynthMaterial(object):
-	'''Stand-in for the MaterialInfo of an INTERIOR device hit.
+class _InteriorHitMaterial(object):
+	'''The material the crit loop reads for one INTERIOR hit.
 
-	0.8.2 ships no collision geometry for the interior: all 1975 collision meshes
-	in this client carry only armor_N, gun, the two tracks, surveyingDevice and
-	gunBreech (the interior kinds survive on two leftover models and no crewman
-	kind exists at all). WG resolved those hits server-side against a model that
-	was never distributed, so the crit loop is handed one of these instead. The
-	values are the era common/vehicle.xml entry for a device material: armor 0,
-	damageKind 1 (device), vehicleDamageFactor 0 (the hull damage is already
-	accounted for by the penetrating shot) and the real hit chances, which is
-	what device_damage.saving_throw reads.'''
-	__slots__ = ('extra', 'armor', 'damageKind', 'vehicleDamageFactor',
-	             'chanceToHitByProjectile', 'chanceToHitByExplosion')
+	A decoded interior target is not a native collision, so no MaterialInfo
+	comes with it. The crit loop reads the extra name and this strike's
+	saving-throw chance. internal_hit_layouts.interior_hit_chance supplies the
+	live #1513 value from the installed components' materials, then from
+	items.vehicles.g_cache.commonConfig; None means no live material carries
+	it, and the crit loop then makes no roll for this device.'''
+	__slots__ = ('extra', 'chanceToHitByProjectile', 'chanceToHitByExplosion')
 
-	def __init__(self, name):
-		from gui.mods.offline_lan_0922 import device_damage as _dd
-		self.extra = _SynthDeviceExtra(name)
-		self.armor = 0
-		self.damageKind = 1
-		self.vehicleDamageFactor = 0.0
-		self.chanceToHitByProjectile = _dd.fallback_chance(name, False)
-		# Crew is the one group where the two differ: 0.33 by shell, 0.15 by blast.
-		self.chanceToHitByExplosion = _dd.fallback_chance(name, True)
+	def __init__(self, td, name, by_explosion):
+		from gui.mods.offline_lan_0922 import internal_hit_layouts as _IHL
+		chance = _IHL.interior_hit_chance(td, name, by_explosion)
+		self.extra = _InteriorHitExtra(name)
+		self.chanceToHitByProjectile = None if by_explosion else chance
+		self.chanceToHitByExplosion = chance if by_explosion else None
 
 
-def _offh_interior_zone(target_mock, all_hits, start_pos, end_pos=None, td=None):
-	'''Which interior compartment the shell entered: 'turret', 'hullFront',
-	'hullRear' or 'hullSide'.
-
-	The turret case is read straight off the component the shell crossed - that
-	geometry IS in the collision model. The hull case is placed from the real
-	entry point: the distance of the first structural plate along the shot
-	segment gives a world point, the tank's inverse matrix turns it into hull
-	coordinates, and device_damage.interior_zone splits it against THIS tank's
-	own turret-ring position and half width (both on the descriptor). So "behind
-	the ring" means behind that tank's actual ring, not a fixed fraction.
-
-	If any of that is unavailable the bearing to the shooter decides, which is
-	coarse but never wrong about a shot coming from directly astern.'''
-	import Math
-	_comp = None
-	_dist = None
-	try:
-		for _h in sorted(all_hits, key=lambda _x: _x[0]):
-			_m = _h[2]
-			if _m is None:
-				continue
-			# The plate that stopped or admitted the round: structural, with thickness.
-			if getattr(_m, 'vehicleDamageFactor', 1.0) != 0.0 and float(getattr(_m, 'armor', 0.0) or 0.0) > 0.0:
-				_comp = _h[3]
-				_dist = _h[0]
-				break
-	except Exception:
-		_comp = None
-	try:
-		if _comp is not None:
-			if str(_descriptor_value(_comp, 'itemTypeName', '')) in ('vehicleTurret', 'vehicleGun'):
-				return 'turret'
-	except Exception:
-		pass
-	# Entry point in the tank's own frame, compared against its own geometry.
-	try:
-		if td is None:
-			td = getattr(target_mock, 'typeDescriptor', None)
-		if td is not None and _dist is not None and end_pos is not None:
-			_dx = float(end_pos.x) - float(start_pos.x)
-			_dy = float(end_pos.y) - float(start_pos.y)
-			_dz = float(end_pos.z) - float(start_pos.z)
-			_dl = (_dx * _dx + _dy * _dy + _dz * _dz) ** 0.5
-			if _dl > 0.001:
-				_s = float(_dist) / _dl
-				_wp = Math.Vector3(float(start_pos.x) + _dx * _s,
-				                   float(start_pos.y) + _dy * _s,
-				                   float(start_pos.z) + _dz * _s)
-				_inv = Math.Matrix(target_mock.matrix)
-				_inv.invert()
-				_lp = _inv.applyPoint(_wp)
-				# Vehicle origin sits on the chassis; the hull model is offset from it.
-				_hp = _descriptor_value(td.chassis, 'hullPosition')
-				_ring = _descriptor_value(td.hull, 'turretPositions')[0]
-				_bb = _descriptor_value(td.hull, 'hitTester').bbox
-				_hw = max(abs(float(_bb[0].x)), abs(float(_bb[1].x)))
-				from gui.mods.offline_lan_0922 import device_damage as _DDz
-				return _DDz.interior_zone(float(_lp.x) - float(_hp.x),
-				                          float(_lp.z) - float(_hp.z),
-				                          float(_ring.z), _hw)
-	except Exception as _ze:
-		LOG_DEBUG('interior zone from geometry failed, using bearing:', str(_ze))
-	try:
-		_pos = target_mock.position
-		_fwd = Math.Matrix(target_mock.matrix).applyVector(Math.Vector3(0.0, 0.0, 1.0))
-		_fx, _fz = float(_fwd.x), float(_fwd.z)
-		_fl = (_fx * _fx + _fz * _fz) ** 0.5
-		_tx = float(start_pos.x) - float(_pos.x)
-		_tz = float(start_pos.z) - float(_pos.z)
-		_tl = (_tx * _tx + _tz * _tz) ** 0.5
-		if _fl > 0.001 and _tl > 0.001:
-			_cos = (_fx * _tx + _fz * _tz) / (_fl * _tl)
-			if _cos >= 0.5:
-				return 'hullFront'      # within 60 deg of the nose
-			if _cos <= -0.5:
-				return 'hullRear'
-	except Exception:
-		pass
-	return 'hullSide'
+# (vehicle, device, chance attribute) -> rolls skipped because no live
+# material carried the chance. The first skip of each key is printed.
+_unavailable_chances = {}
+# (vehicle, device) -> critical hits skipped because the descriptor carries
+# no health for the device. The first skip of each key is printed.
+_unavailable_health = {}
 
 
-def _offh_voice_burst_pick(pending):
-	'''The one line worth saying out of a single strike: a destroyed module or a
-	downed crewman outranks a mere scratch, ties go to the first report.'''
-	best = None
-	best_rank = -1
-	for snd in pending:
-		rank = 2 if (snd.endswith('_destroyed') or snd.endswith('_killed')) else 1
-		if rank > best_rank:
-			best_rank = rank
-			best = snd
-	return best
+def _skip_unavailable_chance(td, name, by_explosion):
+	'''Count one roll skipped for want of a live chance; print the first.'''
+	key = (_vehicle_identity(td), str(name),
+		'chanceToHitByExplosion' if by_explosion else 'chanceToHitByProjectile')
+	count = _unavailable_chances.get(key, 0) + 1
+	_unavailable_chances[key] = count
+	if count == 1:
+		print('[Offline LAN 0.9.22] MODULE chance unavailable vehicle=%s '
+			'device=%s attribute=%s; no critical roll for this device' % key)
+	return count
 
 
-def _offh_ignite(target_mock, is_player_target, reason):
-	'''Set a vehicle alight and tell the damage panel about it.'''
+def _skip_unavailable_health(td, name):
+	'''Count one critical hit skipped for want of a device health; print the first.'''
+	key = (_vehicle_identity(td), str(name))
+	count = _unavailable_health.get(key, 0) + 1
+	_unavailable_health[key] = count
+	if count == 1:
+		print('[Offline LAN 0.9.22] MODULE health unavailable vehicle=%s '
+			'device=%s; no critical damage for this device' % key)
+	return count
+
+
+def _offh_ignite(target_mock, reason):
+	'''Set a vehicle alight.'''
 	target_mock.is_on_fire = True
 	try:
 		import BigWorld as _bwig
@@ -247,18 +159,9 @@ def _offh_ignite(target_mock, is_player_target, reason):
 	except Exception:
 		target_mock._fire_started = None
 	LOG_DEBUG('FIRE IGNITED ON: %s (%s)' % (getattr(target_mock, 'id', 'PLAYER'), reason))
-	if (not is_player_target or getattr(target_mock, '_offline_proposal_only', False)):
-		return
-	try:
-		import gui.WindowsManager
-		bw = gui.WindowsManager.g_windowsManager.battleWindow
-		if bw is not None and hasattr(bw, 'damagePanel'):
-			bw.damagePanel.onFireInVehicle(True)
-	except Exception as _fe:
-		LOG_DEBUG('FIRE UI UPDATE ERR:', str(_fe))
 
 
-def _offh_extinguish(target_mock, is_player_target, reason):
+def _offh_extinguish(target_mock, reason):
 	'''End a fire and bring the fuel tank back to its regen cap.
 
 	The fuel tank has no repair bar in the game - a destroyed one is red for as
@@ -271,14 +174,6 @@ def _offh_extinguish(target_mock, is_player_target, reason):
 	target_mock.is_on_fire = False
 	target_mock._fire_started = None
 	LOG_DEBUG('FIRE OUT ON: %s (%s)' % (getattr(target_mock, 'id', 'PLAYER'), reason))
-	if (is_player_target and not getattr(target_mock, '_offline_proposal_only', False)):
-		try:
-			import gui.WindowsManager
-			bw = gui.WindowsManager.g_windowsManager.battleWindow
-			if bw is not None and hasattr(bw, 'damagePanel'):
-				bw.damagePanel.onFireInVehicle(False)
-		except Exception as _xe:
-			LOG_DEBUG('FIRE UI CLEAR ERR:', str(_xe))
 	# Fuel tank: destroyed -> back at the regen cap, which reads as 'repaired'.
 	try:
 		from gui.mods.offline_lan_0922 import device_damage as _DDx
@@ -300,13 +195,11 @@ def _offh_extinguish(target_mock, is_player_target, reason):
 			target_mock._critical_devices = critical
 		critical.add(name)
 		states = getattr(target_mock, '_module_states', None)
-		max_hp = _DDx.device_max_hp(td, name)
 		new_state = 'critical'
 		if states is not None:
 			states[name] = new_state
-		_push_device_ui(target_mock, is_player_target, name, cap, max_hp, state='repaired')
 	except Exception as _fx:
-		LOG_DEBUG('fuel tank restore after fire failed:', str(_fx))
+		LOG_DEBUG('fuel tank restore after fire failed:', _error_text(_fx))
 
 
 def _offh_knock_out_everything(mock):
@@ -351,46 +244,18 @@ def _offh_knock_out_everything(mock):
 	LOG_DEBUG('KNOCKOUT called: devices=%d crew=%d' % (len(_OFFH_DEATH_DEVICES), len(_roster)))
 
 
-def _offh_module_test_mode():
-	'''config module_test_mode: a bench for the module model.
-
-	Bot shells still roll every module and crew crit exactly as they normally
-	would - same era saving throws, same HP pools, same repair - but they take
-	no hull HP off the player, an ammo rack does not detonate the tank, and fire
-	does not drain. So a crit can be watched, repaired, re-broken and listened to
-	without the run ending after four shells. Nothing about the crit model
-	itself is altered; only the consequences that would end the test.'''
-	try:
-		from _constants import CONFIG_OPTIONS as _TCFG
-		return bool(_TCFG.get('module_test_mode', False))
-	except Exception:
-		return False
-
-
 def _offh_internal_layout(td):
-	'''Per-vehicle interior layout from the adopted profile data, or None.
+	'''Per-vehicle decoded interior layout, or None.
 
-	None means no reliable internal geometry: the feature is switched off, the
-	adopted modules are absent, or this tank has no profile. Their build_layout()
-	keeps its own cache keyed by type + configuration, so calling it per shot is
-	cheap after the first hit on a given tank.'''
+	None means this tank has no valid decoded interior, or building it failed;
+	each case is reported once. build_layout() keeps its own cache keyed by
+	type + configuration, so calling it per shot is cheap after the first hit
+	on a given tank.'''
 	if td is None:
 		return None
+	from gui.mods.offline_lan_0922 import internal_hit_layouts as _IHL
 	try:
-		from _constants import CONFIG_OPTIONS as _LCFG
-		if not bool(_LCFG.get('internal_layout_profiles', True)):
-			return None
-	except Exception:
-		pass
-	try:
-		from gui.mods.offline_lan_0922 import internal_hit_layouts as _IHL
-	except Exception as _le:
-		if not globals().get('_offh_layout_import_logged'):
-			globals()['_offh_layout_import_logged'] = True
-			LOG_DEBUG('internal_hit_layouts unavailable, using zone model:', str(_le))
-		return None
-	try:
-		layout = _IHL.build_layout(td, log_build=False)
+		layout = _IHL.build_layout(td)
 		if not layout or not layout.get('valid'):
 			key = (_IHL.configuration_fingerprint(td),
 				tuple((layout or {}).get('errors', ())))
@@ -403,7 +268,12 @@ def _offh_internal_layout(td):
 			return None
 		return layout
 	except Exception as _be:
-		LOG_DEBUG('build_layout failed:', str(_be))
+		seen = globals().setdefault('_failed_layout_reports', set())
+		key = (getattr(getattr(td, 'type', None), 'name', None), type(_be).__name__)
+		if key not in seen:
+			seen.add(key)
+			print('[Offline LAN 0.9.22] MODULE layout failed vehicle=%s error=%s: %s; '
+				'no interior critical hits' % (key[0], key[1], _error_text(_be)))
 		return None
 
 
@@ -493,8 +363,8 @@ def _offh_internal_ray_hits(target_mock, td, start_pos, end_pos, covered=()):
 		# the stopping/exit-plate filters compare them.
 		hits.append((float(interval[0]) * _world_length, name))
 	hits.sort()
-	# Keep the nearest contact per device: disconnected source pieces and
-	# retained reconstructed zones must not multiply the saving throw.
+	# Keep the nearest contact per device: disconnected source pieces must not
+	# multiply the saving throw.
 	seen = set()
 	unique = []
 	for dist, name in hits:
@@ -752,7 +622,7 @@ def _module_factor(mock, stat):
 		return 1.0
 
 
-def _knock_out_crew(mock, crew_name, is_player_target):
+def _knock_out_crew(mock, crew_name):
 	# Binary knock-out (a med kit revives). True when newly downed.
 	ko = getattr(mock, '_crew_ko', None)
 	if ko is None:
@@ -763,19 +633,6 @@ def _knock_out_crew(mock, crew_name, is_player_target):
 	ko.add(crew_name)
 	_recompute_crew_impaired(mock)
 	LOG_DEBUG('CREW KO:', getattr(mock, 'id', 'PLAYER'), crew_name)
-	if (is_player_target and not getattr(mock, '_offline_proposal_only', False)):
-		try:
-			import gui.WindowsManager
-			bw = gui.WindowsManager.g_windowsManager.battleWindow
-			if bw is not None and hasattr(bw, 'damagePanel'):
-				try: bw.damagePanel.updateState(crew_name, 'destroyed')
-				except Exception as _cse: LOG_DEBUG('crew updateState err:', crew_name, str(_cse))
-			_tdk = getattr(BigWorld.player(), 'vehicleTypeDescriptor', None)
-			_exk = _tdk.extrasDict.get(crew_name + 'Health') if (_tdk is not None and hasattr(_tdk, 'extrasDict')) else None
-			_sndk = getattr(_exk, 'sounds', {}).get('destroyed') if _exk is not None else None
-			_offh_play_crit_voice(_sndk)
-		except Exception as _ke:
-			LOG_DEBUG('crew KO ui err:', str(_ke))
 	return True
 
 
@@ -814,13 +671,6 @@ def _dev_critical_set(mock):
 		s = set()
 		mock._critical_devices = s
 	return s
-
-
-def _module_ui_name(name):
-	'''Damage-panel device name = extra name minus 'Health'; tracks keep their side.
-
-	The battle scope defines its own and publishes it over this one.'''
-	return name[:-6] if name.endswith('Health') else name
 
 
 def _refresh_mobility_flags(mock):
@@ -869,65 +719,76 @@ def _track_contact_point(contacts, component, distance):
 
 def _track_hp_loss(td, name, material, component, distance, contacts,
 		channel_roll, device_loss, shell):
-	'''Return (hp_loss, decision) for one solid direct hit on a track.
+	'''Return (hp_loss, decision) for one shell that strikes a track itself.
 
-	The live material's damageKind selects the shell damage channel - normal
-	#1513 track materials carry nonzero armour, so vehicles.py resolves their
-	"auto" kind to armour damage, index 0.  The chassis-local contact then
-	selects the zone: the leading and rearmost driving wheels take the full
-	roll, the ordinary middle run takes roll / bulkHealthFactor.
+	Solid shells and HE use the same rule. The live material's damageKind
+	selects the shell damage channel - normal #1513 track materials carry
+	nonzero armour, so vehicles.py resolves their "auto" kind to armour
+	damage, index 0.  The chassis-local contact then selects the zone: the
+	leading and rearmost driving wheels take the full roll, the ordinary
+	middle run takes roll / bulkHealthFactor.
 
-	Any missing, malformed or impossible input keeps the previous
-	device-damage result for that one hit, reports at most one bounded
-	diagnostic, and never raises.'''
+	A zone that cannot be resolved (no chassis contact, wheel geometry or
+	bulk factor) takes the full roll of that same material channel. Only a
+	material whose channel cannot be resolved takes the device roll. Each
+	case reports at most one bounded diagnostic and never raises.'''
 	identity = _vehicle_identity(td)
-	if str(component) != _track_damage.TRACK_COMPONENT_NAME:
-		_track_damage.report(
-			('component', identity, str(component)),
-			'component=%s is not the chassis collision model; '
-			'keeping device damage (vehicle=%s)' % (component, identity))
-		return device_loss, None
-	# Resolve every non-random input before drawing a roll, so a fallback can
-	# never consume a shell-damage draw the old law would not have made.
-	bounds = _track_damage.wheel_zone_bounds(_descriptor_value(td, 'chassis'))
-	point = _track_contact_point(contacts, component, distance)
-	if bounds is None or point is None:
-		_track_damage.report(
-			('geometry', identity, name),
-			'driving-wheel geometry unavailable: vehicle=%s device=%s '
-			'bounds=%s contact=%s; keeping device damage'
-			% (identity, name, bounds, point is not None))
-		return device_loss, None
-	zone = _track_damage.classify_zone(
-		point[_track_damage.FORWARD_AXIS], bounds)
-	factor = None
-	if zone == _track_damage.ZONE_MIDDLE:
-		factor = _track_damage.bulk_health_factor(td)
-	scale = _track_damage.zone_damage_scale(zone, factor)
-	if scale is None:
-		_track_damage.report(
-			('scale', identity, name, zone),
-			'track zone scale unavailable: vehicle=%s device=%s zone=%s '
-			'bulk=%s; keeping device damage'
-			% (identity, name, zone, factor))
-		return device_loss, None
+	# Resolve every non-random input before drawing a roll, so a missing
+	# input can never consume a shell-damage draw the rule would not make.
 	index = _track_damage.material_damage_index(material)
 	if index is None:
 		_track_damage.report(
 			('damagekind', identity, name),
 			'material damageKind unavailable: vehicle=%s device=%s; '
-			'keeping device damage' % (identity, name))
+			'device damage roll' % (identity, name))
 		return device_loss, None
+	zone = None
+	factor = None
+	scale = 1.0
+	point = None
+	bounds = None
+	if str(component) != _track_damage.TRACK_COMPONENT_NAME:
+		_track_damage.report(
+			('component', identity, str(component)),
+			'component=%s is not the chassis collision model; '
+			'full material roll (vehicle=%s)' % (component, identity))
+	else:
+		bounds = _track_damage.wheel_zone_bounds(
+			_descriptor_value(td, 'chassis'))
+		point = _track_contact_point(contacts, component, distance)
+		if bounds is None or point is None:
+			_track_damage.report(
+				('geometry', identity, name),
+				'driving-wheel geometry unavailable: vehicle=%s device=%s '
+				'bounds=%s contact=%s; full material roll'
+				% (identity, name, bounds, point is not None))
+		else:
+			zone = _track_damage.classify_zone(
+				point[_track_damage.FORWARD_AXIS], bounds)
+			if zone == _track_damage.ZONE_MIDDLE:
+				factor = _track_damage.bulk_health_factor(td)
+			zone_scale = _track_damage.zone_damage_scale(zone, factor)
+			if zone_scale is None:
+				_track_damage.report(
+					('scale', identity, name, zone),
+					'track zone scale unavailable: vehicle=%s device=%s '
+					'zone=%s bulk=%s; full material roll'
+					% (identity, name, zone, factor))
+				zone = None
+				factor = None
+			else:
+				scale = zone_scale
 	rolled = channel_roll(index)
 	if rolled is None:
 		_track_damage.report(
 			('channel', identity, name, index),
 			'shell damage channel %d unavailable: vehicle=%s device=%s; '
-			'keeping device damage' % (index, identity, name))
+			'device damage roll' % (index, identity, name))
 		return device_loss, None
 	return rolled * scale, {
-		'identity': identity, 'zone': zone,
-		'local_z': point[_track_damage.FORWARD_AXIS],
+		'identity': identity, 'zone': zone or 'unresolved',
+		'local_z': (point[_track_damage.FORWARD_AXIS]
+			if point is not None else None),
 		'bounds': bounds, 'index': index, 'factor': factor,
 		'base': _device_damage.shell_damage_base(shell, index)}
 
@@ -957,20 +818,10 @@ def _apply_module_damage(target_mock, all_hits, start_pos, end_pos, dmg, _shell,
 	this exact strike, produced beside the native collisions themselves. Only
 	the track zone law reads it; without it a track hit keeps the previous
 	device-damage behaviour.'''
-	import BigWorld, Math, random
+	import BigWorld, random
 	from gui.mods.offline_lan_0922 import device_damage as _device_damage
-	try:
-		from _constants import CONFIG_OPTIONS as _MDCFG
-	except Exception:
-		_MDCFG = {}
-	if not bool(_MDCFG.get('module_damage', True)):
-		return dmg
-	_crew_on = bool(_MDCFG.get('crew_damage', True))
 	_crew_hit = False
 	_pvid = getattr(BigWorld.player(), 'playerVehicleID', -1)
-	is_player_target = (getattr(target_mock, 'id', -1) == _pvid)
-	if is_player_target and not bool(_MDCFG.get('player_module_damage', True)):
-		return dmg
 	if getattr(target_mock, 'devices_hp', None) is None:
 		target_mock.devices_hp = {}
 	_critical_devices = _dev_critical_set(target_mock)
@@ -1041,16 +892,15 @@ def _apply_module_damage(target_mock, all_hits, start_pos, end_pos, dmg, _shell,
 				if _hd0 < _stop_d:
 					_stop_d = _hd0
 	# PC component materials supply external contacts. Selected Console meshes
-	# (or explicitly retained authored profiles) supply interior contacts. A
-	# missing source must not fabricate a compartment hit.
+	# supply interior contacts. A missing source must not fabricate a
+	# compartment hit.
 	_scored = all_hits
 	_real = None
 	_audit_saved = []
 	_audit_applied = []
 	_audit_rolls = []
 	_audit_crew = []
-	if (internal_hits is not None or penetrated is not False) and bool(
-			_MDCFG.get('internal_module_damage', True)):
+	if internal_hits is not None or penetrated is not False:
 		try:
 			# Query the selected component-local geometry. Multiple reached
 			# pieces of one device produce one saving throw; distinct devices
@@ -1061,15 +911,12 @@ def _apply_module_damage(target_mock, all_hits, start_pos, end_pos, dmg, _shell,
 				_x2 = getattr(_m2, 'extra', None) if _m2 is not None else None
 				if _x2 is not None:
 					_covered.add(str(getattr(_x2, 'name', '')))
-			_rost = _crew_roster(td)
 			if internal_hits is None:
 				_real = _offh_internal_ray_hits(
 					target_mock, td, start_pos, end_pos, _covered)
 			else:
 				_real = list(internal_hits)
 			if _real is not None:
-				if not _crew_on:
-					_real = [_r for _r in _real if _r[1][:-6] not in _rost]
 				if _real:
 					LOG_DEBUG('INTERIOR %s GEOMETRY: %s' % (
 						'EXPLOSION' if internal_hits is not None else 'RAY',
@@ -1077,7 +924,8 @@ def _apply_module_damage(target_mock, all_hits, start_pos, end_pos, dmg, _shell,
 							for _d2, _n2 in _real])))
 					_scored = list(all_hits)
 					for _d2, _n2 in _real:
-						_scored.append((_d2, 1.0, _SynthMaterial(_n2), None))
+						_scored.append((_d2, 1.0, _InteriorHitMaterial(
+							td, _n2, by_explosion), None))
 				else:
 					LOG_DEBUG('INTERIOR GEOMETRY: shell path crossed no interior box')
 			else:
@@ -1086,213 +934,186 @@ def _apply_module_damage(target_mock, all_hits, start_pos, end_pos, dmg, _shell,
 				# second chance roll; external/native device boxes are still scored.
 				LOG_DEBUG('INTERIOR GEOMETRY: unavailable; internal crit skipped')
 		except Exception as _ie:
-			LOG_DEBUG('interior roll err:', str(_ie))
-	# Re-entrant: HE splash scores other vehicles through this same function, so
-	# only the outermost strike owns the collector.
-	_own_burst = _OFFH_VOICE_BURST[0] is None
-	if _own_burst:
-		_OFFH_VOICE_BURST[0] = []
-	try:
-		_blocked = 0
-		_rolled_names = set()
-		for h in sorted(_scored, key=lambda _entry: _entry[0]):
-			h_dist, h_angle, h_mat, h_comp = h
-			if h_mat is None:
-				continue
-			_extra = getattr(h_mat, 'extra', None)
-			if _extra is None:
-				continue          # plain armour plate, nothing to crit
-			# NO vehicleDamageFactor filter here. It used to drop every device material
-			# whose plate ALSO damages the hull, on the theory that those were armour
-			# rather than gear. The shipped data says otherwise: engine, ammo bay, fuel
-			# tank, radio, turret ring and gunBreech all carry vehicleDamageFactor 1.0
-			# and WG crits every one of them. Of those, only gunBreech has geometry in
-			# this client (37 vehicles), so the filter's real effect was that a shell
-			# through the breech could not damage the gun. vehicleDamageFactor governs
-			# how much of the round goes into the HULL, which the penetration path
-			# already owns; it says nothing about whether a crit may happen.
-			_name = getattr(_extra, 'name', 'Unknown')
-			if _stop_d is not None and h_dist > _stop_d:
-				_blocked += 1
-				continue          # behind the plate that stopped the shell
-			if _exit_d is not None and h_dist > _exit_d:
-				_blocked += 1
-				continue          # the shell has left the tank - exit-side track, not a hit
-			# Chance source, so the log answers whether the era fallback table is ever
-			# reached. MaterialInfo always carries chanceToHitByProjectile (vehicles.py
-			# _readArmor copies it from g_cache.commonConfig), so 'FALLBACK' here means
-			# the material object itself is not what we think it is.
-			_live_c = getattr(h_mat, 'chanceToHitByExplosion' if by_explosion else 'chanceToHitByProjectile', None)
-			LOG_DEBUG('CRIT ROLL: %s chance=%s src=%s%s' % (_name, _live_c, 'mat' if _live_c is not None else 'FALLBACK', ' splash' if by_explosion else ''))
-			if _name in _device_damage.CREW_HEALTH_NAMES:
-				if _name in _rolled_names:
-					continue
-				_rolled_names.add(_name)
-				_chance = min(1.0, _device_damage.saving_throw(
-					h_mat, _name, by_explosion) + _deadeye_bonus)
-				# #1513 stores 0.30 for the advertised 15% large-medkit
-				# protection. Apply the artefact value at the crew-hit roll.
-				_chance *= max(
-					0.0, 1.0 - 0.5 * _medkit_bonus_value(target_mock))
-				_chance *= _device_damage._misc_factor(
-					_device_td(target_mock), 'crewChanceToHitFactor')
-				_draw = random.random() if _crew_on else None
-				_audit_rolls.append((_name, _chance, _draw))
-				if _crew_on and _draw < _chance:
-					_record_proposal_crew_damage(target_mock, _name[:-6])
-					_knocked_out = _knock_out_crew(target_mock, _name[:-6], is_player_target)
-					_audit_crew.append((_name, 'proposed' if getattr(
-						target_mock, '_offline_proposal_only', False) else
-						('knocked_out' if _knocked_out else 'unchanged')))
-					if _knocked_out:
-						_crew_hit = True
-						target_mock.last_sound = 'armor_pierced_crit_by_player' if is_player_attacker else 'armor_pierced_crit'
-				else:
-					_audit_crew.append((_name, 'saved' if _crew_on else 'disabled'))
-				continue
-			# INCLUSION list: only real, modelled devices are scored. The old exclusion
-			# list ('everything except tracks and gun') both credited unmodelled extras
-			# AND made track/gun crits impossible.
-			if _name not in _device_damage._DEVICE_HP_SPEC:
-				continue
+			LOG_DEBUG('interior roll err:', _error_text(_ie))
+	_blocked = 0
+	_rolled_names = set()
+	for h in sorted(_scored, key=lambda _entry: _entry[0]):
+		h_dist, h_angle, h_mat, h_comp = h
+		if h_mat is None:
+			continue
+		_extra = getattr(h_mat, 'extra', None)
+		if _extra is None:
+			continue          # plain armour plate, nothing to crit
+		# NO vehicleDamageFactor filter here. It used to drop every device material
+		# whose plate ALSO damages the hull, on the theory that those were armour
+		# rather than gear. The shipped data says otherwise: engine, ammo bay, fuel
+		# tank, radio, turret ring and gunBreech all carry vehicleDamageFactor 1.0
+		# and WG crits every one of them. Of those, only gunBreech has geometry in
+		# this client (37 vehicles), so the filter's real effect was that a shell
+		# through the breech could not damage the gun. vehicleDamageFactor governs
+		# how much of the round goes into the HULL, which the penetration path
+		# already owns; it says nothing about whether a crit may happen.
+		_name = getattr(_extra, 'name', 'Unknown')
+		if _stop_d is not None and h_dist > _stop_d:
+			_blocked += 1
+			continue          # behind the plate that stopped the shell
+		if _exit_d is not None and h_dist > _exit_d:
+			_blocked += 1
+			continue          # the shell has left the tank - exit-side track, not a hit
+		if _name in _device_damage.CREW_HEALTH_NAMES:
 			if _name in _rolled_names:
 				continue
 			_rolled_names.add(_name)
-			_chance = min(1.0, _device_damage.saving_throw(
-				h_mat, _name, by_explosion) + _deadeye_bonus)
+			_base_chance = _device_damage.saving_throw(h_mat, by_explosion)
+			if _base_chance is None:
+				_skip_unavailable_chance(td, _name, by_explosion)
+				continue
+			_chance = min(1.0, _base_chance + _deadeye_bonus)
+			# #1513 stores 0.30 for the advertised 15% large-medkit
+			# protection. Apply the artefact value at the crew-hit roll.
+			_chance *= max(
+				0.0, 1.0 - 0.5 * _medkit_bonus_value(target_mock))
+			_chance *= _device_damage._misc_factor(
+				_device_td(target_mock), 'crewChanceToHitFactor')
 			_draw = random.random()
 			_audit_rolls.append((_name, _chance, _draw))
-			if _draw >= _chance:
-				_audit_saved.append(_name)
-				continue   # saving throw failed: no crit on this device
-			max_hp = _device_damage.device_max_hp(td, _name)
-			if max_hp is None:
-				max_hp = 100
-			# Update 6.4 split the track into leading/rearmost driving wheels
-			# and an ordinary middle run. Solid direct hits only: HE direct and
-			# splash stay on the previous device-damage law until the same
-			# evidence covers them.
-			_loss = _shell_dmg
-			_track_decision = None
-			if _name in _track_damage.TRACK_DEVICE_NAMES and not by_explosion:
-				_loss, _track_decision = _track_hp_loss(
-					td, _name, h_mat, h_comp, h_dist, collision_contacts,
-					_channel_roll, _shell_dmg, _shell)
-			_record_proposal_device_damage(
-				target_mock, _name, _loss, max_hp)
-			previous_hp = target_mock.devices_hp.get(_name, max_hp)
-			current_hp = _device_damage.damaged_hp(
-				previous_hp, _loss, _name in _dev_destroyed_set(target_mock))
-			target_mock.devices_hp[_name] = current_hp
-			_audit_applied.append((_name, round(float(_loss), 3)))
-			if _track_decision is not None:
-				# Bounded to one line per target, side and zone, so a Windows
-				# check can read all three zones without per-shot spam.
-				_track_damage.report(
-					('zone', getattr(target_mock, 'id', '?'), _name,
-						_track_decision['zone']),
-					'zone target=%s vehicle=%s device=%s z=%.3f '
-					'front>=%.3f rear<=%.3f zone=%s damageKind=%d base=%s '
-					'bulk=%s loss=%.1f hp=%.1f->%.1f' % (
-						getattr(target_mock, 'id', '?'),
-						_track_decision['identity'], _name,
-						_track_decision['local_z'],
-						_track_decision['bounds'][0],
-						_track_decision['bounds'][1],
-						_track_decision['zone'], _track_decision['index'],
-						_track_decision['base'], _track_decision['factor'],
-						_loss, previous_hp, current_hp))
-			_destroyed_devices = _dev_destroyed_set(target_mock)
-			if current_hp <= 0:
-				_destroyed_devices.add(_name)
-				_critical_devices.discard(_name)
-			elif (_name in _critical_devices or
-					_device_damage.device_state(current_hp, max_hp) == 'critical'):
-				_critical_devices.add(_name)
+			if _draw < _chance:
+				_record_proposal_crew_damage(target_mock, _name[:-6])
+				_knocked_out = _knock_out_crew(target_mock, _name[:-6])
+				_audit_crew.append((_name, 'proposed' if getattr(
+					target_mock, '_offline_proposal_only', False) else
+					('knocked_out' if _knocked_out else 'unchanged')))
+				if _knocked_out:
+					_crew_hit = True
+					target_mock.last_sound = 'armor_pierced_crit_by_player' if is_player_attacker else 'armor_pierced_crit'
 			else:
-				_critical_devices.discard(_name)
-			target_mock.last_sound = 'armor_pierced_crit_by_player' if is_player_attacker else 'armor_pierced_crit'
-			_push_device_ui(target_mock, is_player_target, _name, current_hp, max_hp)
-			if 'ammo' in _name.lower() and current_hp <= 0 and is_player_target and _offh_module_test_mode():
-				# Test bench: the rack still reads destroyed on the panel and can be
-				# repaired, it just does not end the run.
-				LOG_DEBUG('MODULE TEST: ammo rack detonation on the player suppressed')
-			elif 'ammo' in _name.lower() and current_hp <= 0:
-				# A detonated ammo rack destroys the tank outright - the era rule, not a roll.
-				LOG_DEBUG('AMMO RACK DETONATION: target=%s penetrated=%s hp_was=%s shell_dev_dmg=%.0f' % (
-					getattr(target_mock, 'id', '?'), penetrated, max_hp, _shell_dmg))
-				dmg = target_mock.health + 10
-				target_mock._is_killed = True
-				target_mock._ammo_rack_death = True   # picks the 'explosion' death effect
-				target_mock.last_sound = 'enemy_killed_by_player' if is_player_attacker else 'enemy_killed'
-				try:
-					if not getattr(target_mock, '_offline_proposal_only', False):
-						BigWorld.player().arena.onVehicleKilled(target_mock.id, attacker_id, 1)
-				except Exception:
-					pass
-				break
-			if current_hp <= 0:
-				_refresh_mobility_flags(target_mock)
-				# Opening frame at 0%, so the bar appears the instant the module breaks
-				# instead of only on the next repair tick - but not when this very shot is
-				# killing the tank, or the panel starts a repair on a wreck.
-				if (is_player_target and not getattr(target_mock, '_offline_proposal_only', False) and not getattr(target_mock, '_is_killed', False)) and (getattr(target_mock, 'health', 0) or 0) > 0:
-					try:
-						import gui.WindowsManager as _WMrb
-						_bwrb = getattr(_WMrb.g_windowsManager, 'battleWindow', None)
-						if _bwrb is not None and hasattr(_bwrb, 'damagePanel'):
-							from gui.mods.offline_lan_0922 import device_damage as _DDrb
-							_secs0 = _DDrb.repair_seconds(_name, td)
-							_bwrb.damagePanel.updateModuleRepair(_module_ui_name(_name), 0, _secs0)
-					except Exception: pass
-			# The fuel tank starts a fire only when this successful hit reduces it to
-			# zero. Engine fire is independent of the yellow/red state threshold, but
-			# common/vehicle.xml still requires the rolled device damage to reach
-			# miscParams/minFireStartingDamage before fireStartingChance is rolled.
-			_hp_lost = current_hp < previous_hp
-			if (_hp_lost and current_hp <= 0 and
-					'fuel' in _name.lower() and
-					not getattr(target_mock, 'is_on_fire', False)):
-				_offh_ignite(target_mock, is_player_target, _name + ' destroyed')
-			elif (_hp_lost and 'engine' in _name.lower() and
-					not getattr(target_mock, 'is_on_fire', False)):
-				_fsc = 0.15
-				_min_fire_damage = _device_damage.MIN_FIRE_STARTING_DAMAGE
-				try:
-					_eng = getattr(td, 'engine', None)
-					if _eng is not None:
-						_fsc = float(_descriptor_value(
-							_eng, 'fireStartingChance', 0.15))
-						_min_fire_damage = float(_descriptor_value(
-							_eng, 'minFireStartingDamage',
-							_device_damage.MIN_FIRE_STARTING_DAMAGE))
-				except Exception:
-					pass
-				_fsc *= _fire_starting_chance_factor(target_mock)
-				if (_shell_dmg >= max(0.0, _min_fire_damage) and
-						_fsc > 0.0 and random.random() < _fsc):
-					_offh_ignite(target_mock, is_player_target,
-						_name + ' damaged')
-		if _blocked:
-			LOG_DEBUG('CRIT GATE: %d device hit(s) behind the stopping plate ignored (no penetration)' % _blocked)
-		# One compact witness for edited high-damage rounds, without enabling
-		# the old per-triangle/per-roll debug stream for every Bot shell.
-		if _shell_dmg >= 1000.0:
-			print('[Offline LAN 0.9.22] MODULE strike target=%s vehicle=%s shell=%s damage=%s roll=%.3f penetrated=%s interior=%s exit=%s stop=%s blocked=%s rolled=%s saved=%s applied=%s chances=%s crew=%s attacker=%s' % (
-				getattr(target_mock, 'id', '?'), getattr(getattr(td, 'type', None), 'name', '?'),
-				_shell_kind, _descriptor_value(_shell, 'damage', None), _shell_dmg,
-				penetrated, _real, _exit_d, _stop_d, _blocked,
-				sorted(_rolled_names), _audit_saved, _audit_applied,
-				_audit_rolls, _audit_crew, attacker_id))
-	finally:
-		if _own_burst:
-			_pending_voice = _OFFH_VOICE_BURST[0] or []
-			_OFFH_VOICE_BURST[0] = None
-			if len(_pending_voice) > 1:
-				LOG_DEBUG('CREWVOICE burst: %d reports from one strike, announcing the worst of %s'
-					% (len(_pending_voice), _pending_voice))
-			if _pending_voice:
-				_offh_play_crit_voice(_offh_voice_burst_pick(_pending_voice))
+				_audit_crew.append((_name, 'saved'))
+			continue
+		# INCLUSION list: only real, modelled devices are scored. The old exclusion
+		# list ('everything except tracks and gun') both credited unmodelled extras
+		# AND made track/gun crits impossible.
+		if _name not in _device_damage._DEVICE_HP_SPEC:
+			continue
+		if _name in _rolled_names:
+			continue
+		_rolled_names.add(_name)
+		_base_chance = _device_damage.saving_throw(h_mat, by_explosion)
+		if _base_chance is None:
+			_skip_unavailable_chance(td, _name, by_explosion)
+			continue
+		_chance = min(1.0, _base_chance + _deadeye_bonus)
+		_draw = random.random()
+		_audit_rolls.append((_name, _chance, _draw))
+		if _draw >= _chance:
+			_audit_saved.append(_name)
+			continue   # saving throw failed: no crit on this device
+		max_hp = _device_damage.device_max_hp(td, _name)
+		if max_hp is None:
+			_skip_unavailable_health(td, _name)
+			continue
+		# Update 6.4 split the track into leading/rearmost driving wheels
+		# and an ordinary middle run. Every shell that strikes a track
+		# itself takes that zone rule, HE included: HE module damage is
+		# not lower than a piercing shell's. A track only the HE blast
+		# reaches is splash and takes the device roll, damage[1] +/-25%.
+		_loss = _shell_dmg
+		_track_decision = None
+		if _name in _track_damage.TRACK_DEVICE_NAMES and (
+				not by_explosion or _track_contact_point(
+					collision_contacts, h_comp, h_dist) is not None):
+			_loss, _track_decision = _track_hp_loss(
+				td, _name, h_mat, h_comp, h_dist, collision_contacts,
+				_channel_roll, _shell_dmg, _shell)
+		_record_proposal_device_damage(
+			target_mock, _name, _loss, max_hp)
+		previous_hp = target_mock.devices_hp.get(_name, max_hp)
+		current_hp = _device_damage.damaged_hp(
+			previous_hp, _loss, _name in _dev_destroyed_set(target_mock))
+		target_mock.devices_hp[_name] = current_hp
+		_audit_applied.append((_name, round(float(_loss), 3)))
+		if (_track_decision is not None and
+				_track_decision['zone'] != 'unresolved'):
+			# Bounded to one line per target, side and zone, so a Windows
+			# check can read all three zones without per-shot spam. An
+			# unresolved zone already reported why it took the full roll.
+			_track_damage.report(
+				('zone', getattr(target_mock, 'id', '?'), _name,
+					_track_decision['zone']),
+				'zone target=%s vehicle=%s device=%s z=%.3f '
+				'front>=%.3f rear<=%.3f zone=%s damageKind=%d base=%s '
+				'bulk=%s loss=%.1f hp=%.1f->%.1f' % (
+					getattr(target_mock, 'id', '?'),
+					_track_decision['identity'], _name,
+					_track_decision['local_z'],
+					_track_decision['bounds'][0],
+					_track_decision['bounds'][1],
+					_track_decision['zone'], _track_decision['index'],
+					_track_decision['base'], _track_decision['factor'],
+					_loss, previous_hp, current_hp))
+		_destroyed_devices = _dev_destroyed_set(target_mock)
+		if current_hp <= 0:
+			_destroyed_devices.add(_name)
+			_critical_devices.discard(_name)
+		elif (_name in _critical_devices or
+				_device_damage.device_state(current_hp, max_hp) == 'critical'):
+			_critical_devices.add(_name)
+		else:
+			_critical_devices.discard(_name)
+		target_mock.last_sound = 'armor_pierced_crit_by_player' if is_player_attacker else 'armor_pierced_crit'
+		if 'ammo' in _name.lower() and current_hp <= 0:
+			# A detonated ammo rack destroys the tank outright - the era rule, not a roll.
+			LOG_DEBUG('AMMO RACK DETONATION: target=%s penetrated=%s hp_was=%s shell_dev_dmg=%.0f' % (
+				getattr(target_mock, 'id', '?'), penetrated, max_hp, _shell_dmg))
+			dmg = target_mock.health + 10
+			target_mock._is_killed = True
+			target_mock._ammo_rack_death = True   # picks the 'explosion' death effect
+			target_mock.last_sound = 'enemy_killed_by_player' if is_player_attacker else 'enemy_killed'
+			try:
+				if not getattr(target_mock, '_offline_proposal_only', False):
+					BigWorld.player().arena.onVehicleKilled(target_mock.id, attacker_id, 1)
+			except Exception:
+				pass
+			break
+		if current_hp <= 0:
+			_refresh_mobility_flags(target_mock)
+		# The fuel tank starts a fire only when this successful hit reduces it to
+		# zero. Engine fire is independent of the yellow/red state threshold, but
+		# common/vehicle.xml still requires the rolled device damage to reach
+		# miscParams/minFireStartingDamage before fireStartingChance is rolled.
+		_hp_lost = current_hp < previous_hp
+		if (_hp_lost and current_hp <= 0 and
+				'fuel' in _name.lower() and
+				not getattr(target_mock, 'is_on_fire', False)):
+			_offh_ignite(target_mock, _name + ' destroyed')
+		elif (_hp_lost and 'engine' in _name.lower() and
+				not getattr(target_mock, 'is_on_fire', False)):
+			_fsc = 0.15
+			_min_fire_damage = _device_damage.MIN_FIRE_STARTING_DAMAGE
+			try:
+				_eng = getattr(td, 'engine', None)
+				if _eng is not None:
+					_fsc = float(_descriptor_value(
+						_eng, 'fireStartingChance', 0.15))
+					_min_fire_damage = float(_descriptor_value(
+						_eng, 'minFireStartingDamage',
+						_device_damage.MIN_FIRE_STARTING_DAMAGE))
+			except Exception:
+				pass
+			_fsc *= _fire_starting_chance_factor(target_mock)
+			if (_shell_dmg >= max(0.0, _min_fire_damage) and
+					_fsc > 0.0 and random.random() < _fsc):
+				_offh_ignite(target_mock, _name + ' damaged')
+	if _blocked:
+		LOG_DEBUG('CRIT GATE: %d device hit(s) behind the stopping plate ignored (no penetration)' % _blocked)
+	# One compact witness for edited high-damage rounds, without enabling
+	# the old per-triangle/per-roll debug stream for every Bot shell.
+	if _shell_dmg >= 1000.0:
+		print('[Offline LAN 0.9.22] MODULE strike target=%s vehicle=%s shell=%s damage=%s roll=%.3f penetrated=%s interior=%s exit=%s stop=%s blocked=%s rolled=%s saved=%s applied=%s chances=%s crew=%s attacker=%s' % (
+			getattr(target_mock, 'id', '?'), getattr(getattr(td, 'type', None), 'name', '?'),
+			_shell_kind, _descriptor_value(_shell, 'damage', None), _shell_dmg,
+			penetrated, _real, _exit_d, _stop_d, _blocked,
+			sorted(_rolled_names), _audit_saved, _audit_applied,
+			_audit_rolls, _audit_crew, attacker_id))
 	return dmg
 
 def _state(vehicle):
@@ -1565,7 +1386,8 @@ def propose_direct(vehicle, collisions, start_pos, end_pos, hull_damage,
 
 
 def apply_explosion(vehicle, collisions, burst, direction, hull_damage,
-                    shell, attacker_id, deadeye=False, allow_interior=True):
+                    shell, attacker_id, deadeye=False, allow_interior=True,
+                    collision_contacts=None):
     """Apply one HE interior cone and return its authoritative delta.
 
     Penetrating HE, a non-penetrating direct hit, and remote splash all use this
@@ -1573,6 +1395,9 @@ def apply_explosion(vehicle, collisions, burst, direction, hull_damage,
     adopted interior targets come only from the finite cone, never the solid
     projectile ray. Without a reachable structural surface, callers disable
     the interior cone while preserving collisions with exposed modules.
+    ``collision_contacts`` are the shell's own contacts on its direct victim:
+    a track the shell struck takes the direct-hit zone rule, and a track only
+    the blast reaches takes the splash rule.
     """
     covered = set()
     for collision in collisions or ():
@@ -1588,7 +1413,7 @@ def apply_explosion(vehicle, collisions, burst, direction, hull_damage,
             vehicle, _device_td(vehicle), burst,
             direction, shell, covered) if allow_interior else ())
     except Exception as error:
-        LOG_DEBUG('HE interior cone unavailable:', str(error))
+        LOG_DEBUG('HE interior cone unavailable:', _error_text(error))
         hits = None
     if hits is None:
         hits = ()
@@ -1596,12 +1421,12 @@ def apply_explosion(vehicle, collisions, burst, direction, hull_damage,
         vehicle, tuple(collisions or ()), burst, burst, hull_damage,
         shell, attacker_id, penetrated=None, by_explosion=True,
         deadeye=deadeye, _internal_hits=tuple(hits),
-        _distance_filters=False)
+        _distance_filters=False, collision_contacts=collision_contacts)
 
 
 def propose_explosion(vehicle, collisions, burst, direction, hull_damage,
                       shell, attacker_id, deadeye=False, with_delta=False,
-                      allow_interior=True):
+                      allow_interior=True, collision_contacts=None):
     """Return an HE-cone critical proposal without mutating the live Vehicle."""
     if vehicle is None:
         raise ValueError('critical proposal requires a vehicle')
@@ -1609,7 +1434,8 @@ def propose_explosion(vehicle, collisions, burst, direction, hull_damage,
     before = _state(shadow)
     damage, payload = apply_explosion(
         shadow, collisions, burst, direction, hull_damage, shell,
-        attacker_id, deadeye, allow_interior=allow_interior)
+        attacker_id, deadeye, allow_interior=allow_interior,
+        collision_contacts=collision_contacts)
     if with_delta:
         after = _state(shadow)
         delta = _damage_delta(
@@ -1652,9 +1478,9 @@ def apply_payload(vehicle, payload):
                 not bool(getattr(vehicle, 'isCrewActive', True)))
     is_on_fire = bool(payload.get('fire', False)) and not terminal
     if is_on_fire and not was_on_fire:
-        _offh_ignite(vehicle, False, 'network')
+        _offh_ignite(vehicle, 'network')
     elif was_on_fire and not is_on_fire:
-        _offh_extinguish(vehicle, False, 'network')
+        _offh_extinguish(vehicle, 'network')
     else:
         vehicle.is_on_fire = is_on_fire
     vehicle._ammo_rack_death = bool(
@@ -1813,12 +1639,10 @@ def report_fire_model(vehicle, native_decay_factor):
         missing_contract='per_vehicle_initial_burn_and_base_decay',
         module_hp_loss_per_second=10.0,
         initial_hp_fraction_per_second=0.05, untrained_seconds=10.0,
-        initial_rng_range=(0.8, 1.2), initial_rng_scope='one_draw_per_ignition',
-        legacy_tick_seconds=1.0, legacy_duration=_device_damage.FIRE_DURATION_SECONDS,
-        legacy_damage_fraction=_device_damage.FIRE_DAMAGE_FRACTION_PER_SEC)
+        initial_rng_range=(0.8, 1.2), initial_rng_scope='one_draw_per_ignition')
 
 
-def tick_fire(vehicle, dt, now=None, module_test_mode=False, native_decay_factor=0.57,
+def tick_fire(vehicle, dt, now=None, native_decay_factor=0.57,
               initial_scale=1.0):
     """Advance every elapsed fire second without losing slow-frame time."""
     if vehicle is None or dt is None or dt <= 0.0:
@@ -1839,13 +1663,10 @@ def tick_fire(vehicle, dt, now=None, module_test_mode=False, native_decay_factor
         previous_progress,
         float(dt), native_decay_factor,
         float(getattr(vehicle, 'maxHealth', 0.0) or 0.0), initial_scale=initial_scale)
-    if module_test_mode:
-        damage = 0
     module_terminal, unused_payload = environment_modules.apply_losses(vehicle,
         [(name, environment_modules.FIRE_MODULE_HP_PER_SECOND * active_dt)
-         for name in sorted(environment_modules.FIRE_DEVICES)], 'fire',
-        allow_terminal=not module_test_mode)
-    if module_terminal and not module_test_mode:
+         for name in sorted(environment_modules.FIRE_DEVICES)], 'fire')
+    if module_terminal:
         damage = max(damage, module_terminal)
     vehicle._fire_timer = progress
     if burnt_out or previous_progress == 0.0:
@@ -1859,7 +1680,7 @@ def tick_fire(vehicle, dt, now=None, module_test_mode=False, native_decay_factor
     if burnt_out:
         # The interval may complete the final burn tick before the fire-out
         # transition. Only time after this exact boundary is excluded.
-        _offh_extinguish(vehicle, False, 'burnt out')
+        _offh_extinguish(vehicle, 'burnt out')
         # Keep the public fire-tick contract explicit about restoring the
         # destroyed fuel tank to its exact descriptor regeneration pool.
         _restore_fuel_regen_cap(vehicle)
@@ -1892,7 +1713,7 @@ def apply_death(vehicle, cause='shot'):
         return None
     before = _state(vehicle)
     if bool(getattr(vehicle, 'is_on_fire', False)):
-        _offh_extinguish(vehicle, False, cause)
+        _offh_extinguish(vehicle, cause)
     _offh_knock_out_everything(vehicle)
     after = _state(vehicle)
     return _payload(
@@ -1903,7 +1724,7 @@ def use_extinguisher(vehicle):
     if vehicle is None or not bool(getattr(vehicle, 'is_on_fire', False)):
         return None
     before = _state(vehicle)
-    _offh_extinguish(vehicle, False, 'extinguisher')
+    _offh_extinguish(vehicle, 'extinguisher')
     return _payload(
         before, _state(vehicle), _device_td(vehicle),
         'repair')

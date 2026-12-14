@@ -1,15 +1,15 @@
 """Real Tk event/storage tests (Windows desktop or Linux DISPLAY required)."""
 import copy
 import os
-from pathlib import Path
 import tempfile
 import tkinter as tk
-from tkinter import ttk, filedialog
+from tkinter import ttk, filedialog, simpledialog
 import unittest
 from unittest import mock
 
 import bot_tactics_ui as ui_module
 import bot_tactics_store as storage
+import bot_tactics_labels as labels
 
 
 @unittest.skipUnless(os.name=='nt' or os.environ.get('DISPLAY'),'requires actual Tk display')
@@ -62,9 +62,6 @@ class EditorUITests(unittest.TestCase):
 
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
-        # Exercise the historical source-graph fixture independently of the adopted baseline.
-        patcher=mock.patch.object(storage.contract,'default_map',return_value={})
-        patcher.start();self.addCleanup(patcher.stop)
         storage.Store(self.temp.name).save(storage.contract.empty('Editable fixture'),apply=True)
         self.root=tk.Tk();self.root.withdraw()
         self.addCleanup(self.root.destroy)
@@ -72,7 +69,7 @@ class EditorUITests(unittest.TestCase):
         self.ui=ui_module.BotTacticsEditor(self.root,store=storage.Store(self.temp.name))
         self.initial_defaults=(self.ui.route_class_var.get(),self.ui.symmetry_var.get())
         self.initial_map=(self.ui.map_name,self.ui.map_var.get(),self.ui.map_box.cget('values')[0])
-        self.ui.map_var.set(storage.MAP_LABELS['08_ruinberg']);self.ui.change_map()
+        self.ui.map_var.set(labels.map_label('08_ruinberg', 'zh'));self.ui.change_map()
         self.ui.route_class_var.set('heavyTank');self.ui.change_route_class();self.ui.symmetry_var.set(False)
         self.ui.book.select(1);self.root.update()
 
@@ -130,22 +127,21 @@ class EditorUITests(unittest.TestCase):
 
     def test_legacy_asymmetric_terminal_survives_save_without_snap_action(self):
         baseline=storage.contract.default_profile('Editable fixture')
-        with mock.patch.object(storage.contract,'default_map',side_effect=lambda name:baseline['maps'].get(name,{})):
-            self.ui.adopt(baseline)
-            self.ui.map_var.set(storage.MAP_LABELS['95_lost_city']);self.ui.change_map()
-            self.ui.route_class_var.set('lightTank');self.ui.change_route_class()
-            key=next(k for k in self.ui.items.get_children() if k.startswith('builtin:'))
-            self.ui.items.selection_set(key);self.ui.select_item()
-            before=copy.deepcopy(self.ui.document);points=copy.deepcopy(self.ui._selected()['points'])
-            self.assertNotEqual(self.ui.graph_cache['95_lost_city']['spawn_anchors'][1],points[-1][:2])
-            self.ui.save(False)
-            self.assertEqual(before,self.ui.document);self.assertEqual(points,self.ui._selected()['points'])
-            self.error_mock.assert_not_called()
+        self.ui.adopt(baseline)
+        self.ui.map_var.set(labels.map_label('95_lost_city', 'zh'));self.ui.change_map()
+        self.ui.route_class_var.set('lightTank');self.ui.change_route_class()
+        key=next(k for k in self.ui.items.get_children() if k.startswith('builtin:'))
+        self.ui.items.selection_set(key);self.ui.select_item()
+        before=copy.deepcopy(self.ui.document);points=copy.deepcopy(self.ui._selected()['points'])
+        self.assertNotEqual(self.ui.graph_cache['95_lost_city']['spawn_anchors'][1],points[-1][:2])
+        self.ui.save(False)
+        self.assertEqual(before,self.ui.document);self.assertEqual(points,self.ui._selected()['points'])
+        self.error_mock.assert_not_called()
 
     def test_all_map_new_routes_use_map_specific_fixed_endpoints(self):
         for name in storage.contract.MAPS:
             with self.subTest(map=name):
-                self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map()
+                self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map()
                 self.ui.new_route();item=self.ui._editable_item()
                 bases=self.ui.graph_cache[name]['spawn_anchors']
                 graph=self.ui.graph_cache[name]
@@ -164,11 +160,11 @@ class EditorUITests(unittest.TestCase):
     def test_separate_spawn_maps_reject_explicit_symmetry(self):
         disabled=[]
         for name in storage.contract.MAPS:
-            self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map()
+            self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map()
             if not self.ui._default_route_symmetry():disabled.append(name)
         self.assertEqual(['100_thepit','63_tundra','95_lost_city'],sorted(disabled))
         for name in disabled:
-            self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map();self.ui.new_route()
+            self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map();self.ui.new_route()
             before=copy.deepcopy(self.ui.document)
             self.assertTrue(self.ui.symmetry_check.instate(['disabled']))
             self.ui.symmetry_var.set(True);self.ui.change_symmetry()
@@ -177,8 +173,8 @@ class EditorUITests(unittest.TestCase):
 
     def test_builtin_symmetry_default_and_saved_off_survive_roundtrip(self):
         for name in ('08_ruinberg','95_lost_city'):
-            self.ui.map_var.set(storage.MAP_LABELS[name]);self.ui.change_map()
-            source=self.ui.graph_cache[name]['routes']['1'][0]
+            self.ui.map_var.set(labels.map_label(name, 'zh'));self.ui.change_map()
+            source=self.ui.baseline_sources['1'][0]
             self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
             self.assertEqual(name=='08_ruinberg',self.ui.symmetry_var.get())
             self.assertEqual(name=='95_lost_city',self.ui.symmetry_check.instate(['disabled']))
@@ -220,7 +216,7 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual(before,self.ui.document)
 
     def test_spg_defaults_only_allow_repositioning_parking(self):
-        self.ui.map_var.set(storage.MAP_LABELS['31_airfield']);self.ui.change_map()
+        self.ui.map_var.set(labels.map_label('31_airfield', 'zh'));self.ui.change_map()
         self.ui.symmetry_var.set(True)
         self.ui.route_class_var.set('SPG');self.ui.change_route_class();self.root.update()
         ids=self.ui.items.get_children()
@@ -234,15 +230,16 @@ class EditorUITests(unittest.TestCase):
         self.click(self.ui.view.world(x-30,y),shift=True)
         self.assertNotEqual(first,self.ui._selected()['point'])
         self.assertNotIn('points',self.ui._selected())
-        with mock.patch.object(ui_module.simpledialog,'askfloat') as ask:
+        with mock.patch.object(simpledialog,'askfloat') as ask:
             self.ui.edit_point_condition();ask.assert_not_called()
         self.ui.save(True);self.assertFalse(self.error_mock.called,self.error_mock.call_args)
         self.assertNotIn('points',self.ui.store.active()['maps']['31_airfield']['positions'][0])
-        self.ui.reset_builtin();self.assertFalse(self.ui.entry()['positions'])
+        original=next(p for p in storage.contract.default_map('31_airfield')['positions'] if 'builtin_positions:'+p['id']==ids[0])
+        self.ui.reset_builtin();self.assertEqual([original],self.ui.entry()['positions'])
         self.ui.new_route();self.assertEqual('routes',self.ui.selection[0]);self.assertEqual('spg_attack',self.ui._selected()['purpose'])
 
     def test_wait_editor_detaches_symmetry_but_retains_both_route_geometries(self):
-        source=self.ui.graph_cache['08_ruinberg']['routes']['1'][0]
+        source=self.ui.baseline_sources['1'][0]
         self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
         self.ui.symmetry_var.set(True);self.ui.change_symmetry()
         geometry=copy.deepcopy(self.ui._selected()['points'])
@@ -269,13 +266,17 @@ class EditorUITests(unittest.TestCase):
         self.assertFalse(self.error_mock.called)
 
     def test_class_default_edit_does_not_replace_other_class_geometry(self):
-        source=self.ui.graph_cache['08_ruinberg']['routes']['1'][0]
+        source=self.ui.baseline_sources['1'][0]
+        self.ui.route_class_var.set('mediumTank');self.ui.change_route_class()
+        self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
+        medium=copy.deepcopy(self.ui._selected()['points'])
+        self.ui.route_class_var.set('heavyTank');self.ui.change_route_class()
         self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
         self.ui.selected_point=1;self.ui.delete_point()
         changed=copy.deepcopy(self.ui._selected()['points'])
         self.ui.route_class_var.set('mediumTank');self.ui.change_route_class()
         self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
-        self.assertEqual(source['waypoints'],self.ui._selected()['points'])
+        self.assertEqual(medium,self.ui._selected()['points'])
         self.ui.route_class_var.set('heavyTank');self.ui.change_route_class()
         self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
         self.assertEqual(changed,self.ui._selected()['points'])
@@ -303,7 +304,7 @@ class EditorUITests(unittest.TestCase):
 
     def test_builtin_drag_insert_delete_undo_save_reopen_and_reset(self):
         graph=copy.deepcopy(self.ui.graph_cache['08_ruinberg'])
-        source=graph['routes']['1'][0]
+        source=self.ui.baseline_sources['1'][0]
         self.ui.items.selection_set('builtin:'+source['id']);self.root.update()
         self.assertEqual(('builtin',source['id']),self.ui.selection)
         self.assertFalse(self.ui.dirty());self.assertEqual({},self.ui.document['maps'])
@@ -411,19 +412,20 @@ class EditorUITests(unittest.TestCase):
         self.assertEqual([],self.ui.store.active()['behavior'])
 
     def test_copy_builtin_route_does_not_change_baked_source(self):
-        graph=copy.deepcopy(self.ui.graph_cache['08_ruinberg'])
-        self.ui.items.selection_set('builtin:'+graph['routes']['1'][0]['id']);self.root.update()
+        graph=copy.deepcopy(self.ui.graph_cache['08_ruinberg']);sources=copy.deepcopy(self.ui.baseline_sources)
+        self.ui.items.selection_set('builtin:'+sources['1'][0]['id']);self.root.update()
         self.ui.duplicate_item();self.root.update()
         self.assertEqual('routes',self.ui.selection[0]);self.assertTrue(self.ui._selected()['points'])
-        self.assertEqual(graph,self.ui.graph_cache['08_ruinberg']);self.ui.save(False)
+        self.assertEqual(graph,self.ui.graph_cache['08_ruinberg']);self.assertEqual(sources,self.ui.baseline_sources)
+        self.ui.save(False)
         self.assertFalse(self.error_mock.called,self.error_mock.call_args)
 
     def test_map_switch_keeps_world_points_and_shows_different_base(self):
         self.ui.new_position();self.root.update();self.click((-106,346));saved=copy.deepcopy(self.ui.entry()['positions'])
-        self.ui.map_var.set(storage.MAP_LABELS['35_steppes']);self.ui.change_map();self.root.update()
+        self.ui.map_var.set(labels.map_label('35_steppes', 'zh'));self.ui.change_map();self.root.update()
         self.assertEqual('35_steppes',self.ui.map_name)
         self.assertIn(str(self.ui.graph_cache['35_steppes']['spawn_anchors'][self.ui.team-1]),self.ui.base_label.cget('text'))
-        self.ui.map_var.set(storage.MAP_LABELS['08_ruinberg']);self.ui.change_map();self.root.update()
+        self.ui.map_var.set(labels.map_label('08_ruinberg', 'zh'));self.ui.change_map();self.root.update()
         self.assertEqual(saved,self.ui.entry()['positions'])
 
     def test_apply_controls_remain_visible_at_minimum_window_size(self):

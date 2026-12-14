@@ -22,6 +22,7 @@ Exact #1513 evidence (scripts.pkg members):
 """
 
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 # constants.pyc QUEUE_TYPE.RANDOMS.
 QUEUE_TYPE_RANDOMS = 1
@@ -158,7 +159,7 @@ class QueueScreenUI(object):
             return True
         except Exception as error:
             self._pending_account = None
-            _log('LAN queue screen could not open: %s' % error)
+            _log('LAN queue screen could not open: %s' % _error_text(error))
             return False
 
     def is_ready(self):
@@ -171,7 +172,7 @@ class QueueScreenUI(object):
                 self._last_ready_state = state
             return bool(ready)
         except Exception as error:
-            _log('LAN queue view readiness failed: %s' % error)
+            _log('LAN queue view readiness failed: %s' % _error_text(error))
             return False
 
     def leave(self):
@@ -195,7 +196,7 @@ class QueueScreenUI(object):
             exit_from_queue()
             return True
         except Exception as error:
-            _log('LAN queue screen could not leave the queue: %s' % error)
+            _log('LAN queue screen could not leave the queue: %s' % _error_text(error))
             return False
 
     def _on_dequeued_random(self):

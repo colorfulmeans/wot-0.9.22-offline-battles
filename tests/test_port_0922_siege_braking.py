@@ -8,11 +8,18 @@ import test_port_0922_battle_runtime as local_fixture
 import test_port_0922_bot_runtime as bot_fixture
 import test_port_0922_server_projectiles as server_fixture
 from gui.mods.offline_lan_0922 import siege_mechanics
+import bot_descriptor_resolvers
+from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def local_battle(vehicle_name, current, speed, turn=0.0):
     runtime = local_fixture._runtime()
-    battle = local_fixture.BattleRuntime(runtime)
+    battle = with_runtime(local_fixture.BattleRuntime(), runtime)
     battle.client = local_fixture._Client()
     battle._avatar = runtime.bigworld.avatar
     descriptor = local_fixture._Descriptor(vehicle_name)
@@ -26,14 +33,14 @@ def local_battle(vehicle_name, current, speed, turn=0.0):
     for name in ('bodyMatrix', 'groundPlacingMatrix',
                  'groundPlacingMatrixFiltered', 'stabilisedMatrix'):
         setattr(entity.filter, name, local_fixture._Matrix())
-    entity.filter.getVehiclePhysics = lambda: types.SimpleNamespace(
-        setHullAimingAnglesDelta=mock.Mock())
     runtime.bigworld.entities[10] = entity
     battle._server = types.SimpleNamespace(vehicle_id=10)
     battle._local_descriptor = descriptor
     battle._sender = local_fixture._LANInputSender(battle)
     battle._sender.forward = 1.0 if speed >= 0.0 else -1.0
     battle._sender.turn = 1.0
+    battle._local_effective_params = (
+        local_fixture._descriptor_effective_params(descriptor))
     battle._attach_local_presentation()
     battle._local_speed = speed
     battle._local_turn_speed = turn
@@ -101,18 +108,18 @@ class LocalSiegeBrakingTests(unittest.TestCase):
                                  'health': 500, 'isCrewActive': True,
                                  'gunAnglesPacked': 0},
                                 local_fixture._Vector(), (0, 0, 0), battle._runtime.math)
-                            remote.attach_track_animation(
-                                local_fixture._VehicleFilter(),
-                                local_fixture._TrackScroll(), None)
+                            remote.update_tracks = mock.Mock(return_value=True)
                             battle._remote_factory = types.SimpleNamespace(
-                                get=lambda unused: remote, track_animation_error=None)
+                                get=lambda unused: remote)
                             battle._bot_yaw_rates[3] = turn
                             battle._report_bot_tracks = mock.Mock()
                             battle._update_bot_tracks(
                                 {'engine_id': 1000, 'kind': 'bot', 'network_id': 3},
                                 {'id': 3, 'speed': speed, 'alive': True,
                                  'health': 500, 'siege_state': current}, 10.0)
-                            self.assertEqual((left, right), remote.track_scroll.external)
+                            self.assertEqual(
+                                (left, right),
+                                remote.update_tracks.call_args.args[:2])
 
     def test_pivot_must_settle_before_sending_a_mode_request(self):
         battle, entity = local_battle('sweden:S22_Strv_S1', 0, 0.0, 0.5)
@@ -209,8 +216,8 @@ class BotSiegeBrakingTests(unittest.TestCase):
                     command = dict(self.harness._stationary_command(),
                                    throttle=sign, movement_intent=True,
                                    recovery_mode='drive', brake=False)
-                    runtime = self.module.BotRuntime(
-                        1, descriptor_resolver=lambda unused: composite,
+                    runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+                        1, **bot_descriptor_resolvers.resolvers(lambda unused: composite),
                         adapter_factory=lambda *args: bot_fixture._FixedAdapter(command),
                         direction_probe=lambda *args: {
                             'clear': True, 'slope': -math.tan(math.radians(20.0))},
@@ -221,7 +228,6 @@ class BotSiegeBrakingTests(unittest.TestCase):
                     start = copy.deepcopy(self.harness.start)
                     start['bots'][0]['vehicle'] = 'sweden:S22_Strv_S1'
                     runtime.battle_start(start)
-                    runtime.navigator = None
                     state = runtime.states[11]
                     runtime._set_bot_siege_state(state, current)
                     runtime._siege_desired = lambda *args: current == 2
@@ -250,8 +256,8 @@ class BotSiegeBrakingTests(unittest.TestCase):
                                'movement_intent': True, 'shell_index': 0,
                                'fire_allowed': False, 'target_id': None,
                                'fire_range': 500.0}
-                    runtime = self.module.BotRuntime(
-                        1, descriptor_resolver=lambda unused: composite,
+                    runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+                        1, **bot_descriptor_resolvers.resolvers(lambda unused: composite),
                         adapter_factory=lambda *args: bot_fixture._FixedAdapter(command),
                         direction_probe=lambda *args: {'clear': True, 'slope': 0.0},
                         ground_probe=lambda *args: 0.0,

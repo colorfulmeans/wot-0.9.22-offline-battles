@@ -8,6 +8,11 @@ from test_bot_shot_ammo_policy import profile
 from test_port_0922_bot_ammo import _load_bot_runtime, _descriptor
 from gui.mods.offline_lan_0922.ammo_policy import ShotPolicy
 from gui.mods.offline_lan_0922 import bot_state_codec
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class LateAmmoTests(unittest.TestCase):
@@ -20,12 +25,16 @@ class LateAmmoTests(unittest.TestCase):
         descriptor = _descriptor(1800, clip=(clip, .1))
         descriptor.gun.reloadTime = .1
         config = profile(clip=clip)
-        ammo = runtime._BotAmmoState(descriptor, config)
-        gun = runtime._BotGunState(descriptor)
+        # The native weapon store owns the gun, ammunition and reload clocks.
+        state = {'id': 9, 'fire_seq': 0}
+        owner, weapons = native_host.native_weapons(self, {9: (
+            state, runtime._BotGunState(descriptor),
+            runtime._BotAmmoState(descriptor, config),
+            runtime.burst_mechanics.BurstClock())})
+        gun, ammo = owner._gun_states[9], owner._ammo_states[9]
         policy = ShotPolicy(config)
         queue, launches, transitions = [], [], []
         seq = 0
-        state = {}
         def snapshot():
             ammo.publish(state)
             state.update(fire_seq=seq, clip=gun.clip, clip_size=clip,
@@ -40,19 +49,19 @@ class LateAmmoTests(unittest.TestCase):
                     policy.resolve(shot, True, 0, False)
                     queue.remove((due, shot))
             selected = policy.choose(state)
-            gun.tick(.1001)
-            ammo.stage(selected, False)
-            boundary = gun.complete_reload(1., ammo.planned_rounds())
-            ammo.stage(selected, boundary is not None, boundary == 'full')
-            if boundary == 'full':
-                gun.clip = min(clip, ammo.planned_rounds())
+            gun, ammo, unused_burst = weapons.prepare(9, .1001, 1., selected, state)
             ready = snapshot()
             self.assertTrue(BattleState._validate_bot_ammo_transition(previous, ready))
             if gun.ready() and ammo.can_fire():
                 loaded = ammo.loaded
-                self.assertTrue(gun.fire())
-                self.assertTrue(ammo.consume_loaded())
+                edges = weapons.begin(9, 1, 0., 1.)
+                self.assertEqual(1, len(edges))
                 seq += 1
+                launch = runtime._local_launch_record(dict(
+                    state, fire_seq=seq, shot_yaw=0., shot_pitch=0., x=0., y=0.,
+                    z=0., yaw=0., pitch=0., roll=0.), seq * 1000)
+                self.assertTrue(weapons.commit(9, launch, edges[0], 1., state))
+                self.assertTrue(weapons.ack(9, seq))
                 if not launches or loaded != launches[-1]:
                     transitions.append((seq, loaded))
                 launches.append(loaded)

@@ -5,6 +5,11 @@ import json
 import unittest
 
 import test_port_0922_bot_runtime as bots
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WreckPushDiagnosticTests(unittest.TestCase):

@@ -4,6 +4,10 @@ from unittest import mock
 
 import test_port_0922_battle_runtime as f
 from gui.mods.offline_lan_0922 import gun_mechanics
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PlayerBurstTests(unittest.TestCase):
@@ -22,7 +26,7 @@ class PlayerBurstTests(unittest.TestCase):
         descriptor.gun.clip = (6, 0.5)
         descriptor.gun.shotDispersionFactors['afterShotInBurst'] = 1.25
         battle._gun_state = gun_mechanics.GunState(
-            descriptor, ammo_layout={101: 20, 102: 10})
+            descriptor, f._GUN_LOADOUT, ammo_layout={101: 20, 102: 10})
         battle._gun_state.reload_time = 0.0
         battle._gun_state.clip = 6
         battle._publish_ammo_state = mock.Mock()

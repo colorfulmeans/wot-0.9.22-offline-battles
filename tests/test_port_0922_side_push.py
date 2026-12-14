@@ -4,13 +4,19 @@ import unittest
 from test_port_0922_tank_collision import _tank, tank_collision as contact
 from gui.mods.offline_lan_0922 import vehicle_physics as drive
 import test_port_0922_bot_runtime as bots
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class SustainedSidePushTests(unittest.TestCase):
     def _push(self, mass, horsepower, peer_mass, hz, sign=1., actor=1):
         dt = 1. / hz
-        params = dict(drive._DEFAULTS, mass=mass,
-                      powerW=horsepower*735.49875, rotSpd=.4)
+        params = bot_descriptor_resolvers.drive_params(
+            mass=mass, powerW=horsepower*735.49875, rotSpd=.4)
         a = _tank(actor, 0., 0., mass=mass)
         b = _tank(actor+1, 3., 0., mass=peer_mass)
         for unused in range(4*hz):
@@ -67,9 +73,11 @@ class SidePushWorldBoundaryTests(unittest.TestCase):
         runtime = self._runtime(clear=clear, ground=ground)
         pusher, peer = runtime.states[11], runtime.states[12]
         shape = (1.5, 3.5, -.8, 2.)
+        # The side faces overlap by 1 cm: the native roster applies the
+        # traverse impulse once the footprints overlap, not at an exact touch.
         for state, x, mass, power, turn in (
                 (pusher, 0., 130000., 1200., 1),
-                (peer, 3., 25000., 300., 0)):
+                (peer, 2.99, 25000., 300., 0)):
             state.update(x=x, y=0., z=0., yaw=0., speed=0., pitch=0., roll=0.,
                          mass=mass, half_width=shape[0], half_length=shape[1],
                          collision_shape=shape, alive=True, team=1, grounded_once=True,
@@ -89,7 +97,7 @@ class SidePushWorldBoundaryTests(unittest.TestCase):
 
     def test_world_wall_still_vetoes_the_same_angular_push(self):
         peer = self._side_contact(clear=False)
-        self.assertEqual(3., peer['x'])
+        self.assertEqual(2.99, peer['x'])
         self.assertEqual(0., peer['push_x'])
 
     def test_wreck_push_off_a_deck_starts_a_fall_without_snapping_to_lower_ground(self):

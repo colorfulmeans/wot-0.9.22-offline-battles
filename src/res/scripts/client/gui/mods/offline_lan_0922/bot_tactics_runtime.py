@@ -8,7 +8,6 @@ All geometric checks here are baked navigation checks, not native mesh/arc proof
 import copy
 import heapq
 import math
-import random
 
 from gui.mods.offline_lan_0922 import bot_tactics as config
 from gui.mods.offline_lan_0922 import spg_positions
@@ -205,8 +204,8 @@ def validate_route(grid, route):
 
 
 def route_value(route):
-    return {'id': 'user_' + route['id'], 'capacity': 15, 'risk': 0.5,
-            'role_weights': {}, 'class_weights': dict((c, 1.0 if c in route['classes'] else 0.0) for c in config.CLASSES),
+    return {'id': 'user_' + route['id'],
+            'class_weights': dict((c, 1.0 if c in route['classes'] else 0.0) for c in config.CLASSES),
             # Wait conditions stay in the canonical tactics document on the
             # server. The manifest keeps its existing three-field geometry.
             'waypoints': tuple(tuple(p[:3]) for p in route['points']),
@@ -215,77 +214,98 @@ def route_value(route):
 
 
 def default_routes(profile, name, graph):
-    """Apply editor geometry before the director assigns or restores routes.
+    """Build each team's Default routes from this round's tactics document.
 
-    Keep source graphs immutable and retain identities and allocation metadata.
-    Unusable edits fall back independently, just like authored custom routes.
+    The round document already carries the built-in Default as its route
+    baseline. A row that fails the baked navigation check is not used this
+    round; no other geometry stands in for it.
     """
     edits = config.map_settings(profile, name).get('default_routes', ())
-    result = copy.deepcopy(graph.get('routes'))
-    spawns, bases, radii = (graph.get(key) or () for key in
-                            ('spawn_anchors', 'objective_bases', 'objective_base_radii'))
-    symmetric = (len(spawns) == len(bases) == len(radii) == 2 and all(
-        math.hypot(a[0]-b[0], a[1]-b[1]) <= radius
-        for a, b, radius in zip(spawns, bases, radii)))
-    for team in (1, 2):
-        for route in result.get(str(team), ()):
-            route['_allocation_symmetric'] = symmetric
+    result = {'1': [], '2': []}
     if not edits:
         return result, {}
     grid = graph_view(name, graph)
     outcomes = {}
-    for edit in edits:
-        if edit.get('class_tag') == 'SPG':continue
-        key = '%s:%s' % (edit['team'], config.default_route_id(edit))
-        source = next((r for r in result.get(str(edit['team']), ())
-                       if r['id'] == edit['id']), None)
-        if edit.get('disabled'):
-            outcomes[key]='route_deleted'
-            continue
-        error = validate_route(grid, edit) if source is not None else 'unknown_default_route'
-        outcomes[key] = error or 'baked_route_connected'
-        if error is None:
-            if edit.get('class_tag', 'all') == 'all':
-                source['waypoints'] = [list(p[:3]) for p in edit['points']]
-                source['_route_tier'] = edit.get('tier', 'main')
-                source['_allocation_symmetric'] = bool(edit.get('symmetric', False))
-            else:
-                if 'priority' in edit:
-                    source.setdefault('class_priorities', {})[edit['class_tag']]=edit['priority']
-                variant = copy.deepcopy(source)
-                variant.update(id=config.default_route_id(edit),
-                               _editor_source=source['id'],
-                               _editor_class=edit['class_tag'],
-                               _route_tier=edit.get('tier', 'main'), _route_family=source['id'],
-                               _allocation_symmetric=bool(edit.get('symmetric', False)),
-                               waypoints=[list(p[:3]) for p in edit['points']],
-                               class_weights=dict((tag, 1.0 if tag == edit['class_tag'] else 0.0)
-                                                  for tag in config.CLASSES))
-                result[str(edit['team'])].append(variant)
+    listed = (config.MAPS.get(name) or {}).get('route_ids', {})
+    # Shared rows first: each one is a route, and class rows vary one of them.
+    for shared in (True, False):
+        if not shared:
+            # Keep each team's listed route order ahead of the class variants.
+            for team, routes in result.items():
+                order = listed.get(team, ())
+                routes.sort(key=lambda r: order.index(r['id']) if r['id'] in order else len(order))
+        for edit in edits:
+            if edit.get('class_tag') == 'SPG' or (edit.get('class_tag', 'all') == 'all') != shared:
+                continue
+            key = '%s:%s' % (edit['team'], config.default_route_id(edit))
+            if edit.get('disabled'):
+                outcomes[key]='route_deleted'
+                continue
+            routes = result[str(edit['team'])]
+            source = None if shared else next((r for r in routes if r['id'] == edit['id']), None)
+            error = validate_route(grid, edit) if shared or source is not None else 'shared_route_unavailable'
+            outcomes[key] = error or 'baked_route_connected'
+            if error is not None:
+                continue
+            if shared:
+                routes.append(dict(id=edit['id'],
+                                   waypoints=[list(p[:3]) for p in edit['points']],
+                                   _route_tier=edit.get('tier', 'main'),
+                                   _allocation_symmetric=bool(edit.get('symmetric', False))))
+                continue
+            if 'priority' in edit:
+                source.setdefault('class_priorities', {})[edit['class_tag']]=edit['priority']
+            variant = copy.deepcopy(source)
+            variant.update(id=config.default_route_id(edit),
+                           _editor_source=source['id'],
+                           _editor_class=edit['class_tag'],
+                           _route_tier=edit.get('tier', 'main'), _route_family=source['id'],
+                           _allocation_symmetric=bool(edit.get('symmetric', False)),
+                           waypoints=[list(p[:3]) for p in edit['points']],
+                           class_weights=dict((tag, 1.0 if tag == edit['class_tag'] else 0.0)
+                                              for tag in config.CLASSES))
+            routes.append(variant)
     if any(edit.get('disabled') and edit.get('class_tag','all')=='all' for edit in edits):
         result['_editor_allow_empty']=True
     for edit in edits:
-        if not edit.get('disabled'):continue
+        # A deleted route leaves with its class variants. A canonical document
+        # disables a class row only together with its whole route.
+        if not edit.get('disabled') or edit.get('class_tag','all')!='all':continue
         team_routes=result.get(str(edit['team']),[])
-        scope=edit.get('class_tag','all')
-        if scope=='all':
-            result[str(edit['team'])]=[r for r in team_routes
-                if r['id']!=edit['id'] and r.get('_editor_source')!=edit['id']]
-        else:
-            result[str(edit['team'])]=[r for r in team_routes
-                if not (r.get('_editor_source')==edit['id'] and r.get('_editor_class')==scope)]
-            for route in result[str(edit['team'])]:
-                if route['id']==edit['id']:
-                    route.setdefault('_editor_disabled_classes',[]).append(scope)
-                    route.setdefault('class_weights',{})[scope]=0.0
+        result[str(edit['team'])]=[r for r in team_routes
+            if r['id']!=edit['id'] and r.get('_editor_source')!=edit['id']]
     return result, outcomes
+
+
+def route_catalog(profile, name, graph):
+    """Return each team's routes from this round's Default rows.
+
+    Waypoints become (x, z, hold) tuples. The canonical tactics document has
+    already validated every row, so a malformed one raises here.
+    """
+    routes, outcomes = default_routes(profile, name, graph)
+    catalog = {}
+    for team in (1, 2):
+        rows = []
+        for raw in routes[str(team)]:
+            route = dict(raw)
+            if 'class_weights' in route:
+                route['class_weights'] = dict(route['class_weights'])
+            route['waypoints'] = tuple(
+                (float(point[0]), float(point[1]), bool(point[2]))
+                for point in raw['waypoints'])
+            rows.append(route)
+        catalog[team] = tuple(rows)
+    return catalog, outcomes
 
 
 def assign_initial_routes(profile, name, graph, states, catalog, seed):
     """Spread classes over whole-team lanes before using reserve/overflow.
 
     Class geometry variants share one lane occupancy.
-    Priorities are local to the vehicle class. Only an absent/unusable catalog produces automatic routing.
+    Priorities are local to the vehicle class. A class without a usable route
+    shares the team's least-used route; only a team without any usable route
+    leaves a tank without one.
     Restored manifests bypass this fresh-round allocator entirely.
     """
     settings = config.map_settings(profile, name)
@@ -297,9 +317,8 @@ def assign_initial_routes(profile, name, graph, states, catalog, seed):
 
     def candidates(state):
         tag = (state.get('profile') or {}).get('class_tag')
-        # SPGs own parking connections and spg_attack routes separately.
-        # Missing artillery authoring means automatic travel, never borrowing
-        # an ordinary class road or its capacity.
+        # SPGs own parking positions and spg_attack routes separately and
+        # never borrow an ordinary class road or its capacity.
         if tag not in config.CLASSES or tag == 'SPG':
             return []
         rows = catalog.get(state['team'], catalog.get(str(state['team']), ())) or ()
@@ -312,13 +331,6 @@ def assign_initial_routes(profile, name, graph, states, catalog, seed):
             if base.get('_editor_source') or fixed:
                 continue
             route = variants.get(base['id'], base)
-            weights = route.get('class_weights') or {}
-            if tag in base.get('_editor_disabled_classes', ()):
-                continue
-            # A class deletion writes a sparse zero mask. Missing entries mean
-            # unchanged eligibility, not a prohibition on every other class.
-            if tag in weights and weights[tag] <= 0:
-                continue
             key = (state['team'], ('spg:' if tag == 'SPG' else '') + base['id'], tag)
             # Capacity is a soft whole-team lane threshold, not a class veto.
             priority = (route.get('class_priorities') or {}).get(tag, config.DEFAULT_ROUTE_PRIORITY)
@@ -341,6 +353,27 @@ def assign_initial_routes(profile, name, graph, states, catalog, seed):
             priority = route.get('class_priorities', {}).get(tag, config.DEFAULT_ROUTE_PRIORITY)
             choices.append((priority, 'custom:' + family, paired,
                             (route_value(route), key, 'random_' + route['policy'])))
+        if choices:
+            return choices
+        # No route admits this class: share the team's least-used route,
+        # whatever classes it names. Slot limits and route validity still apply.
+        for base in rows:
+            if base.get('_editor_source'):
+                continue
+            choices.append((config.DEFAULT_ROUTE_PRIORITY, 'default:' + base['id'], False,
+                            (base, (state['team'], base['id'], tag), 'class_fallback')))
+        for route in authored:
+            if (route.get('disabled') or route['team'] != state['team'] or
+                    (route['slots'] and state.get('slot') not in route['slots']) or
+                    errors[route['id']] or route.get('purpose') == 'spg_attack'):
+                continue
+            p = route['points'][0]
+            if not _route_reachable(grid, (state['x'], state['y'], state['z']),
+                                    grid.closest((p[0], 0, p[1]))):
+                continue
+            choices.append((config.DEFAULT_ROUTE_PRIORITY, 'custom:' + route['id'], False,
+                            (route_value(route), (state['team'], 'user_' + route['id'], tag),
+                             'class_fallback')))
         return choices
 
     def reserve(state, selected):
@@ -367,6 +400,8 @@ def assign_initial_routes(profile, name, graph, states, catalog, seed):
             route = row[3][0]
             family = route.get('_route_family') or route.get('_editor_source') or route['id']
             used = lane_usage.get((state['team'], family), 0)
+            if row[3][2] == 'class_fallback':
+                return (-used,)
             tag = (state.get('profile') or {}).get('class_tag')
             same_class = class_usage.get((state['team'], family, tag), 0)
             reserve = route.get('_route_tier', 'main') == 'reserve'
@@ -411,48 +446,6 @@ def assign_initial_routes(profile, name, graph, states, catalog, seed):
     return plans, outcomes, usage
 
 
-def assign_routes(profile, name, graph, states, round_id):
-    routes = config.map_settings(profile, name).get('routes', ())
-    if not routes:
-        return {}, {}
-    grid = graph_view(name, graph)
-    errors = dict((r['id'], validate_route(grid, r)) for r in routes)
-    result, outcomes, usage = {}, {}, {}
-    for state in sorted(states, key=lambda s: (s['team'], s.get('slot', 0), s['id'])):
-        if (state.get('profile') or {}).get('class_tag') == 'SPG':continue
-        applicable = [r for r in routes if config.matches(r, state)]
-        if not applicable:
-            continue
-        available = []
-        tag=(state.get('profile') or {}).get('class_tag')
-        current_route = state.get('route') or {}
-        default_priority = current_route.get('class_priorities', {}).get(
-            tag, config.DEFAULT_ROUTE_PRIORITY) if current_route else 0
-        for route in applicable:
-            priority=route.get('class_priorities', {}).get(tag, config.DEFAULT_ROUTE_PRIORITY)
-            if priority < default_priority and route['policy'] != 'fixed':continue
-            if errors[route['id']] or usage.get((state['team'], route['id'], tag), 0) >= min(3, route['capacity']):
-                continue
-            p = route['points'][0]
-            target = grid.closest((p[0], 0, p[1]))
-            if not _route_reachable(grid,
-                    (state['x'], state['y'], state['z']), target):
-                continue
-            # A deterministic weighted draw without global random-state changes.
-            seed = '%s:%s:%s:%s' % (config.digest(profile), round_id, state['id'], route['id'])
-            rank = -math.log(max(1e-12, random.Random(seed).random())) / route['weight']
-            available.append((-priority, rank, route['id'], route))
-        if not available:
-            outcomes[state['id']] = 'no_usable_user_route'
-            continue
-        route = min(available, key=lambda value: value[:3])[3]
-        result[state['id']] = route_value(route)
-        key = (state['team'], route['id'], tag)
-        usage[key] = usage.get(key, 0) + 1
-        outcomes[state['id']] = route['policy']
-    return result, outcomes
-
-
 def _manual_candidates(grid, zone, clearance):
     x, z = zone['point']; radius = zone['radius'] - 2.0
     ox, oz = grid.origin; cell = grid.cell
@@ -474,12 +467,12 @@ def _manual_candidates(grid, zone, clearance):
 
 
 @observed('parking.assign_manual')
-def assign_manual_positions(profile, name, graph, states, mode='regular',
+def assign_manual_positions(profile, name, graph, states,
                             actor_ids=None, excluded=(), occupied=(), preferred_zone=None,
                             allocation_seed=None, paired_routes=None, excluded_zones=()):
     settings = config.map_settings(profile, name)
     deleted = set(settings.get('deleted_positions', ()))
-    zones = [z for z in settings.get('positions', ()) if z['id'] not in deleted] if mode == 'regular' else ()
+    zones = [z for z in settings.get('positions', ()) if z['id'] not in deleted]
     if not zones:
         return {}, {}
     grid = graph_view(name, graph)

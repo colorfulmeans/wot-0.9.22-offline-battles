@@ -74,11 +74,10 @@ parameter through to the real reference search. The probe then detects missing
 persistent owner. This is not the shipping navigation owner:
 `NativeSimulation.__init__` explicitly leaves `navigation` uninstalled because
 that older owner would replace newer rules. No production owner was enabled,
-normalized or modified to make this full migration probe pass. The full probe
-and its failure are retained for any future migration work.
+normalized or modified to make this full migration probe pass. The old
+persistent owner and this full probe have since been deleted (December 2026).
 
-The shipping native gate runs its explicit `--water-only` mode, covering the
-new unknown/actual-water classification plus grid metadata through the real
-Python 2 C API. The existing active control, motion, geometry, asynchronous
-search and support gates remain in place. This avoids treating an intentionally
-inactive historical state machine as the current gameplay implementation.
+At the time, the shipping native gate ran the probe's explicit `--water-only`
+mode, covering the new unknown/actual-water classification plus grid metadata
+through the real Python 2 C API, beside the active control, motion, geometry,
+asynchronous search and support gates. That mode was deleted with the probe.

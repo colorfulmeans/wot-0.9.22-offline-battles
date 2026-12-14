@@ -426,11 +426,6 @@ struct Job {
         const double clearance_scale=cell[0]<0?map->local_meshes[-cell[0]-1].cell_size:map->cell_size;
         double value=input.prefer_clearance?(8-map->link_count(cell))*clearance_scale*.20:0.;
         if (map->hazards[map->index(cell)]&4U) value+=map->cell_size*4.;
-        const auto where=map->point_for(cell);
-        for (Point point:input.avoid_points) {
-            const double d=distance(where,point);
-            if (d<map->cell_size*1.5) value+=(map->cell_size*1.5-d)*3.;
-        }
         return value;
     }
     void terminate(unsigned value) {status=value;stage=Stage::Done;if(value)path.clear();}

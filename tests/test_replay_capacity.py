@@ -1,13 +1,10 @@
 """Stream past the reported 768-MiB failure through both real readers."""
-import gzip
 import hashlib
 import importlib.util
-import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
-import zipfile
 
 ROOT=Path(__file__).resolve().parents[1]
 CLIENT=ROOT/'src/res/scripts/client/gui/mods/offline_lan_0922'

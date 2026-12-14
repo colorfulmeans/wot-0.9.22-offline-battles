@@ -17,7 +17,8 @@ for grade in (-.6,0.,.6):
      calls.append((base.xyz(hit[0]),base.xyz(hit[1])))
      return False if mode=='reject' else hit[1].y>0. if mode=='support' else hit[1].z<0.
     owner=base.object_for(_avatar=base.object_for(spaceID=1),
-        _runtime=base.object_for(bigworld=scene,math=base.math_module))
+        _runtime=base.object_for(bigworld=scene,math=base.math_module),
+        _generation=0,_bots=None,_native_world_query=None)
     trace={}
     result=world.check_horizontal_collision(scene,base.math_module,1,base.Vector(),
         .2,5.,base.descriptor,dt=.05,return_status=True,trace=trace,
@@ -27,7 +28,8 @@ for grade in (-.6,0.,.6):
 # An outside exact-footprint witness reenters the same owner/query on the GIL.
 scene,queries=base.scene_for(wall=True)
 owner=base.object_for(_avatar=base.object_for(spaceID=1),
-    _runtime=base.object_for(bigworld=scene,math=base.math_module))
+    _runtime=base.object_for(bigworld=scene,math=base.math_module),
+    _generation=0,_bots=None,_native_world_query=None)
 called=[]
 def witness(hit):
  if not called:

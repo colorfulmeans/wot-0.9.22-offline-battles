@@ -15,6 +15,15 @@ bool unicode_space(unsigned c) {
 
 bool named(PyObject *raw) {
     if (raw == none_object) return false;
+#ifdef WOT_PYTHON3
+    // Python 3 test host: a model name is a str; nothing else is supported.
+    if (!raw || raw->ob_type != unicode_type) throw Unsupported();
+    const Py_ssize_t characters = PyUnicode_GET_LENGTH(raw);
+    for (Py_ssize_t i = 0; i < characters; ++i)
+        if (!unicode_space(static_cast<unsigned>(PyUnicode_READ_CHAR(raw, i))))
+            return true;
+    return false;
+#else
     if (raw && raw->ob_type == unicode_type) {
 #ifdef WOT_HOST_PYTHON
         const auto *text = PyUnicode_AS_UNICODE(raw);
@@ -46,6 +55,7 @@ bool named(PyObject *raw) {
             c != '\v' && c != '\f') return true;
     }
     return false;
+#endif
 }
 
 struct Kind { bool missing; int value; };

@@ -501,71 +501,12 @@ def credit(wallet, amount):
 # ---- research -----------------------------------------------------------
 
 
-def unlock_descriptors(vehicles_module, vehicle_type_compact_descr):
-    """Return one vehicle type's live research list.
-
-    Each entry is ``(xpCost, compactDescr, *requiredCompactDescrs)``: the
-    exact shape ``VehicleType.__convertAndValidateUnlocksDescrs`` builds and
-    ``Stats.unlock``'s ``unlockIdx`` indexes.
-    """
-    vehicle_type = vehicles_module.getVehicleType(
-        _int(vehicle_type_compact_descr))
-    return list(getattr(vehicle_type, 'unlocksDescrs', ()) or ())
-
-
 def autounlocked_items(vehicles_module, vehicle_type_compact_descr):
     """Return the items a vehicle grants for free once it is owned."""
     vehicle_type = vehicles_module.getVehicleType(
         _int(vehicle_type_compact_descr))
     return [_int(value)
             for value in getattr(vehicle_type, 'autounlockedItems', ()) or ()]
-
-
-def unlock_requirements(vehicles_module, vehicle_type_compact_descr,
-                        unlock_index):
-    """Return ``(compact_descr, xp_cost, required)`` for one research step."""
-    descriptors = unlock_descriptors(
-        vehicles_module, vehicle_type_compact_descr)
-    index = _int(unlock_index, -1)
-    if not 0 <= index < len(descriptors):
-        raise EconomyError('unknown research step %r' % (unlock_index,))
-    descriptor = tuple(descriptors[index])
-    if len(descriptor) < 2:
-        raise EconomyError('research step %d is malformed' % index)
-    return (_int(descriptor[1]), max(0, _int(descriptor[0])),
-            tuple(_int(value) for value in descriptor[2:]))
-
-
-def is_elite(vehicles_module, vehicle_type_compact_descr, unlocks):
-    """Return whether every item this vehicle researches is already unlocked."""
-    descriptors = unlock_descriptors(
-        vehicles_module, vehicle_type_compact_descr)
-    for descriptor in descriptors:
-        descriptor = tuple(descriptor)
-        if len(descriptor) >= 2 and _int(descriptor[1]) not in unlocks:
-            return False
-    return True
-
-
-def spend_research(wallet, vehicle_xp, vehicle_type_compact_descr, xp_cost):
-    """Take a research cost from this vehicle's XP, topped up with free XP.
-
-    #1513 spends the vehicle's own accumulated XP first and covers the
-    remainder from the account's free XP, which is what the tech tree's
-    "research for free experience" action does.
-    """
-    xp_cost = max(0, _int(xp_cost))
-    key = _int(vehicle_type_compact_descr)
-    available = max(0, _int(vehicle_xp.get(key)))
-    from_vehicle = min(available, xp_cost)
-    remainder = xp_cost - from_vehicle
-    if remainder > wallet[FREE_XP]:
-        raise InsufficientFunds(
-            'research needs %d more experience' % (
-                remainder - wallet[FREE_XP]))
-    vehicle_xp[key] = available - from_vehicle
-    wallet[FREE_XP] = wallet[FREE_XP] - remainder
-    return {'vehicleXP': from_vehicle, 'freeXP': remainder}
 
 
 SERVICE_COST_FIELDS = (

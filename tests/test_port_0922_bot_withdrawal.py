@@ -8,6 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] /
                        'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import combat_hull_aim
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WithdrawalTests(unittest.TestCase):
@@ -15,8 +21,9 @@ class WithdrawalTests(unittest.TestCase):
         self.adapter = BotAdapter('01_karelia', 7)
         self.state = dict(id=11, slot=0, position=(0., 0., 0.), yaw=0.,
                           speed=0., dt=.1, half_length=3.5, half_width=1.5,
+                          collision_shape=bot_descriptor_resolvers.SHAPE,
                           neighbours=[], pose_clear=lambda yaw: True)
-        self.order = dict(combat_mode='low_health_retreat', target_id=2,
+        self.order = dict(combat_mode='magazine_reload_retreat', target_id=2,
                           aim_position=(0., 0., 100.), face_position=(0., 0., 100.),
                           move_position=(0., 0., -20.), fire_range=500.,
                           throttle_override=None, fire_allowed=True)
@@ -25,8 +32,7 @@ class WithdrawalTests(unittest.TestCase):
         return self.adapter.decide_with_order(self.state, self.order, clear)
 
     def test_every_withdrawal_mode_backs_without_exposing_rear(self):
-        for mode in ('withdraw', 'low_health_retreat', 'under_fire_withdraw',
-                     'crossfire_withdraw'):
+        for mode in ('withdraw', 'magazine_reload_retreat'):
             self.order['combat_mode'] = mode
             result = self.decide()
             self.assertEqual(-1.0, result['throttle'])
@@ -55,7 +61,8 @@ class WithdrawalTests(unittest.TestCase):
         for team, alive in ((1, True), (2, True), (2, False)):
             self.setUp()
             self.state['neighbours'] = [dict(id=22, team=team, alive=alive,
-                position=(0., 0., -8.), yaw=0., half_length=3.5, half_width=1.5)]
+                position=(0., 0., -8.), yaw=0., half_length=3.5, half_width=1.5,
+                shape=bot_descriptor_resolvers.SHAPE)]
             result = self.decide()
             self.assertGreaterEqual(result['throttle'], 0.)
             self.assertEqual(22, result['withdrawal']['reverse_blocked_by'])
@@ -103,17 +110,16 @@ class WithdrawalTests(unittest.TestCase):
     def test_ordinary_route_and_forward_destination_keep_normal_driver(self):
         self.order['combat_mode'] = 'route'
         self.assertNotEqual('reverse_withdraw', self.decide()['recovery_mode'])
-        self.order.update(combat_mode='low_health_retreat', move_position=(0., 0., 20.))
+        self.order.update(combat_mode='magazine_reload_retreat', move_position=(0., 0., 20.))
         self.assertGreater(self.decide()['throttle'], 0.)
 
     def test_fixed_gun_aiming_cannot_steal_reverse_withdrawal_controls(self):
         self.assertEqual((-.2, -.72, False), combat_hull_aim(
             0., 1., -.1, .1, -.2, -.72, 'reverse_withdraw', True,
-            combat_mode='low_health_retreat', movement_intent=True))
+            combat_mode='magazine_reload_retreat', movement_intent=True))
 
     def test_denied_reverse_expires_and_local_recovery_keeps_ownership(self):
-        for mode in ('withdraw', 'low_health_retreat', 'under_fire_withdraw',
-                     'crossfire_withdraw'):
+        for mode in ('withdraw', 'magazine_reload_retreat'):
             with self.subTest(mode=mode):
                 self.setUp()
                 self.order['combat_mode'] = mode

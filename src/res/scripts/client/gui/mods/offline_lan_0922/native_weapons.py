@@ -161,7 +161,7 @@ class NativeWeapons(object):
             state = self.runtime.states[actor_id]
         config = tuple(getattr(gun, name) for name in CONFIG_FIELDS)
         row = self._call('sim_weapon_install', 1, actor_id, config,
-                         _ammo_row(ammo), int(state.get('fire_seq', 0)), 1.0)
+                         _ammo_row(ammo), int(state.get('fire_seq', 0)))
         actor = _Actor(self, actor_id, gun, ammo, burst)
         self.actors[actor_id] = actor
         actor.sync(row)
@@ -477,34 +477,6 @@ class NativeGun(object):
             self._actor.actor_id, descriptor, force=True)
         return changed
 
-    def restore_fire_seq(self, fire_seq, dispersion_factor=1.0,
-                         reload_time=None, reload_duration=None,
-                         reload_factor=1.0, clip=None, clip_size=None):
-        if (reload_time is None) != (reload_duration is None):
-            raise ValueError('bot reload progress must be an atomic pair')
-        if (clip is None) != (clip_size is None):
-            raise ValueError('bot clip snapshot must be an atomic pair')
-        return self._actor.command(10, (
-            max(0, int(fire_seq)), dispersion_factor, int(reload_time is not None),
-            0.0 if reload_time is None else reload_time,
-            0.0 if reload_duration is None else reload_duration,
-            reload_factor, int(clip is not None),
-            0 if clip is None else clip, 0 if clip_size is None else clip_size))
-
-    def tick(self, dt):
-        self._actor.command(1, (dt,))
-
-    def tick_dispersion(self, dt, move_speed, rotation_speed, turret_speed,
-                        dispersion_factor=1.0, aim_time_factor=1.0):
-        self._actor.command(2, (dt, move_speed, rotation_speed, turret_speed,
-                                dispersion_factor, aim_time_factor))
-
-    def commit_shot_bloom(self, dispersion_factor=1.0, final_round=True):
-        self._actor.command(3, (dispersion_factor, int(bool(final_round))))
-
-    def rescale_reload(self, reload_factor):
-        return bool(self._actor.command(4, (reload_factor,)))
-
     def duration(self, reload_factor=1.0):
         return self.reload_duration * (1.0 if self.reload_kind == 'intra'
                                        else max(0.0, float(reload_factor)))
@@ -515,34 +487,12 @@ class NativeGun(object):
     def remaining(self, reload_factor=1.0):
         return max(0.0, self.duration(reload_factor) - self.elapsed)
 
-    def complete_reload(self, reload_factor=1.0, available_rounds=None):
-        value = int(self._actor.command(5, (
-            reload_factor, -1 if available_rounds is None else max(0, int(available_rounds)))))
-        return None if value < 0 else 'intra' if value else 'full'
-
-    def require_full_reload(self):
-        self._actor.command(6, ())
-
     def shell_index(self, requested):
         try:
             requested = int(float(requested))
         except (TypeError, ValueError, OverflowError):
             requested = 0
         return max(0, min(requested, self.shell_count - 1))
-
-    def fire(self, reload_factor=1.0):
-        return (self.begin_burst(1, reload_factor) and
-                self.fire_burst_round(True, reload_factor))
-
-    def begin_burst(self, count, reload_factor=1.0):
-        try:
-            count = int(count)
-        except (TypeError, ValueError, OverflowError):
-            return False
-        return bool(self._actor.command(7, (count, reload_factor)))
-
-    def fire_burst_round(self, final_round, reload_factor=1.0):
-        return bool(self._actor.command(8, (int(bool(final_round)),)))
 
     def cancel_burst(self):
         return bool(self._actor.command(9, ()))
@@ -559,53 +509,10 @@ class NativeAmmo(object):
         self.loaded, self.next = int(row[2]), int(row[3])
         self.reload_pending, self.plan_pending = bool(row[4]), bool(row[5])
 
-    def _standard_fallback(self):
-        candidates = [index for index in range(self.shell_count)
-                      if self.remaining[index] > 0]
-        return next((index for index in candidates
-                     if self.categories.get(index) == 'standard'),
-                    candidates[0] if candidates else 0)
-
-    def _available(self, requested):
-        try:
-            requested = int(requested)
-        except (TypeError, ValueError, OverflowError):
-            requested = -1
-        if 0 <= requested < self.shell_count and self.remaining[requested] > 0:
-            return requested
-        return self._standard_fallback()
-
-    def restore(self, raw):
-        from .bot_runtime import _BotAmmoState
-        candidate = object.__new__(_BotAmmoState)
-        candidate.shell_count = self.shell_count
-        candidate.categories = self.categories
-        if not candidate.restore(raw):
-            return False
-        self._actor.command(14, (_ammo_row(candidate),))
-        return True
-
-    def stage(self, requested, ready, full_reload=True):
-        try:
-            requested = int(requested)
-        except (TypeError, ValueError, OverflowError):
-            requested = -1
-        return bool(self._actor.command(12, (requested, int(bool(ready)), int(bool(full_reload)))))
-
     def can_fire(self, continuing_burst=False):
         return (0 <= self.loaded < self.shell_count and
                 self.remaining[self.loaded] > 0 and
                 (bool(continuing_burst) or not self.reload_pending))
-
-    def consume_loaded(self, continuing_burst=False):
-        return bool(self._actor.command(13, (int(bool(continuing_burst)),)))
-
-    def planned_rounds(self):
-        return self.remaining[self.next] if 0 <= self.next < len(self.remaining) else 0
-
-    def loaded_shell_requires_full_reload(self):
-        return (0 <= self.loaded < len(self.remaining) and
-                self.remaining[self.loaded] <= 0 and sum(self.remaining) > 0)
 
     def publish(self, state):
         state.update(shell_index=int(self.loaded), next_shell_index=int(self.next),
@@ -627,15 +534,6 @@ class NativeBurst(object):
         self.active = bool(row[0])
         self.group_seq, self.count, self.next_index = map(int, row[1:4])
         self.shell_index = int(row[6])
-
-    def start(self, first_shot_seq, count, interval, shell_index):
-        try:
-            values = (int(first_shot_seq), int(count), float(interval), int(shell_index))
-        except (TypeError, ValueError, OverflowError):
-            return False
-        if math.isnan(values[2]) or math.isinf(values[2]):
-            return False
-        return bool(self._actor.command(15, values))
 
     def advance(self, dt):
         try:
@@ -661,11 +559,3 @@ class NativeBurst(object):
                      burst_interval=round(float(self.interval), 6),
                      burst_time_left=round(max(0.0, float(self.time_left)), 6),
                      burst_shell_index=int(self.shell_index))
-
-    def restore(self, raw, fire_seq):
-        from .burst_mechanics import BurstClock
-        candidate = BurstClock()
-        if not candidate.restore(raw, fire_seq):
-            return False
-        self._actor.command(18, (tuple(getattr(candidate, name) for name in BURST_FIELDS), int(fire_seq)))
-        return True

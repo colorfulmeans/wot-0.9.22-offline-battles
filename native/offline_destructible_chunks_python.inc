@@ -43,8 +43,8 @@ Result query(PyObject *boxes, double radius, double chunk_size) {
         const Point center = point(items(box)[0]);
         PyObject *axes = items(box)[1];
         require_sequence(axes, 0);
-        // Prepared swept hulls use three or four generators. Unsupported
-        // unprepared geometry remains owned by the original reference law.
+        // Prepared swept hulls use three or four generators. Other geometry
+        // is rejected; the caller fails closed.
         if (size(axes) > 4) throw Unsupported();
         double rx = 0., rz = 0.;
         for (Py_ssize_t j = 0; j < size(axes); ++j) {
@@ -91,6 +91,6 @@ PyObject *WOT_CDECL destr_required_chunks(PyObject *, PyObject *args) {
     } catch (const PythonAllocationFailed &) {
         profile.fail(); return 0;
     } catch (...) {
-        profile.fail(); return fallback();
+        profile.fail(); return rejected();
     }
 }

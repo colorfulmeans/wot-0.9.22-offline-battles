@@ -1,6 +1,4 @@
 import sys
-import json
-import hashlib
 import shutil
 import tempfile
 from pathlib import Path
@@ -83,6 +81,13 @@ class StockRoomTests(unittest.TestCase):
             room._request_team_size.assert_not_called()  # Three people already joined.
             adapter.action('size1', '10')
             room._request_team_size.assert_called_once_with(1, 10)
+
+    def test_start_refusal_replaces_the_starting_line(self):
+        room = self.room()
+        self.assertTrue(room._start())
+        self.assertTrue(flash.model(room)['labels']['message'].startswith('Starting '))
+        self.assertTrue(room.reject_start('Team 2 cannot start.'))
+        self.assertEqual('Team 2 cannot start.', flash.model(room)['labels']['message'])
 
     def test_training_bot_selector_does_not_toggle_on_initial_publish(self):
         room = self.room(training=True)

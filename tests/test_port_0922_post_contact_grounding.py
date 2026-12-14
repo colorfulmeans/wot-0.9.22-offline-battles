@@ -5,7 +5,12 @@ import math
 import unittest
 from unittest import mock
 import test_port_0922_contact_support_navigation as contact_fixtures
+import native_host
 vp=contact_fixtures.vp
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class PostContactGroundingTests(unittest.TestCase):
@@ -43,7 +48,7 @@ class PostContactGroundingTests(unittest.TestCase):
         from test_port_0922_vehicle_physics import VehiclePhysicsSuspensionTrialTests
         params=vp.derive_params(VehiclePhysicsSuspensionTrialTests._descriptor())
         speed=state['speed']
-        following=vp._reference_longitudinal_step(params,speed,-1.,0.,
+        following=vp.longitudinal_step(params,speed,-1.,0.,
             state['terrain_pitch'],.1,airborne=state['airborne'],service_brake=True)
         self.assertLess(following,speed)
 

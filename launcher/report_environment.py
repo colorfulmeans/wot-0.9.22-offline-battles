@@ -58,7 +58,6 @@ CRASH_TEXT_REQUIRE = (b"FATAL ERROR", b"Memory status", b"EXCEPTION_",
 CRASH_TEXT_BEFORE = 512
 CRASH_TEXT_WINDOW = 1536
 CRASH_TEXT_LIMIT = 8192
-_CHUNK = 1 << 22
 
 
 def _lines(title):
@@ -183,13 +182,12 @@ def environment_report(game_root, session=None):
     """Describe the machine and the install this session ran on."""
     lines = _lines("launcher")
     try:
-        identity = core.bundled_payload_identity(core.PORT_0_9_22)
+        identity = core.bundled_payload_identity()
     except Exception:
         identity = None
     lines.append("bundled payload: %s" % core.payload_identity_text(identity))
     try:
-        installed = core.installed_payload_identity(
-            game_root, core.PORT_0_9_22)
+        installed = core.installed_payload_identity(game_root)
     except Exception:
         installed = None
     lines.append("installed payload: %s" % core.payload_identity_text(
@@ -523,18 +521,3 @@ class CrashTextScanner(object):
                 if not any(text != other and text in other
                            for other in self._found)]
         return "\n\n".join(kept or self._found)
-
-
-def crash_text(path, limit=CRASH_TEXT_LIMIT):
-    """Extract BigWorld's crash banner from a dump named by path."""
-    scanner = CrashTextScanner(limit)
-    try:
-        with open(path, "rb") as stream:
-            while True:
-                chunk = stream.read(_CHUNK)
-                if not chunk:
-                    break
-                scanner.feed(chunk)
-    except (IOError, OSError):
-        return None
-    return scanner.result()

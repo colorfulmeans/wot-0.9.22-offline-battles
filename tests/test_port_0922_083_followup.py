@@ -17,6 +17,7 @@ import test_port_0922_server_projectiles as projectile_fixtures
 from gui.mods.offline_lan_0922 import (
     stun_mechanics, descriptor_donation, effective_params, lan_client,
     bot_runtime, critical_damage)
+from runtime_bundle_fixture import with_runtime
 
 
 def stun_shell():
@@ -97,7 +98,7 @@ class Gameplay083Tests(unittest.TestCase):
         launch['source_shot']['shell']['stun'] = stun_shell()
         self.assertTrue(projectile_fixtures._launch_authority(state, launch))
         now = state._server_time_ms()
-        battle = BattleRuntime(_runtime())
+        battle = with_runtime(BattleRuntime(), _runtime())
         battle._config = {}
         battle._turret_server_time_ms = lambda unused: now
         effect = projectile_fixtures._effect(damage=0, shot_result=1)

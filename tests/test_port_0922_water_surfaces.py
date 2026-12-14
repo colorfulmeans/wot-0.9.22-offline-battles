@@ -1,6 +1,5 @@
 """Unculled water must match recorded #1513 rays, without HP/timer changes."""
 import json
-import math
 from pathlib import Path
 import unittest
 from unittest import mock

@@ -71,7 +71,7 @@ def json_payload(message):
         raise TransferError('encode_error')
 
 
-def frame_payload(message, payload, supported=False):
+def frame_payload(message, payload):
     """Return an indivisible outbox item comprising one or several lines.
 
     The caller reserves/charges ALL bytes before queueing; the writer holds
@@ -80,8 +80,6 @@ def frame_payload(message, payload, supported=False):
     """
     if len(payload) <= MAX_FRAME_BYTES:
         return payload
-    if not supported:
-        raise TransferError('upgrade_required')
     if len(payload) > MAX_STATE_BYTES:
         raise TransferError('state_size_limit')
     scope = _scope(message)

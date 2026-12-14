@@ -3,6 +3,7 @@ from __future__ import print_function
 """Coordinator between LAN protocol, stock map picker and battle runtime."""
 
 import base64
+import json
 import math
 import sys
 import time
@@ -15,6 +16,7 @@ from gui.mods.offline_lan_0922 import queue_screen
 from gui.mods.offline_lan_0922 import queue_ui
 from gui.mods.offline_lan_0922 import vehicle_configuration
 from gui.mods.offline_lan_0922 import waiting_room_ui
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 RECONNECT_DELAY = 2.0
@@ -27,6 +29,9 @@ ROUND_END_TIMEOUT = 12.0
 MAX_MARKS_ON_GUN = 3
 VEHICLE_SELECTION_WARNING = (
     'Select a valid vehicle in the garage, then click Battle! again.')
+# Worker failure codes the server publishes as worker_failure_reason; the
+# garage names each when the room returns to waiting.
+WORKER_FAILURE_CODES = ('bot_roster_failed', 'worker_failed')
 
 
 class _VehicleSelectionError(Exception):
@@ -45,9 +50,12 @@ def _show_status(message):
         from gui import SystemMessages
         SystemMessages.pushMessage(
             message, type=SystemMessages.SM_TYPE.Warning)
-    except Exception:
-        # A notification must never become a second connection failure.
-        pass
+    except Exception as error:
+        # A notification must never become a second connection failure, but
+        # its loss must be visible in the log.
+        sys.stdout.write(
+            '[Offline LAN 0.9.22] lobby notification failed: %s\n' %
+            _error_text(error))
 
 
 def _load_client():
@@ -260,11 +268,7 @@ def _selected_vehicle_effective_params():
     # The name-only fallback bundle cannot prove either condition.
     loadout_values['has_sixth_sense'] = bool(
         loadout.finished_skill_count(crew, 'commander_sixthsense'))
-    spotting_values = loadout.spotting_profile(
-        descriptor, crew or None,
-        level_increase=loadout.crew_level_increase(
-            descriptor, equipments, crew_skills),
-        factors=factors)
+    spotting_values = loadout.spotting_profile(descriptor, factors=factors)
     physics_values = vehicle_physics.derive_params(descriptor, factors)
     ramming_values = tank_collision.descriptor_ram_profile(
         descriptor, loadout.ramming_bonus(crew))
@@ -387,10 +391,7 @@ def _selected_vehicle_effective_params():
                     'the exact dynamic crew factors are unavailable')
             ratios = loadout.dynamic_spotting_ratios(factors, dynamic)
             dynamic_profile = loadout.spotting_profile(
-                descriptor, crew or None,
-                level_increase=loadout.crew_level_increase(
-                    descriptor, equipments, crew_skills),
-                factors=dynamic)
+                descriptor, factors=dynamic)
             dynamic_base = calculator(
                 dynamic_profile['camouflage_factor'], camouflage_id)
             if (not isinstance(dynamic_base, (list, tuple)) or
@@ -447,6 +448,8 @@ def _selected_vehicle_effective_params():
             'clip_size': clip_size,
             'shots': shots,
         },
+        'factors': dict((name, factors[name])
+                        for name in effective_params.FACTOR_NAMES),
         'equipment': equipment_contracts,
         'critical': critical_profile,
     }
@@ -586,6 +589,9 @@ class LANSession(object):
         self._active_round_id = None
         self._departed_round_id = None
         self._battle_started = False
+        # (round_id, code, player name) of a worker failure that ended the
+        # active round; shown once when the room returns to waiting.
+        self._worker_failure_notice = None
         self._stopped = False
         self._connection_error_notified = False
         self._client_generation = 0
@@ -627,7 +633,7 @@ class LANSession(object):
         # preference is ordinary client state consumed when hello is built.
         saved_team = int(self._room_preferences.get('team', 0) or 0)
         client.requested_team = (saved_team or
-                                 port_config.preferred_team(self._config))
+                                 port_config.preferred_team())
         if self._postbattle_store is not None:
             client.account_key = self._postbattle_store.account_key
         client.marks_on_gun = self._selected_vehicle_marks(vehicle)
@@ -642,7 +648,7 @@ class LANSession(object):
             except Exception as error:
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] selected vehicle projection '
-                    'failed: %s\n' % error)
+                    'failed: %s\n' % _error_text(error))
                 raise _VehicleSelectionError()
         return client
 
@@ -664,7 +670,7 @@ class LANSession(object):
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the gun mark count is unavailable: '
-                '%s\n' % error)
+                '%s\n' % _error_text(error))
             return 0
 
     def _publish_postbattle_results(self):
@@ -763,7 +769,7 @@ class LANSession(object):
                 else:
                     sys.stdout.write(
                         '[Offline LAN 0.9.22] battle result %s could not be '
-                        'requested: %s\n' % (arena_unique_id, error))
+                        'requested: %s\n' % (arena_unique_id, _error_text(error)))
                     self._retry_postbattle_result(arena_unique_id)
                 return published
             return True
@@ -776,7 +782,7 @@ class LANSession(object):
         self._postbattle_service_error_reported = True
         sys.stdout.write(
             '[Offline LAN 0.9.22] native battle-results service is '
-            'unavailable: %s\n' % error)
+            'unavailable: %s\n' % _error_text(error))
 
     def _publish_completed_battle_notifications(self, arenas):
         """Publish cached results without fetching them from Account again."""
@@ -819,7 +825,7 @@ class LANSession(object):
         self._postbattle_notification_error_reported.add(arena_unique_id)
         sys.stdout.write(
             '[Offline LAN 0.9.22] battle result %s notification could '
-            'not be published: %s\n' % (arena_unique_id, error))
+            'not be published: %s\n' % (arena_unique_id, _error_text(error)))
 
     def _cancel_postbattle_callback(self):
         callback_id = self._postbattle_callback_id
@@ -916,7 +922,7 @@ class LANSession(object):
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] postbattle resources could not be '
-                'published: %s\n' % error)
+                'published: %s\n' % _error_text(error))
             return False
         self._published_progress_battles = battles
         return True
@@ -952,7 +958,7 @@ class LANSession(object):
             if not self._campaign_notification_error_reported:
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] personal mission notifications '
-                    'could not be published: %s\n' % error)
+                    'could not be published: %s\n' % _error_text(error))
                 self._campaign_notification_error_reported = True
             self._schedule_postbattle_publish()
             return False
@@ -1006,7 +1012,7 @@ class LANSession(object):
             # vehicle-only request that reuses the previous loadout.
             sys.stdout.write(
                 '[Offline LAN 0.9.22] vehicle selection could not be '
-                'published: %s\n' % error)
+                'published: %s\n' % _error_text(error))
             return False
 
     def on_inventory_refreshed(self):
@@ -1039,7 +1045,7 @@ class LANSession(object):
         try:
             started = bool(self.client.start())
         except Exception as error:
-            self._retry_initial_connection({'message': str(error)})
+            self._retry_initial_connection({'message': _error_text(error)})
             return False
         if not started:
             self._retry_initial_connection(
@@ -1660,7 +1666,7 @@ class LANSession(object):
             self._map_window_unavailable = True
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the stock map window is unavailable, '
-                'keeping the room selection: %s\n' % error)
+                'keeping the room selection: %s\n' % _error_text(error))
             return None
         self._map_window = window
         return window
@@ -1692,7 +1698,7 @@ class LANSession(object):
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the stock map window could not open, '
-                'restoring the room: %s\n' % error)
+                'restoring the room: %s\n' % _error_text(error))
             opened = False
         if not opened:
             self._reopen_room_after_map_window(immediate=True)
@@ -1810,7 +1816,7 @@ class LANSession(object):
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] the stock queue screen is '
                     'unavailable; room opening deferred: %s\n' %
-                    error)
+                    _error_text(error))
                 self._queue_screen_factory = None
                 return None
             self._queue_screen = screen
@@ -1880,7 +1886,7 @@ class LANSession(object):
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the native waiting room is unavailable, '
-                'using the stock map window: %s\n' % error)
+                'using the stock map window: %s\n' % _error_text(error))
             return None
         return room
 
@@ -2173,7 +2179,7 @@ class LANSession(object):
             host, port = port_config.parse_endpoint(
                 value, self._config.get('port', 28782))
         except ValueError as error:
-            self._status_notifier(tr(str(error)))
+            self._status_notifier(tr(_error_text(error)))
             return False
         changed = (host != self._config.get('host') or
                    port != self._config.get('port'))
@@ -2307,6 +2313,7 @@ class LANSession(object):
         if (phase in ('loading', 'battle') and self._battle_started and
                 round_id == self._active_round_id and
                 self._battle_runtime is not None):
+            self._remember_worker_failure(message)
             on_roster = getattr(self._battle_runtime, 'on_roster', None)
             if callable(on_roster):
                 on_roster(message)
@@ -2314,6 +2321,14 @@ class LANSession(object):
             returning_from_round = (
                 self._battle_started or self._active_round_id is not None or
                 self._departed_round_id is not None)
+            # The waiting roster no longer names a worker failure; the notice
+            # kept while that round ran does.
+            notice = self._worker_failure_notice
+            self._worker_failure_notice = None
+            ended_round_id = (self._active_round_id if self._battle_started
+                              else self._departed_round_id)
+            if notice is not None and notice[0] != ended_round_id:
+                notice = None
             self._clear_pending_battle_start()
             self._starting_round_id = None
             if self._battle_started:
@@ -2344,6 +2359,8 @@ class LANSession(object):
                 # reopen it over the garage; only a Battle click reopens it.
                 self._picker_dismissed = True
                 self._picker_requested = False
+            if notice is not None:
+                self._show_worker_failure(notice)
             if self._start_requested:
                 self.state = 'awaiting_battle_start'
                 return
@@ -2380,9 +2397,9 @@ class LANSession(object):
                     tr('The LAN server did not accept the start request.'))
             self._sync_waiting_surface(previous_host_player_id)
         elif phase == 'battle':
-            # Disconnect/failover roster updates are broadcast during a live
-            # round.  They update membership but must not demote the active
-            # local battle back to an awaiting state.
+            # Disconnect roster updates are broadcast during a live round.
+            # They update membership but must not demote the active local
+            # battle back to an awaiting state.
             if (self._departed_round_id is not None and
                     round_id == self._departed_round_id):
                 self._enter_awaiting_round_end()
@@ -2412,6 +2429,49 @@ class LANSession(object):
         if vehicle is None:
             vehicle = getattr(self.client, 'vehicle', None)
         return (_spawn(spawn), vehicle)
+
+    def _remember_worker_failure(self, message):
+        """Keep the worker failure that ended the active round.
+
+        Callers pass only the active round's battle-phase roster, snapshot
+        and events messages. The player's name comes from this client's own
+        roster, read while that player is still in it.
+        """
+        if _message_value(message, 'worker_status') != 'failed':
+            return
+        code = _message_value(message, 'worker_failure_reason')
+        if code not in WORKER_FAILURE_CODES:
+            return
+        round_id = self._active_round_id
+        notice = self._worker_failure_notice
+        if notice is not None and notice[0] == round_id:
+            return
+        player_id = _message_value(message, 'worker_failure_player_id')
+        name = None
+        if player_id is not None:
+            for player in getattr(self.client, 'roster', None) or ():
+                if (isinstance(player, dict) and
+                        player.get('id') == player_id):
+                    name = player.get('name')
+                    break
+        self._worker_failure_notice = (round_id, code, name)
+
+    def _show_worker_failure(self, notice):
+        unused_round_id, code, name = notice
+        if code == 'bot_roster_failed' and name:
+            text = tr(
+                "The room simulator could not prepare the Bot line-up for "
+                "this battle (player %s's vehicle). The battle has ended.") % (
+                    as_text(name),)
+        elif code == 'bot_roster_failed':
+            text = tr(
+                'The room simulator could not prepare the Bot line-up for '
+                'this battle. The battle has ended.')
+        else:
+            text = tr(
+                'The room simulator failed during this battle. The battle '
+                'has ended.')
+        self._status_notifier(text)
 
     def _start_battle(self, message):
         round_id = _message_value(message, 'round_id',
@@ -2504,6 +2564,7 @@ class LANSession(object):
         if started and owns_start and not self._stopped:
             self._battle_started = True
             self._active_round_id = round_id
+            self._worker_failure_notice = None
             self._start_requested = False
             self._pending_map = None
             self.state = 'battle'
@@ -2564,6 +2625,8 @@ class LANSession(object):
         self._battle_started = False
         self._active_round_id = None
         self._departed_round_id = round_id
+        # This client's own failure message replaces any worker notice.
+        self._worker_failure_notice = None
         self.snapshot = None
         self._start_requested = False
         self._pending_map = None
@@ -2690,7 +2753,7 @@ class LANSession(object):
             return _load_donation_runtime()
         except Exception as error:
             print('[Offline LAN 0.9.22] descriptor donation modules are '
-                  'unavailable: %s' % error)
+                  'unavailable: %s' % _error_text(error))
             return None
 
     def _send_vehicle_catalog(self):
@@ -2705,7 +2768,7 @@ class LANSession(object):
             rows = descriptor_donation.vehicle_catalog(runtime)
         except Exception as error:
             print('[Offline LAN 0.9.22] vehicle catalog donation '
-                  'failed: %s' % error)
+                  'failed: %s' % _error_text(error))
             return
         if not rows:
             print('[Offline LAN 0.9.22] vehicle catalog donation skipped: '
@@ -2731,7 +2794,7 @@ class LANSession(object):
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] battle receipt discarded as invalid: '
                     '%s receipt_id=%s elapsed_ms=%.3f\n' % (
-                        error, receipt_id, elapsed_ms))
+                        _error_text(error), receipt_id, elapsed_ms))
                 acknowledge = getattr(
                     client, 'acknowledge_battle_receipt', None)
                 if callable(acknowledge):
@@ -2741,7 +2804,7 @@ class LANSession(object):
             sys.stdout.write(
                 '[Offline LAN 0.9.22] battle receipt was rejected: %s '
                 'receipt_id=%s elapsed_ms=%.3f\n' % (
-                    error, receipt_id, elapsed_ms))
+                    _error_text(error), receipt_id, elapsed_ms))
             traceback.print_exc(file=sys.stdout)
             return
         if accepted:
@@ -2875,26 +2938,41 @@ class LANSession(object):
                 message, 'host_player_id',
                 getattr(self.client, 'host_player_id',
                         self._host_player_id))
-            if _message_value(message, 'code') == 'bot_class_pool_empty':
-                detail=_message_value(message,'class_error')
-                if not isinstance(detail,dict):detail={}
+            code = _message_value(message, 'code')
+            detail = _message_value(message, 'class_error')
+            if not isinstance(detail, dict):
+                detail = None
+            sys.stdout.write(
+                '[Offline LAN 0.9.22] START denied code=%s class_error=%s\n' %
+                (json.dumps(code), json.dumps(detail)))
+            if code == 'bot_class_pool_empty':
+                detail = detail or {}
                 reasons={'tier_window':tr('no shared battle-tier window can supply the selected classes'),
                          'slots':tr('not enough automatic Bot slots'),
                          'missing_class':tr('a selected class has no available vehicle at the current tier and exclusion settings'),
                          'pool':tr('the selected classes and artillery limit cannot fill the team')}
-                self._status_notifier(tr('Team %d cannot start: %s. Adjust the class selection or team size.') %
+                notice = (tr('Team %d cannot start: %s. Adjust the class selection or team size.') %
                     (detail.get('team',0),reasons.get(detail.get('reason'),tr('invalid Bot class selection'))+
                      (u' ('+u', '.join(tr(tag) for tag in detail.get('classes',[]))+u')' if detail.get('classes') else u'')))
-            elif _message_value(message, 'code') == 'empty_lineup_team':
-                self._status_notifier(tr('Custom lineup has an empty team. Configure at least one slot per team.'))
-            elif _message_value(message, 'code') == 'host_only':
-                self._status_notifier(
-                    tr('Only the LAN room host can choose the map and start.'))
+            elif code == 'empty_lineup_team':
+                notice = tr('Custom lineup has an empty team. Configure at least one slot per team.')
+            elif code == 'vehicle_catalog_missing':
+                notice = tr(
+                    'The battle cannot start: your vehicle list has not reached the LAN '
+                    'server. Leave the room and join it again; if this repeats, see the '
+                    'diagnostic logs.')
+            elif code == 'host_only':
+                notice = tr('Only the LAN room host can choose the map and start.')
             else:
-                self._status_notifier(
-                    tr('The LAN server refused the battle start (%s).') %
-                    failure_reason(_message_value(message, 'code')))
+                notice = (tr('The LAN server refused the battle start (%s).') %
+                          failure_reason(code))
+            self._status_notifier(notice)
             self._sync_waiting_surface()
+            # The room still says it is starting; replace that line with the
+            # refusal once the room is back.
+            reject = getattr(self._queue, 'reject_start', None)
+            if callable(reject):
+                reject(notice)
         elif kind == 'team_denied':
             code = _message_value(message, 'code')
             team = _message_value(message, 'team')
@@ -3026,6 +3104,7 @@ class LANSession(object):
                     (round_id is not None and
                      round_id != self._active_round_id)):
                 return
+            self._remember_worker_failure(message)
             self.snapshot = message
             if self._battle_runtime is not None:
                 self._battle_runtime.on_snapshot(message)
@@ -3037,6 +3116,7 @@ class LANSession(object):
                     (round_id is not None and
                      round_id != self._active_round_id)):
                 return
+            self._remember_worker_failure(message)
             if self._battle_runtime is not None:
                 self._battle_runtime.on_events(message)
         elif kind == 'fire_intent_result':

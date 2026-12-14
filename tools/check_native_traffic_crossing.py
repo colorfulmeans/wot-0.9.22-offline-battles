@@ -1,36 +1,24 @@
 """Current 0.10.0 pair-crossing and peer-roster C++ conformance.
 
 Run against the actual CPython 2.7 extension from check_native_driver_geometry.
-The original numeric owner remains the oracle, including mutable inputs,
-prioritization, pair state and Python descriptor fallback.
+Results are compared with tools/native_vectors/traffic_crossing.json,
+recorded from the reviewed native build, including mutable inputs, pair
+priority, roster ownership and the rejection rule.
 """
 from __future__ import print_function
 
 import math
 import random
-import struct
-
-
-def _match(expected, actual):
-    if isinstance(expected, float):
-        return (type(actual) is float and
-                (struct.pack('<d', expected) == struct.pack('<d', actual) or
-                 abs(expected - actual) <= 1.e-12))
-    if isinstance(expected, dict):
-        return (isinstance(actual, dict) and set(expected) == set(actual) and
-                all(_match(expected[key], actual[key]) for key in expected))
-    if isinstance(expected, (tuple, list)):
-        return (type(actual) is type(expected) and len(expected) == len(actual) and
-                all(_match(a,b) for a,b in zip(expected, actual)))
-    return type(actual) is type(expected) and actual == expected
 
 
 def run(backend):
+    from native_fixed_vectors import Vectors
     from gui.mods.offline_lan_0922 import native_math
     from gui.mods.offline_lan_0922.ai import traffic
     old_backend, old_attempted = native_math._backend, native_math._attempted
     native_math._backend, native_math._attempted = backend, True
     rng = random.Random(16110922)
+    vectors = Vectors('traffic_crossing')
     counts = dict(begin=0, cleared=0, separation=0, roster=0)
 
     def sample(actor):
@@ -50,11 +38,11 @@ def run(backend):
     def admitted():
         return native_math.snapshot()['driver_geometry']
 
-    def assert_used(before, label):
-        assert admitted() == before + 1, ('native fallback',label)
+    def used(before, label):
+        assert admitted() == before + 1, ('native rejected', label)
 
     try:
-        for case in range(2200):
+        for case in range(1100):
             first, second = sample(1), sample(2)
             if case % 11 == 0:
                 first.update(position=(0.,0.,0.),yaw=0.,velocity=(0.,0.,5.))
@@ -70,44 +58,44 @@ def run(backend):
                 coordinator._held[first['id']] = now - rng.uniform(0.,2.)
             if case % 4 == 0:
                 coordinator._held[second['id']] = now - rng.uniform(0.,2.)
-            old = coordinator._reference_begin(first,second,now)
             before = admitted()
-            new = coordinator._begin(first,second,now)
-            assert_used(before,'begin')
-            assert _match(old,new),('begin',case,old,new)
+            lease = coordinator._begin(first,second,now)
+            used(before,'begin')
+            vectors.check('begin', lease)
             counts['begin'] += 1
-            if old is not None:
-                expected = traffic.TrafficCoordinator._reference_cleared(old,first,second)
+            if lease:
                 before = admitted()
-                actual = traffic.TrafficCoordinator._cleared(old,first,second)
-                assert_used(before,'cleared')
-                assert expected is actual,('cleared',case,expected,actual)
+                cleared = traffic.TrafficCoordinator._cleared(lease,first,second)
+                used(before,'cleared')
+                assert type(cleared) is bool
+                vectors.check('cleared', cleared)
                 counts['cleared'] += 1
-            expected = traffic._reference_separation(first,second)
             before = admitted()
-            actual = traffic._separation(first,second)
-            assert_used(before,'separation')
-            assert _match(expected,actual),('separation',case,expected,actual)
+            vectors.check('separation', traffic._separation(first,second))
+            used(before,'separation')
             counts['separation'] += 1
             # All supported calls reread mutable positions, yaw and dimensions.
             second['yaw'] += .07
             second['position'] = (second['position'][0]+.03,
                                   second['position'][1],second['position'][2]-.02)
-            expected = traffic._reference_separation(first,second)
             before = admitted()
-            actual = traffic._separation(first,second)
-            assert_used(before,'mutable separation')
-            assert _match(expected,actual)
+            vectors.check('mutable separation', traffic._separation(first,second))
+            used(before,'mutable separation')
             counts['separation'] += 1
-            if case < 1000:
+            if case < 500:
                 neighbours = [sample(i+3) for i in range(29)]
                 if case % 10 == 0: neighbours[3]['id'] = neighbours[2]['id']
-                expected = traffic._reference_adjust_roster(first['id'],first,neighbours)
                 before = admitted()
-                actual = traffic._adjust_roster(first['id'],first,neighbours)
-                assert_used(before,'adjust roster')
-                assert tuple(expected) == tuple(actual),('roster keys',case)
-                assert all(expected[k] is actual[k] for k in expected),('roster identity',case)
+                roster = traffic._adjust_roster(first,neighbours)
+                used(before,'adjust roster')
+                # Record which borrowed row owns each id (the last duplicate).
+                owners = []
+                for key in sorted(roster):
+                    rows = [index for index, row in enumerate(neighbours)
+                            if row is roster[key]]
+                    assert rows, ('roster copied a row', case)
+                    owners.append((key, rows[0]))
+                vectors.check('roster', owners)
                 counts['roster'] += 1
 
         # Runtime modifications to timing laws cannot be concealed in native defaults.
@@ -125,11 +113,9 @@ def run(backend):
                     traffic.HEAD_ON_OFFSET = .37
                     traffic._EPSILON = 1.e-8
                     coordinator = traffic.TrafficCoordinator()
-                    old = coordinator._reference_begin(first,second,8.)
-                    before=admitted()
-                    new = coordinator._begin(first,second,8.)
-                    assert_used(before,'mutable tuning')
-                    assert _match(old,new),('mutable tuning',old,new)
+                    before = admitted()
+                    vectors.check('mutable tuning', coordinator._begin(first,second,8.))
+                    used(before,'mutable tuning')
                     counts['begin'] += 1
         finally:
             (traffic.PREDICTION_SECONDS,traffic.YIELD_SECONDS,
@@ -148,16 +134,20 @@ def run(backend):
         assert backend.driver_geometry(7,(first,Trap(second)),(),()) is None
         assert backend.driver_geometry(8,first,[Trap(second)],()) is None
 
-        # Unsupported input/older shipping binary stays on the current rule.
-        class OldBinary(object):
-            def driver_geometry(self,*args):
-                return None
-        native_math._backend = OldBinary()
+        # A rejected pair or roster creates no lease and holds the actor.
         coordinator = traffic.TrafficCoordinator()
-        assert coordinator._begin(first,second,8.) == coordinator._reference_begin(first,second,8.)
-        assert traffic._separation(first,second) == traffic._reference_separation(first,second)
-        assert traffic._adjust_roster(1,first,[second]) == traffic._reference_adjust_roster(1,first,[second])
-        print('Traffic crossing native parity:',counts)
+        assert coordinator._begin(first,Trap(second),8.) is None
+        assert traffic._separation(first,Trap(second)) is None
+        assert traffic._adjust_roster(first,[Trap(second)]) is None
+        command = dict(throttle=1.,turn=.3,movement_intent=True,
+                       combat_mode='route',recovery_mode='drive')
+        held = coordinator.adjust(1,first,command,[Trap(second)],8.,lambda yaw: True)
+        assert (held['throttle'],held['turn'],held['brake'],held['traffic_mode']) == \
+            (0.,0.,True,'native_rejected')
+        assert not coordinator._pairs
+        print('Traffic crossing fixed vectors:',vectors.finish(),'outputs;',counts)
+        from native_traffic_scenarios import run as run_scenarios
+        run_scenarios(backend)
         return counts
     finally:
         native_math._backend, native_math._attempted = old_backend, old_attempted

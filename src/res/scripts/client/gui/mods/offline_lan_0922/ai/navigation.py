@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """Terrain-aware hierarchical navigation for offline/LAN bots.
 
-Strategic map annotations decide where a vehicle should fight. This module
-connects those sparse anchors with a low-resolution A* path, while the battle
+The server planner chooses each Bot's goal from its Default route. This module
+connects those sparse points with a low-resolution A* path, while the battle
 driver remains responsible for short-range steering around moving vehicles.
 The implementation is engine-free; the caller supplies terrain and collision
-probes so it can be tested outside the legacy client.
+probes so it can be tested outside the client.
 """
 
 from gui.mods.offline_lan_0922.worker_diagnostics import (
@@ -16,7 +16,7 @@ import math
 from collections import deque
 
 from gui.mods.offline_lan_0922.native_navigation import NativeNavigation
-from gui.mods.offline_lan_0922 import tank_collision, arena_boundary, bot_tactics
+from gui.mods.offline_lan_0922 import arena_boundary, bot_tactics
 from gui.mods.offline_lan_0922.prebaked_navigation import MOTION_FATAL_HAZARDS
 from gui.mods.offline_lan_0922.native_input_diagnostics import write_json_record
 
@@ -136,33 +136,20 @@ class TerrainGrid(object):
 	_LINK_COUNTS = tuple(bin(mask).count('1') for mask in range(256))
 
 	def __init__(self, ground_probe, obstacle_probe=None, bounds=None,
-			cell_size=18.0, max_grade_up=NAVIGATION_MAX_GRADE, max_grade_down=NAVIGATION_MAX_GRADE,
+			max_grade_up=NAVIGATION_MAX_GRADE, max_grade_down=NAVIGATION_MAX_GRADE,
 			baked_graph=None):
 		self.ground_probe = ground_probe
 		self.obstacle_probe = obstacle_probe
 		self.bounds = bounds
-		self.cell_size = max(1.0, float(cell_size))
-		self.prebaked = False
-		self._baked_origin = (0.0, 0.0)
-		self._baked_width = 0
-		self._baked_height = 0
-		self._baked_heights = ()
 		self._local_meshes = None
-		self._baked_links = ()
-		self._baked_hazards = ()
-		self._baked_max_grade = 0.30
-		if baked_graph is not None:
-			self._install_baked_graph(baked_graph)
+		self._install_baked_graph(baked_graph)
 		self.max_grade_up = float(max_grade_up)
 		self.max_grade_down = float(max_grade_down)
 		# Weighted A* deliberately favours forward progress over a perfectly
 		# shortest coarse-grid route. Every returned edge is still terrain-probed;
 		# only the amount of side exploration changes.
 		self.heuristic_weight = 1.70
-		self._ground_cache = {}
 		self._corridor_cache = {}
-		self._edge_cache = {}
-		self._segment_cache = {}
 		self._segment_edge_keys = {}
 		self._slope_corridor_cache = {}
 		self._failed_edges = {}
@@ -176,9 +163,8 @@ class TerrainGrid(object):
 		self._native_review_cells = set()
 		self._native_review_seeds = set()
 		self._native_review_cache = {}
-		self._native_review_edges = self._native_review_cache
-		self._native_proof_revision = 0
 		self._proof_deferred = False
+		self._last_native_refusal = None
 		self._live_join_targets = set()
 		# The runtime explicitly binds its synchronous main-thread corridor oracle.
 		# Pure-data grids retain the same Python proof without an engine owner.
@@ -186,9 +172,11 @@ class TerrainGrid(object):
 		self.local_height_links = None
 		self._native_review_pending = None
 		self._native_review_receipt = {}
+		self._motion_crossings = None
 
 	def _install_baked_graph(self, graph):
-		if (graph.get('format') != BAKED_FORMAT_NAME or
+		if (not isinstance(graph, dict) or
+				graph.get('format') != BAKED_FORMAT_NAME or
 				int(graph.get('version', -1)) != BAKED_FORMAT_VERSION):
 			raise ValueError('unsupported baked navigation graph')
 		width = int(graph.get('width', 0))
@@ -211,7 +199,6 @@ class TerrainGrid(object):
 		bake = graph.get('bake') if isinstance(graph.get('bake'), dict) else {}
 		self._baked_max_grade = max(0.05, float(bake.get('max_grade', 0.30)))
 		self.bounds = tuple(graph.get('bounds') or self.bounds or ()) or None
-		self.prebaked = True
 		self._baked_corridor_cache = {}
 		self._baked_corridor_order = deque()
 		self._baked_shallow_cache = {}
@@ -239,7 +226,7 @@ class TerrainGrid(object):
 		return None
 
 	def cell_for(self, point):
-		origin_x, origin_z = self._baked_origin if self.prebaked else (0.0, 0.0)
+		origin_x, origin_z = self._baked_origin
 		return (int(math.floor((float(point[0]) - origin_x) /
 		                       self.cell_size + 0.5)),
 		        int(math.floor((float(point[2]) - origin_z) /
@@ -258,8 +245,6 @@ class TerrainGrid(object):
 		Returns ``None`` outside baked support, where there is no measured
 		passage and the caller must not invent one.
 		"""
-		if not self.prebaked:
-			return None
 		cell = self.cell_for(point)
 		if self._baked_index(cell) is None:
 			return None
@@ -294,8 +279,6 @@ class TerrainGrid(object):
 		the real rectangle instead, so an in-place turn inside a gateway is
 		refused for the geometry that actually stops it.
 		"""
-		if not self.prebaked:
-			return True
 		half_length = max(0.5, float(half_length))
 		half_width = max(0.3, float(half_width))
 		forward = (math.sin(float(yaw)), math.cos(float(yaw)))
@@ -317,13 +300,11 @@ class TerrainGrid(object):
 		if self._local_meshes is not None and cell in self._local_meshes.points:
 			point = self._local_meshes.points[cell]
 			return (point[0], float(height), point[2])
-		origin_x, origin_z = self._baked_origin if self.prebaked else (0.0, 0.0)
+		origin_x, origin_z = self._baked_origin
 		return (origin_x + cell[0] * self.cell_size, float(height),
 		        origin_z + cell[1] * self.cell_size)
 
 	def _baked_index(self, cell):
-		if not self.prebaked:
-			return None
 		if self._local_meshes is not None and cell in self._local_meshes.indices:
 			index = self._local_meshes.indices[cell]
 			return index if self._baked_heights[index] is not None else None
@@ -338,8 +319,6 @@ class TerrainGrid(object):
 	def _baked_flat_index(self, cell):
 		if self._local_meshes is not None and cell in self._local_meshes.indices:
 			return self._local_meshes.indices[cell]
-		if not self.prebaked:
-			return None
 		x, z = cell
 		if x < 0 or x >= self._baked_width or z < 0 or z >= self._baked_height:
 			return None
@@ -353,24 +332,8 @@ class TerrainGrid(object):
 
 	def near_baked_navigation(self, point, max_radius=1):
 		"""Return whether a realised pose remains in the baked safe corridor."""
-		if not self.prebaked:
-			return True
 		return self._nearest_baked_cell(
 			self.cell_for(point), max(0, int(max_radius))) is not None
-
-	def baked_hazard_near(self, point, max_radius=0):
-		'''Return whether a pose is in shipped water/cliff risk, not an obstacle.'''
-		if not self.prebaked or not self._baked_hazards:
-			return False
-		cell = self.cell_for(point)
-		radius = max(0, int(max_radius))
-		for z in range(cell[1] - radius, cell[1] + radius + 1):
-			for x in range(cell[0] - radius, cell[0] + radius + 1):
-				index = self._baked_flat_index((x, z))
-				if (index is not None and
-						int(self._baked_hazards[index]) & BAKED_FATAL_HAZARDS):
-					return True
-		return False
 
 	def _nearest_baked_cell(self, cell, max_radius, use_local=True):
 		if self._baked_index(cell) is not None:
@@ -408,16 +371,6 @@ class TerrainGrid(object):
 		except Exception:
 			# Invalid bounds must not silently disable the map-edge guard.
 			return False
-
-	def clear_negative_cache(self):
-		"""Retry cells that may have missed while distant chunks streamed in."""
-		for cache in (self._ground_cache, self._edge_cache):
-			for key, value in list(cache.items()):
-				if value is None:
-					cache.pop(key, None)
-		for key, value in list(self._segment_cache.items()):
-			if not value:
-				self._segment_cache.pop(key, None)
 
 	def _layer(self, hint_y):
 		return int(math.floor(float(hint_y) / 8.0 + 0.5))
@@ -481,16 +434,6 @@ class TerrainGrid(object):
 			for key, unused in ordered[:len(self._failed_edges) - 128]:
 				self._failed_edges.pop(key, None)
 
-	def trim_caches(self):
-		for cache, limit in ((self._ground_cache, 4096),
-		                     (self._edge_cache, 4096),
-		                     (self._segment_cache, 4096)):
-			while len(cache) > limit:
-				try:
-					cache.popitem()
-				except Exception:
-					break
-
 	def _failed_edge_timed_penalty(self, key, now):
 		value = self._failed_edges.get(key)
 		if value is None:
@@ -499,13 +442,6 @@ class TerrainGrid(object):
 			self._failed_edges.pop(key, None)
 			return 0.0
 		return value[1]
-
-	def _failed_edge_penalty(self, first_cell, second_cell, now):
-		key = tuple(sorted((first_cell, second_cell)))
-		# A published wreck never expires on a timer: it stays marked until the
-		# hull leaves the roster.
-		return max(self._static_hull_edges.get(key, 0.0),
-		           self._failed_edge_timed_penalty(key, now))
 
 	def set_static_hulls(self, hulls, clearance=0.0):
 		"""Publish the destroyed hulls that now occupy baked navigation cells.
@@ -575,8 +511,6 @@ class TerrainGrid(object):
 
 	def _baked_segment_cells(self, start, end, require_height=True, use_local=True):
 		"""Return graph cells crossed by a straight segment, start included."""
-		if not self.prebaked:
-			return ()
 		if use_local and self._local_meshes is not None and self._local_meshes.touches(start, end):
 			return self._local_meshes.crossed(start, end, require_height)
 		start_cell = (self._nearest_baked_cell(self.cell_for(start), 2, use_local)
@@ -647,8 +581,6 @@ class TerrainGrid(object):
 
 	def segment_has_baked_hazard(self, start, end, hazard_mask):
 		"""Check cells entered by a shortcut without trapping a tank at its start."""
-		if not self.prebaked:
-			return False
 		unused_clear, hazards = self._baked_corridor(start, end)
 		# The summary excludes the occupied start cell so a tank can leave a ford.
 		if hazards is None and int(hazard_mask) == BAKED_SHALLOW_WATER:
@@ -681,10 +613,8 @@ class TerrainGrid(object):
 		Split at base/patch boundaries and sample each open interval and boundary.
 		No ground/native query or routing-height substitution is involved.
 		"""
-		if not self.prebaked:
-			return ()
 		key = (float(start[0]), float(start[2]), float(end[0]), float(end[2]))
-		cache = getattr(self, '_motion_crossings', None)
+		cache = self._motion_crossings
 		if cache is None:
 			cache = self._motion_crossings = {}
 		if key in cache:
@@ -757,8 +687,7 @@ class TerrainGrid(object):
 
 	def baked_hazard_cells(self, start, end, hazard_mask):
 		"""Return entered hazard cells, or ``None`` for an invalid corridor."""
-		if (not self.prebaked or
-				self._baked_index(self.cell_for(start)) is None):
+		if self._baked_index(self.cell_for(start)) is None:
 			return None
 		cells = self._baked_segment_cells(start, end)
 		if not cells:
@@ -776,8 +705,6 @@ class TerrainGrid(object):
 
 	def point_has_baked_hazard(self, point, hazard_mask):
 		"""Return whether one realised pose occupies a baked hazard cell."""
-		if not self.prebaked:
-			return False
 		index = self._baked_flat_index(self.cell_for(point))
 		return bool(index is not None and
 		            int(self._baked_hazards[index]) & int(hazard_mask))
@@ -819,7 +746,7 @@ class TerrainGrid(object):
 		"""Prove one preferred direct segment without entering shallow water."""
 		if evidence is not None:
 			evidence.update(start=tuple(start), end=tuple(end), at=float(now))
-		if (self.prebaked and self._baked_corridor(start, end)[1] is None and
+		if (self._baked_corridor(start, end)[1] is None and
 				_distance_2d(start, end) <= 24.0 and
 				(self._baked_cell_height(self.cell_for(start)) is None or
 				 tuple(end) in self._live_join_targets)):
@@ -888,20 +815,7 @@ class TerrainGrid(object):
 	def _ground(self, x, z, hint_y):
 		if not self._inside(x, z):
 			return None
-		if self.prebaked:
-			return self._routing_height((x, hint_y, z))
-		key = (int(math.floor(x * 10.0 + 0.5)),
-		       int(math.floor(z * 10.0 + 0.5)), self._layer(hint_y))
-		if key in self._ground_cache:
-			return self._ground_cache[key]
-		try:
-			height = self.ground_probe(float(x), float(z), float(hint_y))
-			if height is not None:
-				height = float(height)
-		except Exception:
-			height = None
-		self._ground_cache[key] = height
-		return height
+		return self._routing_height((x, hint_y, z))
 
 	def segment_clear(self, start, end, native_capability=None, evidence=None):
 		"""Check continuous support and drivable grade, not just both endpoints."""
@@ -909,15 +823,14 @@ class TerrainGrid(object):
 		def finish(result, reason):
 			if evidence is not None:
 				evidence.update(clear=result, reason=reason,
-					proof_deferred=self._proof_deferred,
-					native_revision=self._native_proof_revision)
+					proof_deferred=self._proof_deferred)
 				if reason in ('native_review', 'supported_slope_native'):
 					evidence['native_proof'] = dict(self._native_review_receipt)
 			return result
-		local = getattr(self,'local_height_links',None)
+		local = self.local_height_links
 		if local is not None:
 			status, unused = local.inspect(start, end,
-				self._baked_cell_height(self.cell_for(start)) if self.prebaked else None)
+				self._baked_cell_height(self.cell_for(start)))
 			if status in ('disconnected', 'other_surface', 'water'):
 				return finish(False, 'height_'+status)
 		# In a prebaked graph, rounding can map a raw point just beyond the
@@ -929,73 +842,25 @@ class TerrainGrid(object):
 		distance = _distance_2d(start, end)
 		if distance < 0.25:
 			return finish(True, 'short_segment')
-		if self.prebaked:
-			# Only short joins from an unsupported cell bypass erosion. Test the
-			# actual hull pose and both shoulders every time; never modify the bake.
-			if self._routing_height(start) is None:
-				return finish(self._live_baked_egress_clear(start, end), 'unsupported_start_native_egress')
-			if not self._baked_corridor(start, end)[0]:
-				# A diagonal can exceed the old 0.38 bake grade even when both
-				# orthogonal ways round the same supported square are legal.
-				# Merge only a bounded, dry square corridor with a fresh native
-				# ground/collision proof inside the requested navigation grade limit.
-				if self._supported_slope_corridor(start, end):
-					return finish(self._native_segment_clear(start, end, NAVIGATION_MAX_GRADE), 'supported_slope_native')
-				if (self._baked_cell_height(self.cell_for(end)) is None and
-						_distance_2d(start, end) <= 24.0 and
-						tuple(end) in self._live_join_targets):
-					return finish(self._live_baked_egress_clear(start, end), 'unbaked_target_native_egress')
-				return finish(False, 'baked_corridor')
-			if not self._needs_native_review(start, end):
-				return finish(True, 'baked_corridor_clear')
-			return finish(self._native_segment_clear(start, end), 'native_review')
-		start_key = self._point_key(start)
-		end_key = self._point_key(end)
-		key = (start_key, end_key)
-		cached = self._segment_cache.get(key)
-		if cached is not None:
-			return finish(bool(cached), 'dynamic_segment_cache')
-		steps = max(1, int(math.ceil(distance / (self.cell_size * 0.42))))
-		start_y = self._ground(float(start[0]), float(start[2]), float(start[1]))
-		if start_y is None:
-			start_y = float(start[1])
-		previous = (float(start[0]), start_y, float(start[2]))
-		grounded_start = previous
-		clear = True
-		for index in range(1, steps + 1):
-			fraction = float(index) / float(steps)
-			x = float(start[0]) + (float(end[0]) - float(start[0])) * fraction
-			z = float(start[2]) + (float(end[2]) - float(start[2])) * fraction
-			horizontal = math.sqrt((x - previous[0]) ** 2 + (z - previous[2]) ** 2)
-			y = self._ground(x, z, previous[1])
-			if y is None:
-				clear = False
-				break
-			delta = y - previous[1]
-			# Ordinary route segments must be controllable in reverse too. A
-			# physically possible slide is not a valid tank-navigation shortcut.
-			reversible_grade = min(self.max_grade_up, self.max_grade_down)
-			if abs(delta) > horizontal * reversible_grade:
-				clear = False
-				break
-			current = (x, y, z)
-			previous = current
-		if clear and self.obstacle_probe is not None:
-			try:
-				revision = self._native_proof_revision
-				blocked = self._probe_obstacle(grounded_start, previous, 2.15)
-				if blocked == 'deferred' or revision != self._native_proof_revision:
-					self._proof_deferred = True
-					return finish(False, 'dynamic_native_deferred')
-				if blocked:
-					clear = False
-			except Exception:
-				# Collision-query failure is unknown terrain, not proof that a
-				# several-ton vehicle has a clear corridor.
-				clear = False
-		self._segment_cache[key] = bool(clear)
-		self._segment_cache[(end_key, start_key)] = bool(clear)
-		return finish(clear, 'dynamic_ground_or_native')
+		# Only short joins from an unsupported cell bypass erosion. Test the
+		# actual hull pose and both shoulders every time; never modify the bake.
+		if self._routing_height(start) is None:
+			return finish(self._live_baked_egress_clear(start, end), 'unsupported_start_native_egress')
+		if not self._baked_corridor(start, end)[0]:
+			# A diagonal can exceed the old 0.38 bake grade even when both
+			# orthogonal ways round the same supported square are legal.
+			# Merge only a bounded, dry square corridor with a fresh native
+			# ground/collision proof inside the requested navigation grade limit.
+			if self._supported_slope_corridor(start, end):
+				return finish(self._native_segment_clear(start, end, NAVIGATION_MAX_GRADE), 'supported_slope_native')
+			if (self._baked_cell_height(self.cell_for(end)) is None and
+					_distance_2d(start, end) <= 24.0 and
+					tuple(end) in self._live_join_targets):
+				return finish(self._live_baked_egress_clear(start, end), 'unbaked_target_native_egress')
+			return finish(False, 'baked_corridor')
+		if not self._needs_native_review(start, end):
+			return finish(True, 'baked_corridor_clear')
+		return finish(self._native_segment_clear(start, end), 'native_review')
 
 	def review_native_corridor(self, start, end):
 		'''Retire coarse-only clearance around an observed static refusal.
@@ -1004,7 +869,7 @@ class TerrainGrid(object):
 		region with the native hull-width corridor, including A* and smoothing;
 		never turn a refusal into a guessed map-wide obstacle rectangle.
 		'''
-		if not self.prebaked or self.obstacle_probe is None:
+		if self.obstacle_probe is None:
 			return False
 		distance = _distance_2d(start, end)
 		if distance <= 0.0:
@@ -1090,38 +955,18 @@ class TerrainGrid(object):
 		self._slope_corridor_cache[key] = clear
 		return clear
 
-	def invalidate_native_review(self):
-		"""Retire collision receipts after geometry changes, preserving terrain."""
-		self._native_proof_revision += 1
-		self._native_review_cache.clear()
-		self._segment_cache.clear()
-		self._edge_cache.clear()
-
 	@staticmethod
 	def _validate_planning_policy(capability):
 		if capability is not None and capability != (('ignore_destructibles', 1), None, None):
 			raise ValueError('unsupported navigation collision policy')
 
 	def _probe_obstacle(self, start, end, width, native_capability=None, evidence=None):
-		# Adapt the reviewed Python callback before invoking it. A TypeError in
-		# its body is a failed proof, never an invitation to call it again.
+		# The obstacle probe is BattleRuntime._navigation_obstacle: it takes
+		# the segment, the half width, the planning policy and the proof.
 		self._validate_planning_policy(native_capability)
 		policy = STATIC_PLANNING_POLICY
-		callback = self.obstacle_probe
-		abi = getattr(self, '_obstacle_callback_abi', None)
-		if abi is None or abi[0] is not callback:
-			function = getattr(callback, '__func__', getattr(callback, 'im_func', callback))
-			code = getattr(function, '__code__', getattr(function, 'func_code', None))
-			count = 3
-			if code is not None and isinstance(getattr(code, "co_argcount", None), int):
-				count = 5
-			if code is not None and isinstance(getattr(code, "co_argcount", None), int) and not code.co_flags & 4:
-				count = code.co_argcount - int(getattr(callback, '__self__', getattr(callback, 'im_self', None)) is not None)
-			self._obstacle_callback_abi = (callback, count)
-		else:
-			count = abi[1]
 		proof = evidence if evidence is not None else {}
-		result = callback(*(start, end, width, policy, proof)[:count])
+		result = self.obstacle_probe(start, end, width, policy, proof)
 		if result:
 			proof = dict(proof)
 			proof.update(start=tuple(start), end=tuple(end),
@@ -1231,10 +1076,9 @@ class TerrainGrid(object):
 			# Sweep from the actual hull position, never the snapped cell centre.
 			# Do not cache a live exit as an immutable graph edge: doors and
 			# wrecks can change between requests.
-			revision = self._native_proof_revision
 			blocked = self._probe_obstacle(
 				grounded_start, previous, 2.15, native_capability, evidence)
-			if blocked == 'deferred' or revision != self._native_proof_revision:
+			if blocked == 'deferred':
 				if evidence is not None:
 					evidence['egress_reason'] = 'deferred'
 				return None
@@ -1276,81 +1120,30 @@ class TerrainGrid(object):
 			diagnostic['reason'] = 'already_deferred_in_batch'
 			self._proof_deferred = True
 			return False
+		# The hidden worker installs the native oracle at round start; there is
+		# no other proof. An unsupported or unknown receipt defers the segment.
 		oracle = self.native_query_oracle
-		if oracle is not None:
-			revision = self._native_proof_revision
-			try:
-				arguments = (start, end, self.cell_size,
-				             self.max_grade_up, self.max_grade_down)
-				receipt = (oracle.run(*arguments, slope_limit=slope_limit)
-				           if slope_limit is not None else oracle.run(*arguments))
-			except Exception as error:
-				diagnostic.update(reason='oracle_exception', error=type(error).__name__)
-				# Dispatch may have started: never replay engine work in Python.
-				if pending is not None:
-					pending.add(exact_key)
-				self._proof_deferred = True
-				return False
-			diagnostic.update(reason='oracle_return', oracle=dict(getattr(oracle, 'last_receipt', {}) or {}),
-				result=receipt, revision_before=revision, revision_after=self._native_proof_revision)
-			if revision != self._native_proof_revision:
-				diagnostic['reason'] = 'revision_changed'
-				self._proof_deferred = True
-				return False
-			if receipt is not None:
-				if receipt[0] < 0:
-					diagnostic['reason'] = 'oracle_unknown'
-					if pending is not None:
-						pending.add(exact_key)
-					self._proof_deferred = True
-					return False
-				return self._store_native_review(key, bool(receipt[0]))
-		step_size = self.cell_size * 0.42
-		if slope_limit is not None:
-			step_size = min(1.0, step_size)
-		steps = max(1, int(math.ceil(distance / step_size)))
-		previous = None
-		first = None
-		clear = True
 		try:
-			for index in range(steps + 1):
-				fraction = float(index) / steps
-				x = start[0] + (end[0] - start[0]) * fraction
-				z = start[2] + (end[2] - start[2]) * fraction
-				hint = previous[1] if previous is not None else start[1]
-				y = self.ground_probe(x, z, hint)
-				if y is None or math.isnan(float(y)) or math.isinf(float(y)):
-					diagnostic.update(reason='ground_unknown', sample=(x, hint, z))
-					if pending is not None and oracle is None:
-						pending.add(exact_key)
-					self._proof_deferred = True
-					return False
-				point = (x, float(y), z)
-				if previous is not None and abs(point[1] - previous[1]) > (
-						_distance_2d(point, previous) *
-						grade_limit):
-					diagnostic.update(reason='grade_blocked', previous=previous, point=point)
-					clear = False
-					break
-				if first is None:
-					first = point
-				previous = point
-			if clear:
-				revision = self._native_proof_revision
-				blocked = self._probe_obstacle(first, previous, 2.15)
-				if blocked == 'deferred' or revision != self._native_proof_revision:
-					diagnostic.update(reason='collision_deferred' if blocked == 'deferred' else 'revision_changed',
-						revision_before=revision, revision_after=self._native_proof_revision)
-					self._proof_deferred = True
-					return False
-				clear = not blocked
-				diagnostic.update(reason='clear' if clear else 'collision_blocked', clear=clear)
+			arguments = (start, end, self.cell_size,
+			             self.max_grade_up, self.max_grade_down)
+			receipt = (oracle.run(*arguments, slope_limit=slope_limit)
+			           if slope_limit is not None else oracle.run(*arguments))
 		except Exception as error:
-			diagnostic.update(reason='python_probe_exception', error=type(error).__name__)
-			if pending is not None and oracle is None:
+			diagnostic.update(reason='oracle_exception', error=type(error).__name__)
+			# Dispatch may have started: never replay engine work.
+			if pending is not None:
 				pending.add(exact_key)
+			self._proof_deferred = True
 			return False
-		return self._store_native_review(key, clear)
+		diagnostic.update(reason='oracle_return', oracle=dict(getattr(oracle, 'last_receipt', {}) or {}),
+			result=receipt)
+		if receipt is None or receipt[0] < 0:
+			diagnostic['reason'] = 'oracle_unknown'
+			if pending is not None:
+				pending.add(exact_key)
+			self._proof_deferred = True
+			return False
+		return self._store_native_review(key, bool(receipt[0]))
 
 	def _store_native_review(self, key, clear):
 		"""Share a proved corridor result; unknown columns never reach this cache."""
@@ -1410,27 +1203,6 @@ class TerrainGrid(object):
 		return TerrainGrid.shortcut_preserves_climb_approach(
 			live_path, 0, len(live_path) - 1)
 
-	def _edge(self, cell, height, next_cell):
-		if self.prebaked:
-			return self._baked_edge_height(cell, next_cell)
-		key = (cell, next_cell, self._layer(height))
-		if key in self._edge_cache:
-			return self._edge_cache[key]
-		start = self.point_for(cell, height)
-		point = self.point_for(next_cell, height)
-		x = point[0]
-		z = point[2]
-		end_y = self._ground(x, z, height)
-		if end_y is None:
-			result = None
-		else:
-			end = (x, end_y, z)
-			result = end_y if self.segment_clear(start, end) else None
-		if self._proof_deferred:
-			return 'deferred'
-		self._edge_cache[key] = result
-		return result
-
 	def _baked_edge_height(self, cell, next_cell):
 		if self._local_meshes is not None and next_cell in self._local_meshes.edges.get(cell, ()):
 			return self._baked_cell_height(next_cell)
@@ -1477,11 +1249,10 @@ class TerrainGrid(object):
 		return self._LINK_COUNTS[mask]
 
 	def _baked_search_edges(self, cell):
-		"""Share immutable directed-edge inputs across this map's Bot searches.
+		"""Share immutable directed-edge inputs across this grid's searches.
 
-		Eligible terrain carries distance cost without a slope comfort surcharge.
-		Wrecks, expiring failures, per-Bot vetoes and avoid points
-		are live search inputs and never enter this cache.
+		Eligible terrain carries distance cost without a slope comfort
+		surcharge, plus the preference for proved manoeuvring room.
 		"""
 		cached = self._baked_search_edge_cache.get(cell)
 		if cached is not None:
@@ -1492,12 +1263,8 @@ class TerrainGrid(object):
 		for unused_dx, unused_dz, length_scale, next_cell, next_y in \
 				self._baked_neighbours(cell):
 			run = self.cell_size * length_scale
-			edge_key = ((cell, next_cell) if cell < next_cell else
-			            (next_cell, cell))
 			edges.append((
-				next_cell, next_y, run, 0.0,
-				self._penalty(next_cell, None, False),
-				self._penalty(next_cell, None, True), edge_key))
+				next_cell, next_y, run, self._penalty(next_cell, True)))
 		cached = tuple(edges)
 		self._baked_search_edge_cache[cell] = cached
 		self._baked_search_edge_order.append(cell)
@@ -1515,8 +1282,6 @@ class TerrainGrid(object):
 		The small weight only breaks otherwise similar routes; an unavoidable
 		one-cell passage remains usable because no link or hazard rule changes.
 		"""
-		if not self.prebaked:
-			return 0.0
 		missing = max(0, len(self._NEIGHBOURS) -
 		              self._baked_link_count(cell))
 		# The retained weight is per metre. Charging a one-metre local vertex
@@ -1529,7 +1294,7 @@ class TerrainGrid(object):
 
 	def _baked_clearance_exposure(self, path):
 		"""Return mean missing-link exposure along a realised path chord."""
-		if not self.prebaked or not path:
+		if not path:
 			return 0.0
 		cells = []
 		if len(path) == 1:
@@ -1554,7 +1319,7 @@ class TerrainGrid(object):
 	def shortcut_preserves_baked_clearance(self, path, start_index, end_index,
 			maximum_exposure_increase=0.25):
 		"""Do not smooth a centred proved path back onto a corridor edge."""
-		if not self.prebaked or end_index - start_index < 2:
+		if end_index - start_index < 2:
 			return True
 		original = self._baked_clearance_exposure(
 			path[start_index:end_index + 1])
@@ -1564,30 +1329,18 @@ class TerrainGrid(object):
 			return False
 		return shortcut <= original + float(maximum_exposure_increase)
 
-	def _penalty(self, cell, avoid_points, prefer_clearance=False):
+	def _penalty(self, cell, prefer_clearance=False):
 		penalty = (self._baked_clearance_penalty(cell)
 		           if prefer_clearance else 0.0)
-		if self.prebaked:
-			index = self._baked_index(cell)
-			if (index is not None and
-					int(self._baked_hazards[index]) & BAKED_SHALLOW_WATER):
-				# Preserve a small traction preference for dry ground without
-				# turning an easy ford into a strategic detour.
-				penalty += self.cell_size * BAKED_SHALLOW_WATER_PENALTY
-		if not avoid_points:
-			return penalty
-		point = self.point_for(cell, 0.0)
-		x = point[0]
-		z = point[2]
-		for point in avoid_points:
-			dx = x - float(point[0])
-			dz = z - float(point[2])
-			distance = math.sqrt(dx * dx + dz * dz)
-			if distance < self.cell_size * 1.5:
-				penalty += (self.cell_size * 1.5 - distance) * 3.0
+		index = self._baked_index(cell)
+		if (index is not None and
+				int(self._baked_hazards[index]) & BAKED_SHALLOW_WATER):
+			# Preserve a small traction preference for dry ground without
+			# turning an easy ford into a strategic detour.
+			penalty += self.cell_size * BAKED_SHALLOW_WATER_PENALTY
 		return penalty
 
-	def safe_local_target(self, current, goal, now, avoid_points=None,
+	def safe_local_target(self, current, goal, now,
 			side_preference=1.0, edge_penalties=None,
 			minimum_offset=0.0, diagnostic=None, excluded_target_cells=None,
 			excluded_target_points=()):
@@ -1607,7 +1360,7 @@ class TerrainGrid(object):
 			diagnostic.update(at=float(now), current=tuple(current), goal=tuple(goal),
 				attempted=0, missing_ground=0, failed_edge=0, shallow_or_unknown=0,
 				corridor_rejected=0, private_edge=0, accepted=0, selected=None, candidates=[],
-				policy='legacy_distance_turn_avoidance')
+				policy='distance_turn_avoidance')
 			if excluded_target_cells:
 				diagnostic['visited_rejected'] = 0
 		def refused(point):
@@ -1621,7 +1374,7 @@ class TerrainGrid(object):
 		if abs(dx) + abs(dz) < 0.1:
 			return None
 		desired_yaw = math.atan2(dx, dz)
-		if self.prebaked and self._baked_cell_height(self.cell_for(current)) is None:
+		if self._baked_cell_height(self.cell_for(current)) is None:
 			cell = self.cell_for(current)
 			candidates = []
 			for oz in range(-2, 3):
@@ -1677,7 +1430,7 @@ class TerrainGrid(object):
 				y = self._ground(x, z, float(current[1]))
 				if y is not None and self.local_height_links is not None:
 					status, resolved = self.local_height_links.inspect(current, (x,y,z),
-						self._baked_cell_height(self.cell_for(current)) if self.prebaked else None)
+						self._baked_cell_height(self.cell_for(current)))
 					if status in ('connected', 'other_surface'):
 						y = resolved[1]
 					elif status in ('disconnected','water'):
@@ -1690,7 +1443,7 @@ class TerrainGrid(object):
 				if y is None:
 					# A streaming/eroded cell is unknown, not automatically a wall.
 					# Prove a short actual-pose step without publishing graph terrain.
-					if (self.prebaked and native_candidates < 3 and
+					if (native_candidates < 3 and
 							callable(self.obstacle_probe)):
 						native_candidates += 1
 						candidate = (x, float(current[1]), z)
@@ -1746,7 +1499,7 @@ class TerrainGrid(object):
 					diagnostic['accepted'] += 1
 				cell = self.cell_for(candidate)
 				score = (_distance_2d(candidate, goal) + abs(offset) * 3.5 +
-					         self._penalty(cell, avoid_points, False) * 2.0)
+					         self._penalty(cell, False) * 2.0)
 				if diagnostic is not None:
 					diagnostic['candidates'].append(dict(point=candidate,
 						rejected=None, theta=offset, score=score,
@@ -1764,54 +1517,29 @@ class TerrainGrid(object):
 			diagnostic['selected'] = selected
 		return selected
 
-	def plan(self, start, goal, avoid_points=None, max_expansions=1600, now=0.0,
-			prefer_clearance=True, edge_penalties=None,
-			hard_edge_penalties=None):
-		"""Return a supported path synchronously (mainly for tests/tools)."""
-		search = self.begin_plan(
-			start, goal, avoid_points, max_expansions, now, prefer_clearance,
-			edge_penalties, hard_edge_penalties)
+	def plan(self, start, goal, max_expansions=1600):
+		"""Return a supported path synchronously.
+
+		The launcher route editor and the navigation bake and review tools
+		plan with this. A Bot plans with the native search.
+		"""
+		search = self.begin_plan(start, goal, max_expansions)
 		while not search.done:
 			search.step(256)
-			if search.progress.get('deferred'):
-				return None
-		return None if search.progress.get('deferred') else search.result
+		return search.result
 
-	def begin_plan(self, start, goal, avoid_points=None, max_expansions=1600,
-			now=0.0, prefer_clearance=False, edge_penalties=None,
-			hard_edge_penalties=None, route_corridor=None, native_capability=None):
-		self._validate_planning_policy(native_capability)
-		progress = {'start': tuple(start), 'goal': tuple(goal)}
-		return _TerrainSearch(self._plan_steps(
-			start, goal, avoid_points, max_expansions, now,
-			bool(prefer_clearance), edge_penalties, hard_edge_penalties,
-			route_corridor, progress),
-			self.static_hull_revision, progress)
+	def begin_plan(self, start, goal, max_expansions=1600):
+		return _TerrainSearch(self._plan_steps(start, goal, max_expansions))
 
-	def _plan_steps(self, start, goal, avoid_points, max_expansions, now,
-			prefer_clearance, edge_penalties, hard_edge_penalties,
-			route_corridor=None, progress=None):
-		if route_corridor is not None:
-			first, last = route_corridor
-			corridor_dx = last[0] - first[0]
-			corridor_dz = last[2] - first[2]
-			length_sq = corridor_dx * corridor_dx + corridor_dz * corridor_dz
-			width_sq = (self.cell_size * 2.0) ** 2
-		start_cell = self.cell_for(start)
-		goal_cell = self.cell_for(goal)
-		if self.prebaked:
-			# The server advances a tactical waypoint at 13 metres. Keep snapping
-			# within three four-metre cells so A* can never stop outside that radius.
-			start_cell = self._nearest_baked_cell(start_cell, 3)
-			goal_cell = self._nearest_baked_cell(goal_cell, 3)
-			if start_cell is None or goal_cell is None:
-				yield ()
-				return
-			start_y = self._baked_cell_height(start_cell)
-		else:
-			start_y = self._ground(float(start[0]), float(start[2]), float(start[1]))
-			if start_y is None:
-				start_y = float(start[1])
+	def _plan_steps(self, start, goal, max_expansions):
+		# The server advances a tactical waypoint at 13 metres. Keep snapping
+		# within three four-metre cells so A* can never stop outside that radius.
+		start_cell = self._nearest_baked_cell(self.cell_for(start), 3)
+		goal_cell = self._nearest_baked_cell(self.cell_for(goal), 3)
+		if start_cell is None or goal_cell is None:
+			yield ()
+			return
+		start_y = self._baked_cell_height(start_cell)
 		frontier = []
 		sequence = 0
 		heapq.heappush(frontier, (0.0, sequence, start_cell, 0.0))
@@ -1838,102 +1566,15 @@ class TerrainGrid(object):
 			if current == goal_cell:
 				reached = current
 				break
-			current_y = heights[current]
-			if self.prebaked:
-				neighbours = self._baked_search_edges(current)
-			else:
-				neighbours = self._NEIGHBOURS
-			for edge in neighbours:
-				if self.prebaked:
-					(next_cell, next_y, run, unused_slope_cost,
-					 plain_penalty, clearance_penalty, edge_key) = edge
-					terrain_penalty = (clearance_penalty if prefer_clearance else
-					                   plain_penalty)
-				else:
-					offset_x, offset_z, length_scale = edge
-					next_cell = (current[0] + offset_x, current[1] + offset_z)
-					self._proof_deferred = False
-					self._last_native_refusal = None
-					next_y = self._edge(current, current_y, next_cell)
-					if self._last_native_refusal is not None:
-						progress["native_refusal"] = dict(self._last_native_refusal)
-					while next_y == 'deferred':
-						progress['deferred'] = True
-						yield None
-						self._proof_deferred = False
-						next_y = self._edge(current, current_y, next_cell)
-					progress.pop('deferred', None)
-					if next_y is None:
-						continue
-					edge_key = tuple(sorted((current, next_cell)))
-					if (hard_edge_penalties and
-							edge_key in hard_edge_penalties):
-						continue
-					if offset_x and offset_z:
-						# Do not squeeze diagonally across a blocked corner.
-						if (self._edge(current, current_y,
-						               (current[0] + offset_x, current[1])) is None or
-						        self._edge(current, current_y,
-						               (current[0], current[1] + offset_z)) is None):
-							continue
-					run = self.cell_size * length_scale
-					terrain_penalty = 0.0
-				if (hard_edge_penalties and
-						edge_key in hard_edge_penalties):
-					continue
-				if avoid_points or not self.prebaked:
-					terrain_penalty = self._penalty(
-						next_cell, avoid_points, prefer_clearance)
-				local_penalty = 0.0
-				if edge_penalties:
-					local_penalty = float(edge_penalties.get(edge_key, 0.0))
-				failed_penalty = 0.0
-				if self._failed_edges or self._static_hull_edges:
-					failed_penalty = max(
-						self._static_hull_edges.get(edge_key, 0.0),
-						self._failed_edge_timed_penalty(edge_key, now))
+			for next_cell, next_y, run, clearance_penalty in \
+					self._baked_search_edges(current):
 				# Grade eligibility belongs to the graph/native edge check, not
 				# a comfort surcharge that can turn a legal slope into a detour.
-				new_cost = (cost_so_far[current] + run +
-				            terrain_penalty + failed_penalty + local_penalty)
-				if route_corridor is not None:
-					# Authored legs express the desired corridor. Grade remains a
-					# hard eligibility check; do not favour a flatter contour over
-					# the user's legal descent. Deviation is a soft cost so a real
-					# obstacle can still be bypassed without a second search.
-					px, unused_y, pz = self.point_for(next_cell, next_y)
-					fraction = (max(0.0, min(1.0,
-						((px - first[0]) * corridor_dx +
-						 (pz - first[2]) * corridor_dz) /
-						length_sq)) if length_sq > 0.0 else 0.0)
-					ox = px - first[0] - fraction * corridor_dx
-					oz = pz - first[2] - fraction * corridor_dz
-					new_cost += run * (ox * ox + oz * oz) / width_sq
+				new_cost = cost_so_far[current] + run + clearance_penalty
 				if next_cell not in cost_so_far or new_cost < cost_so_far[next_cell]:
-					# An edge that cannot improve this search cannot enter its
-					# result. Spend native queries only on admissible relaxations.
-					if self.prebaked:
-						start_point = self.point_for(current, current_y)
-						end_point = self.point_for(next_cell, next_y)
-						if self._needs_native_review(start_point, end_point):
-							self._proof_deferred = False
-							self._last_native_refusal = None
-							clear = self._native_segment_clear(start_point, end_point)
-							if self._last_native_refusal is not None:
-								progress["native_refusal"] = dict(self._last_native_refusal)
-							while self._proof_deferred:
-								progress['deferred'] = True
-								yield None
-								self._proof_deferred = False
-								clear = self._native_segment_clear(start_point, end_point)
-							progress.pop('deferred', None)
-							if not clear:
-								continue
 					cost_so_far[next_cell] = new_cost
 					came_from[next_cell] = current
 					heights[next_cell] = next_y
-					dx = next_cell[0] - goal_cell[0]
-					dz = next_cell[1] - goal_cell[1]
 					# A modest weighted heuristic keeps the old 32-bit client from
 					# exploring a broad irrelevant front around long ridges.
 					heuristic = (self._cell_distance(next_cell, goal_cell) * self.cell_size *
@@ -1943,11 +1584,6 @@ class TerrainGrid(object):
 					               (new_cost + heuristic, sequence, next_cell, new_cost))
 			yield None
 		if reached is None:
-			if hard_edge_penalties and closest == start_cell:
-				# A per-bot macro veto that leaves no forward progress is a real
-				# failed route, not a sparse-anchor success at the start cell.
-				yield ()
-				return
 			# Sparse strategic anchors are hand placed on a minimap. A point a few
 			# metres inside a building footprint, cliff lip or water edge must not
 			# invalidate an otherwise complete route. Use the nearest cell A* could
@@ -1967,29 +1603,18 @@ class TerrainGrid(object):
 		while cells[-1] != start_cell:
 			cells.append(came_from[cells[-1]])
 		cells.reverse()
-		if self.prebaked:
-			path = [self.point_for(start_cell, start_y)]
-		else:
-			path = [(float(start[0]), start_y, float(start[2]))]
+		path = [self.point_for(start_cell, start_y)]
 		for cell in cells[1:]:
 			path.append(self.point_for(cell, heights[cell]))
 		goal_y = self._ground(float(goal[0]), float(goal[2]), path[-1][1])
 		goal_point = (float(goal[0]), goal_y if goal_y is not None else path[-1][1],
 		              float(goal[2]))
-		if (self.segment_clear(path[-1], goal_point) and
-				not self.path_has_edge_penalty(
-					(path[-1], goal_point), hard_edge_penalties)):
+		if self.segment_clear(path[-1], goal_point):
 			path.append(goal_point)
-		# Expose only the selected complete chain, never an exploration branch.
-		progress['selected_path'] = tuple(path)
-		progress['revision'] = int(progress.get('revision', 0)) + 1
-		yield None
-		yield self._smooth(
-			tuple(path), now, prefer_clearance, hard_edge_penalties)
+		yield self._smooth(tuple(path))
 
 	@observed('nav.smooth')
-	def _smooth(self, path, now=0.0, prefer_clearance=False,
-			edge_penalties=None):
+	def _smooth(self, path):
 		if len(path) < 3:
 			return path
 		result = [path[0]]
@@ -1997,17 +1622,12 @@ class TerrainGrid(object):
 		while index < len(path) - 1:
 			furthest = min(len(path) - 1, index + 6)
 			while furthest > index + 1:
-				if ((not prefer_clearance or
-					 self.shortcut_preserves_baked_clearance(
-						 path, index, furthest)) and
+				# Only the tools plan here, and their grids carry no timed edge failures.
+				if (self.shortcut_preserves_baked_clearance(path, index, furthest) and
 						self.shortcut_preserves_climb_approach(
 						path, index, furthest) and
-						not (edge_penalties and any(
-							edge in edge_penalties for edge in
-							self._edge_keys_for_segment(
-								path[index], path[furthest]))) and
 						self.dry_segment_clear(
-							path[index], path[furthest], now)):
+							path[index], path[furthest], 0.0)):
 					break
 				furthest -= 1
 			result.append(path[furthest])
@@ -2016,20 +1636,12 @@ class TerrainGrid(object):
 
 
 class _TerrainSearch(object):
-	"""Small resumable A* task so collision probes are spread across frames."""
+	"""Resumable A* task; plan() steps it to completion."""
 
-	def __init__(self, generator, hull_revision, progress=None):
-		self.progress = progress if progress is not None else {}
-		self.steps = 0
+	def __init__(self, generator):
 		self.generator = generator
-		self.hull_revision = hull_revision
 		self.done = False
 		self.result = None
-		self.last_frame = None
-
-	def proved_prefix(self, grid):
-		return self.progress.get('selected_path', ()) if not self.done else ()
-
 
 	def step(self, budget):
 		if self.done:
@@ -2037,12 +1649,9 @@ class _TerrainSearch(object):
 		for _unused in range(max(1, int(budget))):
 			try:
 				value = next(self.generator)
-				self.steps += 1
 			except StopIteration:
 				self.done = True
 				self.result = ()
-				break
-			if self.progress.get('deferred'):
 				break
 			if value is not None:
 				self.done = True
@@ -2055,8 +1664,8 @@ class TerrainNavigator(object):
 	"""Shared strategic path cache plus per-bot path following and recovery."""
 
 	def __init__(self, ground_probe, obstacle_probe=None, bounds=None,
-			cell_size=18.0, baked_graph=None):
-		self.grid = TerrainGrid(ground_probe, obstacle_probe, bounds, cell_size,
+			baked_graph=None):
+		self.grid = TerrainGrid(ground_probe, obstacle_probe, bounds,
 		                        baked_graph=baked_graph)
 		self._boundary_actor = None
 		self.boundary_bodies = {}
@@ -2073,7 +1682,6 @@ class TerrainNavigator(object):
 		self.bot_direct_progress = {}
 		self.search_frame_time = None
 		self.housekeeping_time = None
-		self.search_next_key = None
 		self.search_credit = 0.0
 		self.search_frame_serial = 0
 		self.search_processed_frame = -1
@@ -2083,25 +1691,17 @@ class TerrainNavigator(object):
 		# A bounded search returns its best fully-probed partial path. This keeps a
 		# 29-bot room from waiting tens of seconds for 1600 expansions per job; the
 		# continuation search starts after the bot reaches that safe endpoint.
-		self.search_max_expansions = 128
-		if self.grid.prebaked:
-			self.search_max_expansions = 4096
+		self.search_max_expansions = 4096
 		self.search_completed = 0
 		self.search_failed = 0
 		self.search_now = 0.0
-		self.fallback_totals = {
-			'pending': 0, 'safe_direct': 0,
-			'safe_local': 0, 'reactive': 0}
-		self.fallback_recovered = 0
-		self.fallback_modes = {}
 		self._native_navigation = NativeNavigation.create(self.grid)
 
 	def close(self):
 		"""Cancel background work before this map or round loses ownership."""
 		self.boundary_bodies.clear()
 		self.boundary_edge_cache.clear()
-		if self._native_navigation is not None:
-			self._native_navigation.close()
+		self._native_navigation.close()
 		self.searches.clear()
 		self.search_times.clear()
 
@@ -2112,85 +1712,17 @@ class TerrainNavigator(object):
 			self.search_times.pop(key, None)
 			if job is not None:
 				jobs.append(job)
-		if self._native_navigation is not None:
-			self._native_navigation.cancel(jobs)
+		self._native_navigation.cancel(jobs)
 
-	def _set_fallback_mode(self, bot_id, mode):
-		if mode is None or mode == 'safe_direct':
-			# A real routed target ends the pending episode. A safe-local or
-			# reactive step taken *while* a search is still queued must not,
-			# or the hold grace would restart after every short step and the
-			# bot would creep instead of driving.
-			state = self.bot_states.get(int(bot_id))
-			if state is not None:
-				state.pop('pending_since', None)
-				self._clear_temporary_progress(state)
-		old_mode = self.fallback_modes.get(int(bot_id))
-		if old_mode == mode:
-			return
-		if old_mode is not None and mode is None:
-			self.fallback_recovered += 1
-		if mode is None:
-			self.fallback_modes.pop(int(bot_id), None)
-		else:
-			self.fallback_modes[int(bot_id)] = mode
-			self.fallback_totals[mode] = self.fallback_totals.get(mode, 0) + 1
-
-	def fallback_diagnostics(self, active_bot_ids=None, now=None):
-		if active_bot_ids is not None:
-			active_ids = set(int(value) for value in active_bot_ids)
-			for bot_id in list(self.fallback_modes):
-				if bot_id not in active_ids:
-					self.fallback_modes.pop(bot_id, None)
-		active = {
-			'pending': 0, 'safe_direct': 0,
-			'safe_local': 0, 'reactive': 0}
-		for mode in self.fallback_modes.values():
-			active[mode] = active.get(mode, 0) + 1
-		return {
-			'graph': {
-				'source': 'baked' if self.grid.prebaked else 'runtime',
-				'cell_mm': int(round(self.grid.cell_size * 1000.0)),
-				'nodes': (sum(1 for value in self.grid._baked_heights
-				              if value is not None) if self.grid.prebaked else 0),
-			},
-			'total': dict(self.fallback_totals),
-			'active': active,
-			'recovered': int(self.fallback_recovered),
-			'native': (self._native_navigation.snapshot()
-			           if self._native_navigation is not None else None),
-			'search': {
-				'pending': len(self.searches),
-				'completed': int(self.search_completed),
-				'failed': int(self.search_failed),
-				'oldest_ms': int(max(0.0, self.search_now -
-					min(self.search_times.values())) * 1000.0)
-					if self.search_times else 0,
-				'tick_age_ms': int(max(0.0, float(now) - self.search_now) * 1000.0)
-					if now is not None else 0,
-			},
-			'blocked_step_replans': sum(
-				int(state.get('blocked_step_replans', 0))
-				for state in self.bot_states.values()),
-			'macro_progress_replans': sum(
-				int(state.get('macro_progress_replans', 0))
-				for state in self.bot_states.values()) + sum(
-				int(state.get('replans', 0))
-				for state in self.bot_direct_progress.values()),
-		}
-
-	def invalidate_native_planning(self):
-		"""Cancel receipts/jobs whose collision evidence belongs to old geometry."""
-		self.grid.invalidate_native_review()
-		for state in self.bot_states.values():
-			self._clear_pending_prefix(state)
-		self.searches.clear()
-		self.search_times.clear()
-		self.paths.clear()
-		self.path_times.clear()
-		self.path_hull_revisions.clear()
-		self.path_native_refusals.clear()
-
+	def _end_pending_episode(self, bot_id):
+		# A real routed or safe direct target ends the pending episode. A
+		# safe-local or reactive step taken *while* a search is still queued
+		# must not, or the hold grace would restart after every short step
+		# and the bot would creep instead of driving.
+		state = self.bot_states.get(int(bot_id))
+		if state is not None:
+			state.pop('pending_since', None)
+			self._clear_temporary_progress(state)
 
 	@staticmethod
 	def _clear_temporary_progress(state):
@@ -2198,14 +1730,13 @@ class TerrainNavigator(object):
 		             'temporary_visited_order', 'temporary_stalled'):
 			state.pop(name, None)
 
-	def _temporary_path_repeats(self, state, path, start=0):
-		# Visited terrain is not forbidden. A proved prefix may retrace old
-		# intermediate legs whenever its remaining chain reaches new terrain;
-		# completed paths bypass this temporary-search check altogether.
+	def _temporary_path_repeats(self, state, path):
+		# Visited terrain is not forbidden: a stalled temporary episode refuses
+		# only a path whose every point lies in a cell it already visited.
+		# Completed paths bypass this temporary-search check altogether.
 		visited = state.get('temporary_visited_cells', ())
 		return bool(state.get('temporary_stalled') and path and
-			all(self.grid.cell_for(path[offset]) in visited
-				for offset in range(start, len(path))))
+			all(self.grid.cell_for(point) in visited for point in path))
 
 	@staticmethod
 	def _local_fallback_intent(goal, state):
@@ -2250,13 +1781,11 @@ class TerrainNavigator(object):
 				_distance_2d(current, target) > WAYPOINT_ARRIVAL_RADIUS and
 				not self._local_fallback_passed(current, target, state) and
 				not self._bot_edges_penalized(bot_id, current, target, now)):
-			revision = self.grid._native_proof_revision
 			proof = {}
 			clear = self.grid.dry_segment_clear(current, target, now, proof)
 			state['local_retained_proof'] = dict(at=float(now), target=tuple(target),
 				clear=bool(clear), proof=proof)
-			deferred = (revision != self.grid._native_proof_revision or
-				getattr(self.grid, '_proof_deferred', False))
+			deferred = self.grid._proof_deferred
 			if not clear and not deferred:
 				reason = 'unsafe'
 				state['local_target_end_reason'] = 'unsafe'
@@ -2457,7 +1986,7 @@ class TerrainNavigator(object):
 		# A consumed native-proved exit may lie in an eroded baked cell.
 		# Once the hull reaches supported graph terrain, replaying that old
 		# anchor can keep selecting its already consumed nearest graph point.
-		if self.grid.prebaked and self.grid._baked_cell_height(self.grid.cell_for(current)) is not None:
+		if self.grid._baked_cell_height(self.grid.cell_for(current)) is not None:
 			completed = state.get('local_completed_target')
 			if (completed is not None and
 					completed[1] == self._local_fallback_intent(goal, state) and
@@ -2479,11 +2008,11 @@ class TerrainNavigator(object):
 		return tuple(current)
 
 	def _new_local_fallback(self, bot_id, current, origin, goal, now,
-			avoid_points, state, eroded_reentry=False, consumed_once=False):
+			state, eroded_reentry=False, consumed_once=False):
 		exclusions = (state.get('temporary_visited_cells', ())
 		              if eroded_reentry and state.get('temporary_stalled') else ())
 		fallback = self.grid.safe_local_target(
-			origin, goal, now, avoid_points,
+			origin, goal, now,
 			1.0 if (int(bot_id) % 2) else -1.0,
 			self._active_planning_edge_penalties(bot_id, now),
 			0.0, diagnostic=state.setdefault('local_fallback', {}),
@@ -2506,14 +2035,14 @@ class TerrainNavigator(object):
 			if not consumed_once:
 				state.pop('local_completed_target', None)
 				result = self._new_local_fallback(bot_id, current, tuple(fallback),
-					goal, now, avoid_points, state, eroded_reentry, consumed_once=True)
+					goal, now, state, eroded_reentry, consumed_once=True)
 				state['local_selection']['consumed_anchor'] = consumed
 				return result
 			selection.update(outcome='already_arrived_candidate', selected=tuple(current),
 				consumed_anchor=consumed)
 			self._record_local_retry_refusal(state, current, goal, now)
 			return tuple(current)
-		if fallback is not None and self.grid.prebaked:
+		if fallback is not None:
 			cell = self.grid.cell_for(fallback)
 			selection['candidate_graph_height'] = self.grid._baked_cell_height(cell)
 			selection['candidate_graph_exits'] = [self.grid.point_for(row[3],row[4])
@@ -2527,7 +2056,7 @@ class TerrainNavigator(object):
 		connector_clear = True
 		connector = dict(reason='not_required', start=tuple(current), end=fallback)
 		selection['connector'] = connector
-		previous_refusal=getattr(self.grid,'_last_native_refusal',None)
+		previous_refusal=self.grid._last_native_refusal
 		if fallback is not None and origin != tuple(current):
 			if self._bot_edges_penalized(bot_id, current, fallback, now):
 				connector_clear = False
@@ -2536,24 +2065,23 @@ class TerrainNavigator(object):
 				proof = {}
 				connector_clear = bool(self.grid.dry_segment_clear(current, fallback, now, proof))
 				connector.update(reason=proof.get('egress_reason'), proof=proof)
-			if connector_clear and self.grid.prebaked:
+			if connector_clear:
 				# Centre-to-centre baked edge receipts cannot prove the diagonal
 				# from an off-centre hull still inside the arrival disk.
 				try:
-					revision = self.grid._native_proof_revision
 					blocked = self.grid._probe_obstacle(current, fallback, 2.15,
 						state.get('native_capability'))
-					connector_clear = not blocked and revision == self.grid._native_proof_revision
-					connector.update(reason=('native_revision_changed' if revision != self.grid._native_proof_revision
-						else 'native_deferred' if blocked == 'deferred' else 'native_obstacle' if blocked else 'clear'),
-						native_revision=revision, native_result=blocked)
+					connector_clear = not blocked
+					connector.update(reason=('native_deferred' if blocked == 'deferred'
+						else 'native_obstacle' if blocked else 'clear'),
+						native_result=blocked)
 				except Exception as error:
 					connector.update(reason='native_probe_exception', exception=type(error).__name__)
 					connector_clear = False
 		if not connector_clear:
-			selection.update(outcome='connector_rejected',selected=tuple(current),native_refusal=(dict(self.grid._last_native_refusal) if getattr(self.grid,'_last_native_refusal',None) is not previous_refusal and getattr(self.grid,'_last_native_refusal',None) else None))
-			deferred = (connector.get('reason') in ('native_revision_changed', 'native_deferred') or
-				getattr(self.grid, '_proof_deferred', False))
+			selection.update(outcome='connector_rejected',selected=tuple(current),native_refusal=(dict(self.grid._last_native_refusal) if self.grid._last_native_refusal is not previous_refusal and self.grid._last_native_refusal else None))
+			deferred = (connector.get('reason') == 'native_deferred' or
+				self.grid._proof_deferred)
 			selection['connector_deferred'] = bool(deferred)
 			if state.get('local_fallback_target') is not None:
 				self._local_target_event(state, now, 'connector_rejected', current=current,
@@ -2573,153 +2101,43 @@ class TerrainNavigator(object):
 		selection.update(outcome='selected' if fallback is not None else 'no_candidate',selected=fallback)
 		return fallback
 
-	@staticmethod
-	def _clear_pending_prefix(state):
-		if state.get('last_target') == state.get('pending_prefix_target'):
-			state.pop('last_target', None)
-		for name in ('pending_prefix', 'pending_prefix_search',
-		             'pending_prefix_intent', 'pending_prefix_index',
-		             'pending_prefix_revision', 'pending_prefix_target',
-		             'retired_prefix'):
-			state.pop(name, None)
+	def _pending_search_target(self, bot_id, current, goal, state, search_key):
+		"""Hold a hull displaced from the origin of its own pending search.
 
-	def _retire_pending_prefix(self, state):
-		# Losing a connector is not permission to replay this tree's old legs.
-		# Retain the issued boundary across the independent local escape. A
-		# completed route or a different search may still require a backtrack.
-		path = state.get('pending_prefix')
-		receipt = state.get('retired_prefix')
-		if receipt is None and path:
-			index = min(int(state.get('pending_prefix_index', 0)), len(path) - 1)
-			receipt = (state.get('pending_prefix_search'),
-				state.get('pending_prefix_intent'), tuple(path[index]))
-		self._clear_pending_prefix(state)
-		if receipt is not None:
-			state['retired_prefix'] = receipt
-
-	def _pending_search_target(self, bot_id, current, goal, now, state,
-			search_key, lookahead_distance):
-		"""Follow a selected dry route while its smoothing pass is pending.
-
-		Exploration itself exposes no path. Once the search connects to its
-		destination, keep any issued leg stable until arrival or a real veto.
-		Only the owner of the private search may consume its local connector.
+		A private search starts at the pose of the Bot that requested it. While
+		it is pending and the hull is more than two cells from that origin, the
+		Bot holds until the search completes. A shared route search starts at
+		its authored anchor and never holds a consuming Bot here.
 		"""
 		search = self.searches.get(search_key)
-		native_capability = state.get('native_capability')
 		intent = self._local_fallback_intent(goal, state)
-		retired = state.get('retired_prefix')
-		if retired is not None and (retired[0] is not search or retired[1] != intent):
-			state.pop('retired_prefix', None)
-			retired = None
-		if (state.get('pending_prefix_search') is not search or
-				state.get('pending_prefix_intent') != intent):
-			if retired is None:
-				self._clear_pending_prefix(state)
+		if (state.get('pending_search') is not search or
+				state.get('pending_search_intent') != intent):
+			self._forget_pending_search(state)
 		if (search is None or search.done or
 				self._path_owner(search_key[0]) != int(bot_id)):
-			# Shared route trees begin at the authored route anchor. Until they
-			# finish, an early prefix can still lie behind this consuming hull.
-			# Only the owner of a live-position search may drive its partial tree.
 			return None
 		origin = search.progress.get('start')
-		if (origin is not None and _distance_2d(current, origin) > self.grid.cell_size * 2.0 and
-				not search.progress.get('selected_path')):
-			# A young tree behind a displaced hull is not an issued return order.
+		if (origin is not None and
+				_distance_2d(current, origin) > self.grid.cell_size * 2.0):
 			state['navigation_status'] = 'pending'
 			state['target_is_terminal'] = False
 			return tuple(current)
-		path = state.get('pending_prefix')
-		index = int(state.get('pending_prefix_index', 0))
-		reached = bool(path and
-			_distance_2d(current, path[-1]) <= WAYPOINT_ARRIVAL_RADIUS)
-		if path is None or reached:
-			revision = search.progress.get('revision', 0)
-			if revision != state.get('pending_prefix_revision'):
-				candidate = search.proved_prefix(self.grid)
-				minimum_index = 0
-				if retired is not None:
-					if not candidate or retired[2] not in candidate:
-						return None
-					minimum_index = candidate.index(retired[2]) + 1
-					if minimum_index >= len(candidate):
-						return None
-				# A popped A* node is an explored branch, not a chosen route.
-				# At an issued tip, only extend its admitted parent chain. The
-				# next heap branch can join tens of metres behind the hull; using
-				# its nearest node sent Object 244 back across the slope. Keep
-				# this reached tip while the live search proves an onward leg or
-				# finishes a route (which may legitimately require a backtrack).
-				if not reached or (candidate and path[-1] in candidate):
-					path = candidate
-				state['pending_prefix_search'] = search
-				state['pending_prefix_intent'] = intent
-				state['pending_prefix_revision'] = revision
-				state['pending_prefix'] = path or None
-				if path:
-					index = max(minimum_index, self._path_entry_index(
-						bot_id, current, path, now))
-					if ((index == 0 and _distance_2d(current, path[0]) >
-							self.grid.cell_size * 2.0) or
-							(index == len(path) - 1 and _distance_2d(current, path[index]) >
-							 WAYPOINT_ARRIVAL_RADIUS)):
-						# Local motion may already have passed this young tree. A
-						# legal return segment is not a reason to revisit its root;
-						# wait for a proved onward leg near the actual hull instead.
-						state['pending_prefix'] = None
-						if state.get('last_target') in (path[0],
-								state.get('pending_prefix_target')):
-							state.pop('last_target', None)
-						return None
-			if not path:
-				return None
-		if self._temporary_path_repeats(state, path, index):
-			# Keep the healthy search and its frame budget. A later prefix with
-			# an onward leg can replace this exhausted local excursion immediately.
-			state['pending_prefix'] = None
-			if state.get('last_target') == state.get('pending_prefix_target'):
-				state.pop('last_target', None)
-			return None
-		# A pending search has not selected a complete ford route. Its prefix
-		# may use only dry edges; full A* completion owns shallow-water grants.
-		connector_clear = (False if self._bot_edges_penalized(
-			bot_id, current, path[index], now) else
-			self.grid.dry_segment_clear(current, path[index], now))
-		if connector_clear is None:
-			return tuple(current)
-		if not connector_clear:
-			state['pending_prefix_index'] = index
-			self._retire_pending_prefix(state)
-			return None
-		while (index + 1 < len(path) and
-				_distance_2d(current, path[index]) <= WAYPOINT_ARRIVAL_RADIUS and
-				self._planned_next_segment_clear(
-					current, path, index, now, bot_id)):
-			index += 1
-		index = self._lookahead_index(
-			current, path, index, search_key[0], now, lookahead_distance, bot_id)
-		target = tuple(path[index])
-		if (index + 1 < len(path) and
-				_distance_2d(current, target) <= WAYPOINT_ARRIVAL_RADIUS):
-			# The next edge can become inadmissible after A* proved this prefix,
-			# or be unreachable from the hull's realised arrival offset. Issuing
-			# the reached point again makes the adapter wait forever and prevents
-			# the fully checked local fallback below from finding another exit.
-			# Retire only this consumer's prefix, retaining the healthy search.
-			state['pending_prefix_index'] = index
-			self._retire_pending_prefix(state)
-			return None
-		state['pending_prefix_index'] = index
-		state['pending_prefix_target'] = target
-		self._remember_local_fallback(target, goal, state, current, now)
-		state.pop('retired_prefix', None)
-		state['last_target'] = target
-		state['local_fallback_episode'] = intent
-		state.pop('controlled_shallow_target', None)
-		state['navigation_status'] = 'pending'
-		state['target_is_terminal'] = False
-		self._set_fallback_mode(bot_id, 'pending')
-		return target
+		# Macro progress counts a newly observed pending search as a path
+		# change.
+		state['pending_search'] = search
+		state['pending_search_intent'] = intent
+		return None
+
+	@staticmethod
+	def _forget_pending_search(state):
+		state.pop('pending_search', None)
+		state.pop('pending_search_intent', None)
+
+	def _forget_pending_searches(self, search):
+		for state in self.bot_states.values():
+			if state.get('pending_search') is search:
+				self._forget_pending_search(state)
 
 	def _path_entry_index(self, bot_id, current, path, now):
 		"""Attach to the forward end of the occupied leg, not its old vertex."""
@@ -2770,9 +2188,9 @@ class TerrainNavigator(object):
 		return best
 
 	@observed('nav.fallback')
-	def _safe_fallback_target(self, bot_id, current, goal, now, avoid_points, state):
+	def _safe_fallback_target(self, bot_id, current, goal, now, state):
 		completed = state.get('local_completed_target')
-		eroded_reentry = bool(self.grid.prebaked and completed is not None and
+		eroded_reentry = bool(completed is not None and
 			completed[1] == self._local_fallback_intent(goal, state) and
 			self.grid._baked_cell_height(self.grid.cell_for(completed[0])) is None and
 			self.grid._baked_cell_height(self.grid.cell_for(current)) is not None)
@@ -2786,17 +2204,19 @@ class TerrainNavigator(object):
 			state['local_selection'].update(outcome='retained',selected=retained)
 			return retained
 		return self._new_local_fallback(bot_id, current, origin, goal, now,
-			avoid_points, state, eroded_reentry=eroded_reentry)
+			state, eroded_reentry=eroded_reentry)
 
-	def _fallback_target(self, bot_id, current, goal, now, avoid_points, state,
+	def _fallback_target(self, bot_id, current, goal, now, state,
 			allow_safe_local=True):
 		"""Keep moving without treating an unproved long segment as drivable.
 
+		This is the rule when no routed target exists, not a replacement for one.
 		A fully probed short waypoint is preferred after a conclusive A* failure.
 		If none exists (or the search is merely pending), an unvetoed strategic goal
-		remains steering intent for LocalDriver. A Bot's own reported edge veto must
-		hold instead: LocalDriver can otherwise drive the long goal straight back
-		through the rejected edge before the next planner result arrives.
+		remains steering intent, and LocalDriver probes every heading it takes. A
+		Bot's own reported edge veto must hold instead: LocalDriver can otherwise
+		drive the long goal straight back through the rejected edge before the
+		next planner result arrives.
 		"""
 		# A fallback replaces the route decision, not the ford the planner already
 		# selected. Drop that ford only once it stops being a reachable safe edge.
@@ -2810,7 +2230,7 @@ class TerrainNavigator(object):
 			state.pop('controlled_shallow_target', None)
 		if allow_safe_local:
 			fallback = self._safe_fallback_target(
-				bot_id, current, goal, now, avoid_points, state)
+				bot_id, current, goal, now, state)
 			if fallback is not None:
 				state['last_target'] = tuple(fallback)
 				state['navigation_status'] = ('pending' if
@@ -2818,23 +2238,20 @@ class TerrainNavigator(object):
 					_distance_2d(current, goal) > WAYPOINT_ARRIVAL_RADIUS else 'safe')
 				state['target_is_terminal'] = bool(
 					_distance_2d(fallback, goal) <= WAYPOINT_ARRIVAL_RADIUS)
-				self._set_fallback_mode(bot_id, 'safe_local')
 				return tuple(fallback)
 		if self._bot_edges_penalized(bot_id, current, goal, now):
 			state['last_target'] = tuple(current)
 			state['navigation_status'] = 'blocked'
 			state['target_is_terminal'] = False
-			self._set_fallback_mode(bot_id, 'reactive')
 			return tuple(current)
 		state['last_target'] = tuple(goal)
 		state['navigation_status'] = 'blocked'
 		state['target_is_terminal'] = False
-		self._set_fallback_mode(bot_id, 'reactive')
 		return tuple(goal)
 
 	@observed('nav.pending')
 	def _pending_target(self, bot_id, current, goal, now, state,
-			avoid_points=None, allow_last_target=True,
+			allow_last_target=True,
 			immediate_safe_local=False):
 		"""Continue a proved local edge, else make bounded probed progress.
 
@@ -2851,9 +2268,10 @@ class TerrainNavigator(object):
 		search_key = state.get('path_key')
 		if search_key not in self.searches:
 			search_key = state.get('request_key')
-		prefix = self._pending_search_target(bot_id, current, goal, now, state, search_key, None)
-		if prefix is not None:
-			return prefix
+		held = self._pending_search_target(
+			bot_id, current, goal, state, search_key)
+		if held is not None:
+			return held
 		last_target = state.get('last_target')
 		if allow_last_target and last_target is not None:
 			last_target = tuple(last_target)
@@ -2869,7 +2287,6 @@ class TerrainNavigator(object):
 					WAYPOINT_ARRIVAL_RADIUS):
 				state['navigation_status'] = 'pending'
 				state['target_is_terminal'] = False
-				self._set_fallback_mode(bot_id, 'pending')
 				return last_target
 		started = state.get('pending_since')
 		if started is None:
@@ -2879,17 +2296,15 @@ class TerrainNavigator(object):
 				(immediate_safe_local or
 				 float(now) - float(started) >= PENDING_PROGRESS_SECONDS)):
 			fallback = self._safe_fallback_target(
-				bot_id, current, goal, now, avoid_points, state)
+				bot_id, current, goal, now, state)
 			if fallback is not None:
 				state['last_target'] = tuple(fallback)
 				state['navigation_status'] = 'pending'
 				state['target_is_terminal'] = False
-				self._set_fallback_mode(bot_id, 'safe_local')
 				return tuple(fallback)
 		state['last_target'] = tuple(current)
 		state['navigation_status'] = 'pending'
 		state['target_is_terminal'] = False
-		self._set_fallback_mode(bot_id, 'pending')
 		return tuple(current)
 
 	@staticmethod
@@ -2914,8 +2329,7 @@ class TerrainNavigator(object):
 			tuple(target) if target is not None else None)
 		state['macro_progress_path_key'] = state.get('path_key')
 		state['macro_progress_index'] = int(state.get('index', 0))
-		state['macro_progress_prefix_search'] = state.get('pending_prefix_search')
-		state['macro_progress_prefix_index'] = state.get('pending_prefix_index')
+		state['macro_progress_search'] = state.get('pending_search')
 
 	def observe_direct_target(self, bot_id, current, goal, path_key, now,
 			movement_intent=True):
@@ -2971,7 +2385,7 @@ class TerrainNavigator(object):
 				MACRO_STALL_SECONDS):
 			return None
 		escape = self.grid.safe_local_target(
-			current, goal, now, None,
+			current, goal, now,
 			1.0 if (bot_id % 2) else -1.0,
 			self._active_planning_edge_penalties(bot_id, now),
 			FIRST_CANDIDATE_OFFSET, diagnostic=state.setdefault('local_fallback', {}),
@@ -2990,7 +2404,7 @@ class TerrainNavigator(object):
 	def _start_macro_replan(self, bot_id, state, current, target, now):
 		"""Reroute one bot without changing shared terrain or hazard state."""
 		escape = self.grid.safe_local_target(
-			current, target, now, None,
+			current, target, now,
 			1.0 if (int(bot_id) % 2) else -1.0,
 			self._active_planning_edge_penalties(bot_id, now),
 			FIRST_CANDIDATE_OFFSET, diagnostic=state.setdefault('local_fallback', {}),
@@ -3109,10 +2523,10 @@ class TerrainNavigator(object):
 		if fallback:
 			if target is not None:
 				self._observe_path_frontier(state,current,target,goal,now)
-			# A retry's new tree and each two-metre fallback are still the same
+			# A retry's new search and each two-metre fallback are still the same
 			# unfinished route. Count actual entry into new terrain, including a
-			# necessary retreat, rather than renew the deadline when A* changes
-			# its tip or a short waypoint is reached inside the same local loop.
+			# necessary retreat, rather than renew the deadline when a short
+			# waypoint is reached inside the same local loop.
 			visited = state.setdefault('temporary_visited_cells', set())
 			order = state.setdefault('temporary_visited_order', deque())
 			cell = self.grid.cell_for(current)
@@ -3163,9 +2577,8 @@ class TerrainNavigator(object):
 			state.get('macro_progress_path_key') != state.get('path_key') or
 			int(state.get('macro_progress_index', 0)) !=
 			int(state.get('index', 0)) or
-			state.get('macro_progress_prefix_search') is not
-			state.get('pending_prefix_search') or
-			state.get('macro_progress_prefix_index') != state.get('pending_prefix_index'))
+			state.get('macro_progress_search') is not
+			state.get('pending_search'))
 		if (tracked_target is None or path_changed or
 				state.get('macro_progress_kind', 'path') != kind or
 				_distance_2d(tracked_target, target) >
@@ -3204,19 +2617,18 @@ class TerrainNavigator(object):
 		for key, search in self.searches.items():
 			if key != request and self._path_owner(key[0]) != int(bot_id):
 				continue
-			native_pending = hasattr(search, 'job_id') and not search.done
+			native_pending = not search.done
 			searches.append({
 				'key': key,
 				'start': getattr(search, 'progress', {}).get('start'),
 				'goal': getattr(search, 'progress', {}).get('goal'),
-				'expanded': None if native_pending else int(getattr(search, 'progress', {}).get('revision', 0)),
 				'progress_known': not native_pending,
-				'last_step_basis': 'completion_receipt' if hasattr(search, 'job_id') else 'python_step',
+				'last_step_basis': 'completion_receipt',
 				'query_service': dict((name, getattr(search,'progress',{}).get(name))
 					for name in ('query_received','query_answered','query_deferred','last_query_at','last_answer_at')),
 				'submitted_at': getattr(search, 'submitted_at', self.search_times.get(key)),
-				'backend': 'native' if hasattr(search, 'job_id') else 'python',
-				'progress_accounting': 'completion_only' if hasattr(search, 'job_id') else 'per_expansion',
+				'backend': 'native',
+				'progress_accounting': 'completion_only',
 				'status': getattr(search, 'status', 'done' if search.done else 'pending'),
 				'native_job_id': getattr(search, 'job_id', None),
 				'waiting_queries': list(getattr(native, 'queries', {}).get(
@@ -3232,8 +2644,6 @@ class TerrainNavigator(object):
 					if search.last_frame is not None else None),
 			})
 		cell = self.grid.cell_for(current)
-		prefix = state.get('pending_prefix') or ()
-		prefix_index = int(state.get('pending_prefix_index', 0))
 		return {
 			'sampled_at': float(now),
 			'native_context': getattr(native, 'context', None),
@@ -3273,13 +2683,6 @@ class TerrainNavigator(object):
 				state['pending_since']) * 1000.0)
 				if state.get('pending_since') is not None else 0),
 			'searches': sorted(searches, key=lambda item: repr(item['key'])),
-			'pending_prefix_start': (state['pending_prefix'][0]
-				if state.get('pending_prefix') else None),
-			'pending_prefix_target': state.get('pending_prefix_target'),
-			'pending_prefix_index': prefix_index,
-			'pending_prefix_length': len(prefix),
-			'pending_prefix_near_target': prefix[
-				max(0, prefix_index):max(0, prefix_index) + 3],
 			'macro_progress_age_ms': int(max(0.0, float(now) -
 				float(state.get('macro_progress_at', now))) * 1000.0),
 			'macro_progress_kind': state.get('macro_progress_kind'),
@@ -3287,13 +2690,13 @@ class TerrainNavigator(object):
 			'macro_progress_replans': int(state.get('macro_progress_replans', 0)),
 			'native_capability': (state['native_capability'][0]
 				if state.get('native_capability') is not None else None),
-			'path_native_refusal': getattr(self, 'path_native_refusals', {}).get(state.get('path_key')),
+			'path_native_refusal': self.path_native_refusals.get(state.get('path_key')),
 			'native_review_cells': len(self.grid._native_review_cells),
-			'native_proof': dict(getattr(self.grid, '_native_review_receipt', {}) or {}),
+			'native_proof': dict(self.grid._native_review_receipt or {}),
 		}
 
 	def _stationary_ingress_escape(self, bot_id, state, current, goal, now,
-			movement_intent, avoid_points):
+			movement_intent):
 		"""Keep physical no-progress evidence across path and combat replans.
 
 		An erased starting cell can repeatedly snap A* to the same nearby entry.
@@ -3304,8 +2707,7 @@ class TerrainNavigator(object):
 		# This episode repairs entry from an erased cell. On ordinary supported
 		# ground the macro progress monitor already owns the same stall; running
 		# both creates competing temporary goals at the same deadline.
-		if (self.grid.prebaked and
-				self.grid._baked_cell_height(self.grid.cell_for(current)) is not None and
+		if (self.grid._baked_cell_height(self.grid.cell_for(current)) is not None and
 				not state.get('ingress_escape')):
 			state.pop('ingress_progress', None)
 			return None
@@ -3333,7 +2735,7 @@ class TerrainNavigator(object):
 		attempt = int(state.get('ingress_replans', 0)) + 1
 		state['ingress_replans'] = attempt
 		target = self.grid.safe_local_target(
-			current, goal, now, avoid_points,
+			current, goal, now,
 			1.0 if (int(bot_id) + attempt) % 2 else -1.0,
 			self._active_planning_edge_penalties(bot_id, now),
 			FIRST_CANDIDATE_OFFSET, diagnostic=state.setdefault('local_fallback', {}),
@@ -3389,7 +2791,7 @@ class TerrainNavigator(object):
 		"""Publish actual actor dimensions; do not erode the shared terrain grid."""
 		grid = self.grid
 		bounds = grid.bounds
-		if not grid.prebaked or not arena_boundary.valid(bounds):
+		if not arena_boundary.valid(bounds):
 			return
 		shape = (float(half_length),float(half_width))
 		key = (tuple(bounds),shape)
@@ -3550,7 +2952,7 @@ class TerrainNavigator(object):
 				self.path_native_refusals.pop(key, None)
 		# In-flight searches may have already admitted edges through that wall.
 		for search in self.searches.values():
-			self._retire_pending_prefixes(search)
+			self._forget_pending_searches(search)
 		self._cancel_searches(list(self.searches))
 		return True
 
@@ -3581,20 +2983,13 @@ class TerrainNavigator(object):
 			self.path_hull_revisions.pop(key, None)
 			self.path_native_refusals.pop(key, None)
 
-	def _retire_pending_prefixes(self, search):
-		for state in self.bot_states.values():
-			if state.get('pending_prefix_search') is search:
-				self._clear_pending_prefix(state)
-
-
 	def _finish_search(self, key, search, now):
-		# A native callback may retire or replace this job while it is stepping.
+		# A native callback may retire or replace this job before it finishes.
+		self._forget_pending_searches(search)
 		if self.searches.get(key) is not search:
-			self._retire_pending_prefixes(search)
 			return
-		self._retire_pending_prefixes(search)
 		path = search.result or ()
-		self.path_native_refusals[key] = dict(search.progress.get("native_refusal") or {},
+		self.path_native_refusals[key] = dict(
 			start=search.progress.get("start"), goal=search.progress.get("goal"),
 			steps=search.steps, result="path" if path else "no_path")
 		self.searches.pop(key, None)
@@ -3741,7 +3136,6 @@ class TerrainNavigator(object):
 				self.path_hull_revisions.pop(key, None)
 				self.path_native_refusals.pop(key, None)
 		self.bot_direct_progress.pop(bot_id, None)
-		self.fallback_modes.pop(bot_id, None)
 		state = self.bot_states.get(bot_id)
 		if state is None:
 			return False
@@ -3780,11 +3174,11 @@ class TerrainNavigator(object):
 			if (owned and key != keep_key and
 					(kind is None or path_key[0] == kind)):
 				combat_count('nav_search_superseded')
-				self._retire_pending_prefixes(self.searches.get(key))
+				self._forget_pending_searches(self.searches.get(key))
 				self._cancel_searches((key,))
 
 	def _accrue_search_credit(self, elapsed):
-		"""Earn elapsed credit and size this frame's expansion ceiling from it."""
+		"""Earn elapsed credit and size this frame's engine-query budget from it."""
 		self.search_credit = min(
 			MAX_SEARCH_CREDIT,
 			self.search_credit +
@@ -3794,12 +3188,11 @@ class TerrainNavigator(object):
 			max(MAX_SEARCH_EXPANSIONS_PER_FRAME, int(self.search_credit)))
 
 	def begin_frame(self, elapsed):
-		"""Accrue deterministic A* work once for one render callback.
+		"""Accrue this render callback's engine-query budget once.
 
-		Search progress is paid with simulation elapsed rather than CPU wall time,
-		so a given elapsed interval buys the same expansions at any frame rate.
-		Credit is retained across frames up to a bounded catch-up reserve, and the
-		rotating queue below preserves fairness between jobs.
+		The budget is paid with simulation elapsed rather than CPU wall time, so
+		a given elapsed interval buys the same budget at any frame rate. Credit is
+		retained across frames up to a bounded catch-up reserve.
 		"""
 		self.search_frame_serial += 1
 		self.search_frame_open = True
@@ -3831,14 +3224,10 @@ class TerrainNavigator(object):
 
 	@observed('nav.search_batch')
 	def _advance_searches(self, now):
-		"""Give every pending A* task a deterministic fair frame share.
+		"""Drain finished native searches once per frame.
 
-		The old on-demand scheduler handed the whole frame budget to whichever bots
-		were updated first. With a 29-bot room, later join searches could therefore
-		remain pending forever. This rotating queue gives every task one expansion
-		before any task receives a second, and remembers the next task across frames.
-		No branch reads CPU time, so identical elapsed/input produces identical
-		paths on fast and slow machines.
+		The searches expand on native worker threads. This frame's budget bounds
+		the engine queries they may ask on the main thread.
 		"""
 		self.search_now = float(now)
 		if not self.search_frame_open:
@@ -3848,47 +3237,10 @@ class TerrainNavigator(object):
 			return
 		self.search_processed_frame = self.search_frame_serial
 		self.search_frame_time = float(now)
-		if self._native_navigation is not None:
-			self._native_navigation.advance(now, self.search_frame_budget)
-			for key, search in list(self.searches.items()):
-				if search.done:
-					self._finish_search(key, search, now)
-			self._trim_cache(now)
-			return
-		keys = sorted(self.searches, key=lambda value: repr(value))
-		if not keys:
-			self.search_next_key = None
-			return
-		if self.search_next_key in keys:
-			start = keys.index(self.search_next_key)
-			queue = keys[start:] + keys[:start]
-		else:
-			queue = keys
-		budget = min(
-			max(0, int(self.search_credit)),
-			max(0, int(self.search_frame_budget)))
-		processed = 0
-		combat_count('nav_batch_pending_jobs', len(queue))
-		while budget > 0 and queue:
-			key = queue.pop(0)
-			search = self.searches.get(key)
-			if search is None:
-				continue
-			search.step(1)
-			search.last_frame = float(now)
-			budget -= 1
-			processed += 1
+		self._native_navigation.advance(now, self.search_frame_budget)
+		for key, search in list(self.searches.items()):
 			if search.done:
 				self._finish_search(key, search, now)
-			elif not search.progress.get('deferred'):
-				queue.append(key)
-		self.search_credit = max(0.0, self.search_credit - processed)
-		self.search_frame_budget = max(
-			0, int(self.search_frame_budget) - processed)
-		self.search_next_key = queue[0] if queue else None
-		combat_count('nav_search_steps', processed)
-		if queue and budget <= 0:
-			combat_count('nav_batch_budget_exhausted')
 		self._trim_cache(now)
 
 	def tick(self, now):
@@ -3902,10 +3254,9 @@ class TerrainNavigator(object):
 				self._active_bot_edge_penalties(bot_id, now)
 			for bot_id in list(self.bot_macro_edges):
 				self._active_macro_edge_penalties(bot_id, now)
-			self.grid.trim_caches()
 
 	@observed('nav.path')
-	def _path(self, path_key, start, goal, now, avoid_points, native_capability=None):
+	def _path(self, path_key, start, goal, now, native_capability=None):
 		key = self._cache_key(path_key, goal)
 		owner = self._path_owner(path_key)
 		if owner is None and self._boundary_actor in self.boundary_bodies:
@@ -3966,7 +3317,6 @@ class TerrainNavigator(object):
 				del self.paths[key]
 				self.path_times.pop(key, None)
 				self.path_hull_revisions.pop(key, None)
-				self.grid.clear_negative_cache()
 		search = self.searches.get(key)
 		if search is None:
 			edge_penalties = self._active_planning_edge_penalties(owner, now)
@@ -3993,11 +3343,8 @@ class TerrainNavigator(object):
 			# 28 peers made every expansion scan transient positions, permanently baked
 			# traffic into shared paths, and multiplied probe cost. LocalDriver handles
 			# moving OBBs every frame; A* only owns static terrain and remembered edges.
-			begin_plan = (self._native_navigation.submit
-			              if self._native_navigation is not None else
-			              self.grid.begin_plan)
-			search = begin_plan(
-				start, goal, avoid_points=None,
+			search = self._native_navigation.submit(
+				start, goal,
 				max_expansions=self.search_max_expansions, now=now,
 				prefer_clearance=self._prefers_baked_clearance(path_key),
 				edge_penalties=edge_penalties,
@@ -4015,8 +3362,9 @@ class TerrainNavigator(object):
 			return key, self.paths[key]
 		if not search.done:
 			return key, None
-		# _advance_searches normally caches completed jobs. This branch only covers
-		# a test double or an externally completed task.
+		# _advance_searches normally caches completed jobs. A search context that
+		# could not open ends a job at submission; once this frame's batch has
+		# run, that job is cached here.
 		self._finish_search(key, search, now)
 		return key, self.paths.get(key)
 
@@ -4034,7 +3382,6 @@ class TerrainNavigator(object):
 			target=tuple(path[candidate]) if candidate < len(path) else None,
 			corner_distance=_distance_2d(current, path[index]) if index < len(path) else None,
 			driver_arrival_radius=WAYPOINT_ARRIVAL_RADIUS,
-			native_revision=self.grid._native_proof_revision,
 			proof_deferred=self.grid._proof_deferred)
 		if detail is not None:
 			row['corridor'] = detail
@@ -4053,7 +3400,6 @@ class TerrainNavigator(object):
 			return False
 		known = any(row.get('index') == index and row.get('candidate') == index + 1 and
 			row.get('clear') is False and not row.get('proof_deferred') and
-			row.get('native_revision') == self.grid._native_proof_revision and
 			row.get('reason') in ('segment_blocked', 'dry_segment_blocked') and
 			(row.get('corridor') or {}).get('static_hull_crossing') is True and
 			(row.get('corridor') or {}).get('static_hull_revision') == self.grid.static_hull_revision
@@ -4191,10 +3537,9 @@ class TerrainNavigator(object):
 		# Arrival consumed this exact path vertex, but did not prove its outgoing
 		# edge. A local detour must not renew the same incoming leg. Either prove
 		# the forward connector from the realised pose or plan a private route.
-		revision = self.grid._native_proof_revision
 		self.grid._proof_deferred = False
 		clear = self._planned_next_segment_clear(current, path, index, now, bot_id)
-		if revision != self.grid._native_proof_revision or self.grid._proof_deferred:
+		if self.grid._proof_deferred:
 			state['navigation_status'] = 'pending'
 			state['target_is_terminal'] = False
 			return None
@@ -4246,7 +3591,7 @@ class TerrainNavigator(object):
 		"""
 		state = self.bot_states.get(int(bot_id))
 		grid = self.grid
-		if state is None or not grid.prebaked:
+		if state is None:
 			return selected
 		owner = state.get('runtime_target_owner') or {}
 		own_selected = (owner.get('kind') == 'narrow_passage' and
@@ -4321,13 +3666,12 @@ class TerrainNavigator(object):
 				receipt['outcome'] = 'private_or_static_refusal'
 				return selected
 			evidence = {}
-			revision = grid._native_proof_revision
 			if grid._proof_deferred:
 				receipt['outcome'] = 'proof_deferred'
 				return selected
 			clear = grid.dry_segment_clear(current,candidate,now,evidence)
 			receipt['proof'] = evidence
-			if revision != grid._native_proof_revision or grid._proof_deferred:
+			if grid._proof_deferred:
 				receipt['outcome'] = 'proof_deferred'
 				return selected
 			if not clear:
@@ -4342,7 +3686,7 @@ class TerrainNavigator(object):
 		return candidate
 
 	def _next_target_with_boundary(self, bot_id, current, goal, path_key, now,
-			anchor=None, avoid_points=None, lookahead_distance=None,
+			anchor=None, lookahead_distance=None,
 			movement_intent=True, native_capability=None):
 		"""Return a terrain-safe local target, holding if no safe path is ready."""
 		self.grid._validate_planning_policy(native_capability)
@@ -4383,12 +3727,11 @@ class TerrainNavigator(object):
 			state.pop('last_target', None)
 			self._reset_macro_progress(state, current, None, now)
 		ingress = self._stationary_ingress_escape(
-			bot_id, state, current, goal, now, movement_intent, avoid_points)
+			bot_id, state, current, goal, now, movement_intent)
 		if ingress is not None:
 			state['last_target'] = ingress
 			state['navigation_status'] = 'safe'
 			state['target_is_terminal'] = False
-			self._set_fallback_mode(bot_id, 'safe_local')
 			return ingress
 		path_identity = tuple(path_key)
 		planned_goal = state.get('planned_goal')
@@ -4474,10 +3817,9 @@ class TerrainNavigator(object):
 		elif not request_changed:
 			issued = state.get('last_target')
 			if issued is not None and self.paths.get(state.get('path_key')):
-				revision = self.grid._native_proof_revision
 				self.grid._proof_deferred = False
 				self.grid.segment_clear(current, issued)
-				if revision != self.grid._native_proof_revision or self.grid._proof_deferred:
+				if self.grid._proof_deferred:
 					state['navigation_status'] = 'pending'
 					state['target_is_terminal'] = False
 					return tuple(current)
@@ -4507,7 +3849,7 @@ class TerrainNavigator(object):
 				state['last_target'] = escape
 				state['navigation_status'] = 'safe'
 				state['target_is_terminal'] = False
-				self._set_fallback_mode(bot_id, None)
+				self._end_pending_episode(bot_id)
 				return escape
 			self._finish_macro_replan(bot_id, state)
 			self._reset_macro_progress(
@@ -4544,8 +3886,7 @@ class TerrainNavigator(object):
 				tuple(path_key))
 			plan_start = tuple(state.get('recovery_start') or current)
 		previous_path = self.paths.get(state.get('path_key'))
-		key, path = self._path(effective_key, plan_start, goal, now,
-		                       None)
+		key, path = self._path(effective_key, plan_start, goal, now)
 		if path is None:
 			if (self.grid.dry_segment_clear(current, goal, now) and
 					not self._bot_edges_penalized(
@@ -4555,10 +3896,10 @@ class TerrainNavigator(object):
 				state['navigation_status'] = 'safe'
 				state.pop('path_endpoint_refusal', None)
 				state['target_is_terminal'] = True
-				self._set_fallback_mode(bot_id, 'safe_direct')
+				self._end_pending_episode(bot_id)
 				return tuple(goal)
 			return self._pending_target(
-				bot_id, current, goal, now, state, avoid_points,
+				bot_id, current, goal, now, state,
 				allow_pending_last_target, request_transition or failed_retry)
 		if not path:
 			if (self.grid.dry_segment_clear(current, goal, now) and
@@ -4569,11 +3910,11 @@ class TerrainNavigator(object):
 				state['navigation_status'] = 'safe'
 				state.pop('path_endpoint_refusal', None)
 				state['target_is_terminal'] = True
-				self._set_fallback_mode(bot_id, 'safe_direct')
+				self._end_pending_episode(bot_id)
 				return tuple(goal)
 			state['path_key'] = key
 			return self._fallback_target(
-				bot_id, current, goal, now, avoid_points, state, True)
+				bot_id, current, goal, now, state, True)
 		active_key = state.get('path_key')
 		if active_key is not None and active_key != key:
 			active_path = self.paths.get(active_key)
@@ -4639,10 +3980,10 @@ class TerrainNavigator(object):
 					 selected_target)) or
 				not self.grid.segment_clear(current, path[index])):
 			join_key = ('join', bot_id, self.grid.cell_for(current)) + tuple(path_key)
-			key, joined_path = self._path(join_key, current, goal, now, avoid_points)
+			key, joined_path = self._path(join_key, current, goal, now)
 			if joined_path is None:
 				return self._pending_target(
-					bot_id, current, goal, now, state, avoid_points,
+					bot_id, current, goal, now, state,
 					allow_pending_last_target, request_transition)
 			if not joined_path:
 				# The cached strategic path is unusable from this hull's actual
@@ -4651,7 +3992,7 @@ class TerrainNavigator(object):
 				# safe candidate exists, remain stopped and retry.
 				state['path_key'] = key
 				return self._fallback_target(
-					bot_id, current, goal, now, avoid_points, state, True)
+					bot_id, current, goal, now, state, True)
 			path = joined_path
 			state['path_key'] = key
 			state['index'] = 0
@@ -4678,7 +4019,7 @@ class TerrainNavigator(object):
 			continue_key = (('continue', bot_id, self.grid.cell_for(current)) +
 			                tuple(path_key))
 			next_key, continued = self._path(
-				continue_key, current, goal, now, avoid_points)
+				continue_key, current, goal, now)
 			if continued:
 				if (_distance_2d(current, continued[-1]) <= WAYPOINT_ARRIVAL_RADIUS and
 						_distance_2d(continued[-1], goal) > WAYPOINT_ARRIVAL_RADIUS):
@@ -4688,7 +4029,7 @@ class TerrainNavigator(object):
 						endpoint=tuple(continued[-1]),goal=tuple(goal),reason='no_onward_leg')
 					self._record_local_retry_refusal(state, current, goal, now)
 					return self._fallback_target(bot_id, current, goal, now,
-						avoid_points, state, False)
+						state, False)
 				path = continued
 				state.pop('path_endpoint_refusal', None)
 				state['path_key'] = next_key
@@ -4711,14 +4052,14 @@ class TerrainNavigator(object):
 				state['navigation_status'] = 'safe'
 				state['target_is_terminal'] = bool(
 					_distance_2d(selected, goal) <= WAYPOINT_ARRIVAL_RADIUS)
-				self._set_fallback_mode(bot_id, None)
+				self._end_pending_episode(bot_id)
 				return selected
 			if continued is None:
 				return self._pending_target(
-					bot_id, current, goal, now, state, avoid_points,
+					bot_id, current, goal, now, state,
 					allow_pending_last_target, request_transition)
 			return self._fallback_target(
-				bot_id, current, goal, now, avoid_points, state, True)
+				bot_id, current, goal, now, state, True)
 		selected = tuple(path[lookahead])
 		# A refusal is a receipt for the current exhausted endpoint, not a
 		# permanent property of this vehicle after a successful onward plan.
@@ -4730,7 +4071,7 @@ class TerrainNavigator(object):
 				endpoint=selected,goal=tuple(goal),reason='incomplete_endpoint')
 			self._record_local_retry_refusal(state, current, goal, now)
 			return self._fallback_target(bot_id, current, goal, now,
-				avoid_points, state, False)
+				state, False)
 		if (_distance_2d(current, selected) <= WAYPOINT_ARRIVAL_RADIUS and
 				_distance_2d(current, goal) > 15.0):
 			state['index'] = lookahead
@@ -4741,7 +4082,7 @@ class TerrainNavigator(object):
 			# A cached path whose first usable edge has become blocked must not park
 			# the hull on its own position until the four-second stall timer fires.
 			return self._fallback_target(
-				bot_id, current, goal, now, avoid_points, state, True)
+				bot_id, current, goal, now, state, True)
 		state['index'] = lookahead
 		state['last_target'] = selected
 		if self.grid.segment_has_baked_hazard(
@@ -4752,7 +4093,7 @@ class TerrainNavigator(object):
 		state['navigation_status'] = 'safe'
 		state['target_is_terminal'] = bool(
 			_distance_2d(selected, goal) <= WAYPOINT_ARRIVAL_RADIUS)
-		self._set_fallback_mode(bot_id, None)
+		self._end_pending_episode(bot_id)
 		return selected
 
 	def target_is_terminal(self, bot_id):
@@ -4840,11 +4181,3 @@ class TerrainNavigator(object):
 			closing > CONTROLLED_SHALLOW_COMMIT_CLOSING and
 			self._controlled_shallow_corridor_matches(
 				current, target, travel_yaw))
-
-	@staticmethod
-	def navigation_paused(current, requested_goal, selected_target,
-			minimum_request_distance=15.0,
-			hold_radius=WAYPOINT_ARRIVAL_RADIUS):
-		"""True when pathfinding intentionally returned the current position."""
-		return (_distance_2d(current, requested_goal) > float(minimum_request_distance) and
-		        _distance_2d(current, selected_target) <= float(hold_radius))

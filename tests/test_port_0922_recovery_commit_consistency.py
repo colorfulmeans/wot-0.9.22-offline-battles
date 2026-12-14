@@ -9,6 +9,11 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as harness
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RecoveryCommitTests(unittest.TestCase):
@@ -40,7 +45,7 @@ class RecoveryCommitTests(unittest.TestCase):
             state['translation_escape'] = dict(start=(0., 0., 0.),
                 distance=1., yaw=0., until=state['clock']+20.)
             checked = []
-            def clear(yaw, distance):
+            def clear(yaw, distance, *unused):
                 checked.append(distance)
                 return not blocked or distance < .5
             result = driver._retained_translation_escape(state, (0., 0., .904),
@@ -88,7 +93,6 @@ class RecoveryCommitTests(unittest.TestCase):
         self.assertEqual(16., state['z'])
         self.assertNotIn(11, runtime._decision_cache)
         self.assertNotIn(11, runtime._motion_probe_cache)
-        self.assertTrue(state['_committed_corridor']['retry_feedback'])
         driver = runtime.adapter.driver
         memory = driver.states[11]
         receipt = memory['failure_receipts'][-1]

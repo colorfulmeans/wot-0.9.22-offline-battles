@@ -6,6 +6,7 @@ They do not establish exact Windows terrain or playability acceptance.
 import math
 import unittest
 from test_port_0922_battle_runtime import _runtime, _Vector, BattleRuntime
+from runtime_bundle_fixture import with_runtime
 
 
 class PosedDirectionProbeTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class PosedDirectionProbeTests(unittest.TestCase):
                 return (end, normal)
             return None
         runtime.bigworld.wg_collideSegment = collide
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         pitch = math.atan(-dz)
         pose = (0., pitch, math.atan(dx*math.cos(pitch)))

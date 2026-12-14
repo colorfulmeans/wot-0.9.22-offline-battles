@@ -66,8 +66,8 @@ PyObject *WOT_CDECL parking_distances(PyObject *, PyObject *args) {
         NativeProfilePhase packing(NativePhase::Pack);
         OwnedTuple result(count);
         for (int i = 0; i < count; ++i)
-            result.set(i, std::isfinite(distances[i]) ? float_new(distances[i]) : fallback());
+            result.set(i, std::isfinite(distances[i]) ? float_new(distances[i]) : rejected());
         return result.release();
     } catch (const PythonAllocationFailed &) { profile.fail(); return 0; }
-      catch (...) { profile.fail(); return fallback(); }
+      catch (...) { profile.fail(); return rejected(); }
 }

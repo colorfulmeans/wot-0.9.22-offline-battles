@@ -4,11 +4,10 @@ import types
 import unittest
 
 from test_port_0922_turret_detachment import (
-    _BigWorld, _Math, _POSE, _Vector, _Vehicle, _flat_ground)
+    _BigWorld, _Math, _POSE, _Vector, _Vehicle)
 from gui.mods.offline_lan_0922 import shot_geometry
 from gui.mods.offline_lan_0922 import vehicle_physics
 from gui.mods.offline_lan_0922.entities import detached_turret
-from gui.mods.offline_lan_0922.entities import turret_obstacles
 
 
 class BoxTester:
@@ -91,35 +90,6 @@ class TurretObstacleTests(unittest.TestCase):
         obstacles = detached_turret.DetachedTurretObstacles(_Math())
         self.assertTrue(obstacles.add('bot:17', accepted or row(), td or descriptor()))
         return obstacles
-
-    def test_source_geometry_is_required_before_raycast(self):
-        vehicle = _Vehicle()
-        vehicle.typeDescriptor = descriptor()
-        vehicle.typeDescriptor.gun.hitTester = None
-        called = []
-        self.assertIsNone(detached_turret.freeze_obstacle_plan(
-            vehicle, _POSE, 7, lambda *args: called.append(args)))
-        self.assertEqual(called, [])
-
-    def test_proposal_starts_one_body_without_precomputing_a_superseded_arc(self):
-        vehicle = _Vehicle()
-        vehicle.typeDescriptor = descriptor()
-        vehicle.typeDescriptor.gun.hitTester = BoxTester((-0.2, -0.2, 0), (0.2, 3, 1))
-        vehicle.typeDescriptor.turret.weight = 4000.
-        vehicle.typeDescriptor.gun.weight = 1000.
-        def unexpected_query(*args):
-            self.fail('death callback must not pre-cast the rigid body flight')
-        proposed = detached_turret.freeze_obstacle_plan(vehicle, _POSE, 555, unexpected_query)
-        self.assertIsNotNone(proposed)
-        flight = proposed['flight']
-        self.assertFalse(flight['landed'])
-        self.assertIsNone(flight['contact'])
-        self.assertEqual(flight['origin'], flight['body']['position'])
-        self.assertGreater(flight['body']['velocity'][1], 0.)
-        self.assertGreater(flight['body']['centre'][2], 0.)
-        from gui.mods.offline_lan_0922 import turret_obstacle_schema
-        self.assertIsNotNone(turret_obstacle_schema.normalize_proposal(
-            dict(proposed, actor_kind='bot', actor_id=17)))
 
     def test_landing_clock_and_historical_chord_hit_time(self):
         obstacles = self.obstacle()

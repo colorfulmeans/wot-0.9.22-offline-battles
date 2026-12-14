@@ -1,9 +1,16 @@
-"""Shared static routes ignore soft objects; contact keeps real kinetic inputs."""
+"""Shared static routes ignore soft objects."""
 import copy
 import math
 import unittest
 
 import test_port_0922_bot_runtime as bot_fixture
+import bot_descriptor_resolvers
+import native_fake
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class NavigationCapabilityProviderTests(unittest.TestCase):
@@ -19,14 +26,11 @@ class NavigationCapabilityProviderTests(unittest.TestCase):
         self.composite = bot_fixture.types.SimpleNamespace(
             defaultVehicleDescr=self.travel, siegeVehicleDescr=self.siege,
             hasSiegeMode=True)
-        self.runtime.descriptor_resolver = lambda unused: self.composite
+        bot_descriptor_resolvers.install(
+            self.runtime, lambda unused: self.composite)
         self.start = copy.deepcopy(self.fixture.start)
         self.start['bots'].append(
             {'id': 12, 'team': 2, 'slot': 1, 'name': 'Other Bot'})
-
-    @staticmethod
-    def capability(mass, cap):
-        return (('stock1513', mass, cap), mass, cap)
 
     def begin(self):
         return self.runtime.battle_start(self.start)
@@ -46,97 +50,6 @@ class NavigationCapabilityProviderTests(unittest.TestCase):
                                           bot_id, direction))
         self.runtime._install_bot_descriptor(11, self.runtime.states[11], 2)
         self.assertIs(policy, self.runtime.navigation_planning_capability(11))
-        self.assertEqual(self.capability(10000.0, -10.0),
-                         self.runtime.navigation_crush_capability(11, -1.0))
-
-    def test_manifest_publishes_directional_caps_and_reuses_immutable_values(self):
-        self.assertIsNone(self.runtime.navigation_crush_capability(11))
-        self.begin()
-        forward = self.runtime.navigation_crush_capability(11)
-        reverse = self.runtime.navigation_crush_capability(11, -1.0)
-        self.assertEqual(self.capability(10000.0, 20.0), forward)
-        self.assertEqual(self.capability(10000.0, -10.0), reverse)
-        self.assertIsNone(self.runtime.navigation_crush_capability(999))
-        for unused in range(10):
-            self.assertIs(forward, self.runtime.navigation_crush_capability(11))
-            self.assertIs(reverse, self.runtime.navigation_crush_capability(11, -2))
-
-    def test_siege_uses_mounted_travel_gear_without_changing_another_consumer(self):
-        self.begin()
-        forward = self.runtime.navigation_crush_capability(11)
-        reverse = self.runtime.navigation_crush_capability(11, -1)
-        other = self.runtime.navigation_crush_capability(12)
-        self.runtime._install_bot_descriptor(11, self.runtime.states[11], 2)
-        self.assertIs(self.siege, self.runtime._descriptors[11])
-        self.assertIs(forward, self.runtime.navigation_crush_capability(11))
-        self.assertIs(reverse, self.runtime.navigation_crush_capability(11, -1))
-        self.assertIs(other, self.runtime.navigation_crush_capability(12))
-        self.runtime._install_bot_descriptor(11, self.runtime.states[11], 0)
-        self.assertIs(self.travel, self.runtime._descriptors[11])
-        self.assertIs(forward, self.runtime.navigation_crush_capability(11))
-
-    def test_active_descriptor_mass_and_speed_change_only_its_snapshot(self):
-        self.begin()
-        original = self.runtime.navigation_crush_capability(11)
-        other = self.runtime.navigation_crush_capability(12)
-        replacement = copy.deepcopy(self.travel)
-        replacement.physics.update(weight=8000.0, speedLimits=(16.0, 6.0))
-        self.runtime._descriptor_pairs[11] = (replacement, None)
-        self.runtime._install_bot_descriptor(11, self.runtime.states[11], 0)
-        self.assertEqual(self.capability(8000.0, 16.0),
-                         self.runtime.navigation_crush_capability(11))
-        self.assertEqual(self.capability(8000.0, -6.0),
-                         self.runtime.navigation_crush_capability(11, -1))
-        self.assertEqual(self.capability(10000.0, 20.0), original)
-        self.assertIs(other, self.runtime.navigation_crush_capability(12))
-
-    def test_unrelated_invalid_or_partial_bot_cannot_revoke_a_valid_capability(self):
-        self.begin()
-        original = self.runtime.navigation_crush_capability(11)
-        for invalid in (None, 0.0, float('nan'), float('inf')):
-            with self.subTest(weight=invalid):
-                replacement = copy.deepcopy(self.travel)
-                if invalid is None:
-                    replacement.physics.pop('weight')
-                else:
-                    replacement.physics['weight'] = invalid
-                self.runtime._descriptor_pairs[12] = (replacement, None)
-                self.runtime._install_bot_descriptor(
-                    12, self.runtime.states[12], 0)
-                self.assertIsNone(self.runtime.navigation_crush_capability(12))
-                self.assertIs(original,
-                              self.runtime.navigation_crush_capability(11))
-        self.runtime.states[13] = {'id': 13}
-        self.runtime._refresh_navigation_crush_profiles()
-        self.assertIsNone(self.runtime.navigation_crush_capability(13))
-        self.assertIs(original, self.runtime.navigation_crush_capability(11))
-
-    def test_new_round_removes_departed_bot_and_replaces_old_numeric_inputs(self):
-        self.begin()
-        original = self.runtime.navigation_crush_capability(11)
-        replacement = copy.deepcopy(self.travel)
-        replacement.physics.update(weight=6000.0, speedLimits=(12.0, 4.0))
-        self.runtime.descriptor_resolver = lambda unused: replacement
-        next_round = copy.deepcopy(self.start)
-        next_round['round_id'] += 1
-        next_round['bots'] = next_round['bots'][:1]
-        self.runtime.battle_start(next_round)
-        self.assertEqual(self.capability(6000.0, 12.0),
-                         self.runtime.navigation_crush_capability(11))
-        self.assertIsNone(self.runtime.navigation_crush_capability(12))
-        self.assertEqual(self.capability(10000.0, 20.0), original)
-
-    def test_authority_manifest_installs_current_descriptors_before_proof_reuse(self):
-        manifest = self.begin()[0]['bots']
-        original = self.runtime.navigation_crush_capability(11)
-        self.runtime.battle_start(dict(self.start, bot_authority_id=2))
-        replacement = copy.deepcopy(self.travel)
-        replacement.physics.update(weight=7000.0, speedLimits=(15.0, 5.0))
-        self.runtime.descriptor_resolver = lambda unused: replacement
-        self.runtime.battle_start(dict(self.start, bot_manifest=manifest))
-        self.assertEqual(self.capability(7000.0, 15.0),
-                         self.runtime.navigation_crush_capability(11))
-        self.assertEqual(self.capability(10000.0, 20.0), original)
 
 
 class NavigationCapabilityDirectionABITests(unittest.TestCase):
@@ -149,51 +62,20 @@ class NavigationCapabilityDirectionABITests(unittest.TestCase):
                           bot_fixture._combat_descriptor(), 4.0, 2.15,
                           (('stock1513', 10000.0, 20.0), 10000.0, 20.0))
 
-    def test_legacy_arities_receive_their_original_arguments_once(self):
-        for count in range(2, 7):
-            with self.subTest(argument_count=count):
-                calls = []
-                namespace = {'calls': calls}
-                arguments = ', '.join('value%d' % i for i in range(count))
-                exec('def direction(%s):\n'
-                     '    calls.append((%s))\n'
-                     '    return {"clear": True}\n' %
-                     (arguments, arguments), namespace)
-                runtime = self.module.BotRuntime(
-                    1, direction_probe=namespace['direction'])
-                result = runtime._probe_direction(*self.arguments)
-                self.assertTrue(result['clear'])
-                self.assertEqual([self.arguments[:count]], calls)
-
     def test_native_seventh_argument_is_preserved_without_retrying_body_error(self):
         calls = []
 
         def direction(position, yaw, speed, descriptor, maximum_distance,
-                      corridor_half_width, native_capability):
+                      corridor_half_width, native_capability, *unused_args):
             calls.append((position, yaw, speed, descriptor, maximum_distance,
                           corridor_half_width, native_capability))
             raise TypeError('native callback failed after observable work')
 
-        runtime = self.module.BotRuntime(1, direction_probe=direction)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), direction_probe=direction)
         result = runtime._probe_direction(*self.arguments)
         self.assertFalse(result['clear'])
         self.assertTrue(result['probe_failed'])
         self.assertEqual([self.arguments], calls)
-
-    def test_bound_six_argument_callback_is_adapted_before_execution(self):
-        calls = []
-
-        class NativeHarness(object):
-            def direction(self, position, yaw, speed, descriptor,
-                          maximum_distance, corridor_half_width):
-                calls.append((position, yaw, speed, descriptor,
-                              maximum_distance, corridor_half_width))
-                return {'clear': True}
-
-        runtime = self.module.BotRuntime(
-            1, direction_probe=NativeHarness().direction)
-        self.assertTrue(runtime._probe_direction(*self.arguments)['clear'])
-        self.assertEqual([self.arguments[:6]], calls)
 
     def test_driver_probe_body_type_error_is_not_retried(self):
         from gui.mods.offline_lan_0922.ai.driver import LocalDriver
@@ -220,7 +102,7 @@ class NavigationCapabilityDirectionABITests(unittest.TestCase):
                 return dict(self.command)
 
         def direction(position, yaw, speed, descriptor, maximum_distance,
-                      corridor_half_width, native_capability):
+                      corridor_half_width, native_capability, *unused_args):
             calls.append((yaw, maximum_distance, native_capability))
             clear = native_capability == (('ignore_destructibles', 1), None, None)
             return {'clear': clear, 'collision': not clear, 'slope': 0.0}
@@ -228,8 +110,8 @@ class NavigationCapabilityDirectionABITests(unittest.TestCase):
         descriptor = bot_fixture._combat_descriptor()
         descriptor.physics.update(weight=10000.0, speedLimits=(20.0, 10.0))
         adapter = CandidateAdapter(self.fixture._stationary_command())
-        runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: descriptor,
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: descriptor),
             adapter_factory=lambda *unused, **kwargs: adapter,
             direction_probe=direction,
             ground_probe=lambda *unused: 0.0,
@@ -261,19 +143,18 @@ class NavigationCapabilityGateTests(unittest.TestCase):
         self.descriptor = bot_fixture._combat_descriptor()
         self.descriptor.physics.update(weight=10000.0, speedLimits=(20.0, 10.0))
         self.native_calls = []
-        self.world_blocked = False
 
         def obstacle(start, end, width, native_capability=None, evidence=None):
             # An empty native world; the real grid still performs edge lookup,
             # capability scoping, receipts and caching around this boundary.
             self.native_calls.append((start, end, width, native_capability))
-            return self.world_blocked
+            return False
 
         graph = bot_fixture._flat_open_graph()
         graph['bake'].update(vehicle_half_width=2.15,
                              edge_clearance_radii=(3.0, 6.0))
-        self.runtime = self.module.BotRuntime(
-            1, descriptor_resolver=lambda unused: self.descriptor,
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: self.descriptor),
             adapter_factory=lambda *unused, **kwargs: bot_fixture._Adapter(),
             direction_probe=lambda *unused: {'clear': True, 'slope': 0.0},
             ground_probe=lambda *unused: 0.0,
@@ -284,25 +165,33 @@ class NavigationCapabilityGateTests(unittest.TestCase):
         start['bots'].append(
             {'id': 12, 'team': 2, 'slot': 1, 'name': 'Light Bot'})
         self.runtime.battle_start(start)
-        light = copy.deepcopy(self.descriptor)
+        light = bot_descriptor_resolvers.fitted(copy.deepcopy(self.descriptor))
         light.physics.update(weight=2000.0, speedLimits=(7.0, 3.0))
         self.runtime._descriptor_pairs[12] = (light, None)
         self.runtime._install_bot_descriptor(12, self.runtime.states[12], 0)
         for bot_id in (11, 12):
             self.runtime.states[bot_id].update(
                 x=0.0, y=0.0, z=0.0, yaw=0.0, now=1.0, speed=0.0)
+        # The worker's native corridor oracle: an empty native world.
+        self.oracle = native_fake.FakeNavigationOracle(native_fake.clear_corridor)
+        self.runtime.native_query_oracle = self.oracle
+        self.runtime.navigator.grid.native_query_oracle = self.oracle
         self.runtime.navigator.grid.review_native_corridor(
             (0.0, 0.0, 0.0), (0.0, 0.0, 20.0))
 
+    def native_proofs(self):
+        return tuple(self.native_calls) + tuple(self.oracle.calls)
+
     def assert_consumer_reached_native(self, bot_id, direction=1.0):
         expected = self.runtime.navigation_planning_capability(bot_id, direction)
-        self.assertTrue(self.native_calls)
+        self.assertTrue(self.native_proofs())
         self.assertTrue(all(call[3] is expected for call in self.native_calls),
                         self.native_calls)
 
     def reset_receipts(self):
-        self.runtime.navigator.grid.invalidate_native_review()
+        self.runtime.navigator.grid._native_review_cache.clear()
         self.native_calls[:] = []
+        self.oracle.calls[:] = []
 
     def test_offset_lane_goal_uses_shared_static_policy(self):
         for bot_id in (11, 12):
@@ -347,39 +236,6 @@ class NavigationCapabilityGateTests(unittest.TestCase):
         self.assertNotEqual(selected, target)
         self.assert_consumer_reached_native(12)
 
-    def test_same_map_new_round_reproves_identical_capability_against_new_world(self):
-        navigator = self.runtime.navigator
-        capability = self.runtime.navigation_planning_capability(11)
-        start, goal = (0.0, 0.0, 0.0), (0.0, 0.0, 24.0)
-        for frame in range(10):
-            navigator.begin_frame(0.1)
-            try:
-                navigator.next_target(
-                    11, start, goal, ('route', 2, 'forest', 1),
-                    1.0 + frame * 0.1, native_capability=capability)
-            finally:
-                navigator.end_frame()
-            if navigator.paths:
-                break
-        self.assertTrue(navigator.paths)
-        self.assertTrue(navigator.bot_states)
-        self.assertTrue(navigator.grid._native_review_edges)
-        self.world_blocked = True
-        self.native_calls[:] = []
-        self.runtime.battle_start(dict(self.fixture.start, round_id=6))
-        self.assertIs(navigator, self.runtime.navigator)
-        self.assertEqual(capability,
-                         self.runtime.navigation_planning_capability(11))
-        self.assertFalse(navigator.paths)
-        self.assertFalse(navigator.bot_states)
-        self.assertFalse(navigator.searches)
-        self.assertFalse(navigator.grid._native_review_edges)
-        navigator.grid.review_native_corridor(start, goal)
-        self.assertFalse(navigator.grid.segment_clear(
-            start, (0.0, 0.0, 8.0),
-            self.runtime.navigation_planning_capability(11)))
-        self.assert_consumer_reached_native(11)
-
     def test_corridor_probe_uses_shared_policy_in_forward_and_reverse(self):
         for bot_id, yaw, direction in ((11, 0.0, 1.0),
                                       (11, math.pi, -1.0), (12, 0.0, 1.0)):
@@ -399,11 +255,11 @@ class NavigationCapabilityGateTests(unittest.TestCase):
         first_policy = self.runtime.navigation_planning_capability(11)
         self.assertTrue(grid.segment_clear(start, goal, first_policy))
         self.assert_consumer_reached_native(11)
-        calls = tuple(self.native_calls)
+        calls = self.native_proofs()
         for bot_id, direction in ((12, 1.0), (11, -1.0), (12, -1.0)):
             policy = self.runtime.navigation_planning_capability(bot_id, direction)
             self.assertTrue(grid.segment_clear(start, goal, policy))
-            self.assertEqual(calls, tuple(self.native_calls))
+            self.assertEqual(calls, self.native_proofs())
 
     def test_queued_cover_callback_uses_shared_static_policy(self):
         calls = []
@@ -411,11 +267,11 @@ class NavigationCapabilityGateTests(unittest.TestCase):
         def cover(source, target, route, allies, segment_clear):
             self.reset_receipts()
             result = segment_clear((0.0, 0.0, 0.0), (0.0, 0.0, 8.0))
-            calls.append((source['id'], result, tuple(self.native_calls)))
+            calls.append((source['id'], result, self.native_proofs()))
             return ({'source_id': source['id']},)
 
         self.runtime.cover_probe = cover
-        self.runtime.visibility_probe = lambda *unused: True
+        self.runtime.sight_owner.sees = lambda *unused: True
         self.runtime.firing_lane_probe = lambda *unused: True
         command = {
             'target_yaw': 0.0, 'throttle': 0.0, 'turn': 0.0,
@@ -443,5 +299,5 @@ class NavigationCapabilityGateTests(unittest.TestCase):
             self.assertTrue(clear)
             self.assertTrue(native_calls)
             expected = self.runtime.navigation_planning_capability(bot_id)
-            self.assertTrue(all(call[3] is expected for call in native_calls),
-                            native_calls)
+            self.assertTrue(all(call[3] is expected for call in native_calls
+                                if len(call) > 3), native_calls)

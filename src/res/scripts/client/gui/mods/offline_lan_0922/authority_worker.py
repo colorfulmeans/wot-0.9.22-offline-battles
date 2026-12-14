@@ -15,6 +15,7 @@ import sys
 import time
 
 from gui.mods.offline_lan_0922 import config as port_config
+from gui.mods.offline_lan_0922.error_text import _error_text
 from gui.mods.offline_lan_0922.lan_client import (
     CLIENT_BUILD, CLIENT_CAPABILITIES, DESTRUCTIBLE_CATALOG_V5_CAPABILITY,
     HUMAN_RAM_TIMELINE_CAPABILITY, MAX_MOTION_TIME_US,
@@ -26,7 +27,7 @@ from gui.mods.offline_lan_0922.lan_client import (
     WORKER_AUTHORITY_ID, LANClient,
     _canonical_effective_params, _canonical_vehicle_compact_descr,
     _exact_int, _monotonic_time, _projectile_int_range, _safe_text,
-    _strict_capabilities, _strict_mapping_list)
+    _strict_capabilities, _strict_mapping_list, _team_sizes)
 
 
 WORKER_ROLE = 'simulation_worker'
@@ -39,10 +40,6 @@ WORKER_RETRY_MAX_SECONDS = 15.0
 WORKER_PROGRESS_SECONDS = 1.0
 WORKER_STATUS_SECONDS = 2.0
 WORKER_DUMMY_Y = -500.0
-_VISIBILITY_DIAGNOSTIC_COUNTERS = (
-    'visibility_admitted', 'visibility_completed', 'visibility_deferred',
-    'visibility_selected_services', 'visibility_fire_services',
-    'visibility_new_services', 'visibility_ordinary_services')
 _SHOT_LANE_DIAGNOSTIC_COUNTERS = (
     'shot_lane_completed_pairs',
     'shot_lane_budget_deferred_attempts')
@@ -338,7 +335,9 @@ class AuthorityWorkerLANClient(LANClient):
         if 'server_time_ms' in message:
             server_time_ms = _projectile_int_range(
                 message.get('server_time_ms'), 0, MAX_PROJECTILE_ID)
-        team_size = _exact_int(message.get('team_size'))
+        team_sizes = _team_sizes(
+            message.get('team_sizes'), self.team_sizes,
+            allow_empty=bool(message.get('lineup_locked', self.lineup_locked)))
         authority_id = _authority_id(message.get('bot_authority_id'))
         phase = _safe_text(message.get('phase'), '', 16)
         map_name = _safe_text(message.get('map'), '', 80)
@@ -372,7 +371,7 @@ class AuthorityWorkerLANClient(LANClient):
                 round_id is None or round_id < 0 or
                 (host_player_id is not None and host_player_id <= 0) or
                 authority_epoch is None or server_time_ms is None or
-                team_size is None or not 1 <= team_size <= 15 or
+                team_sizes is None or
                 authority_id != WORKER_AUTHORITY_ID or
                 phase not in ('waiting', 'loading', 'battle') or
                 not map_name):
@@ -828,7 +827,7 @@ class WorkerSession(object):
         except Exception as error:
             self.client = None
             sys.stdout.write(
-                '[Offline LAN 0.9.22] worker connect failed: %s\n' % error)
+                '[Offline LAN 0.9.22] worker connect failed: %s\n' % _error_text(error))
             self._schedule_retry()
             return False
         self._schedule_monitor()
@@ -878,12 +877,11 @@ class WorkerSession(object):
         now = time.time()
         if now < self._next_progress_time:
             return False
-        sampler = getattr(runtime, '_authority_worker_probe_sample', None)
         sender = getattr(self.client, 'send_simulation_progress', None)
-        if not callable(sampler) or not callable(sender):
+        if not callable(sender):
             raise RuntimeError(
                 'worker simulation progress boundary is unavailable')
-        sample = sampler() or {}
+        sample = runtime._authority_worker_probe_sample() or {}
         if sample.get('round_finished') is True:
             return False
         frame_seq = _projectile_int_range(
@@ -934,13 +932,7 @@ class WorkerSession(object):
                 except Exception as error:
                     self._worker_failure(error)
                     return
-                ready_for_draw = getattr(
-                    runtime, 'authority_worker_ready_for_draw_off', None)
-                if not callable(ready_for_draw):
-                    self._worker_failure(RuntimeError(
-                        'worker draw-off readiness boundary is unavailable'))
-                    return
-                if not ready_for_draw():
+                if not runtime.authority_worker_ready_for_draw_off():
                     self.state = 'loading_models'
                     self._write_status()
                     self._schedule_monitor()
@@ -953,7 +945,8 @@ class WorkerSession(object):
                 self.state = 'battle'
             elif runtime.state == 'failed':
                 self._worker_failure(
-                    RuntimeError(runtime.error or 'worker runtime failed'))
+                    RuntimeError(runtime.error or 'worker runtime failed'),
+                    self._runtime_failure(runtime))
                 return
         self._write_status()
         self._schedule_monitor()
@@ -1017,8 +1010,6 @@ class WorkerSession(object):
         config = dict(self._config)
         config.update({
             'worker_mode': True,
-            'native_remote_vehicles': False,
-            'bot_track_animation': False,
             'map': message.get('map'),
             'spawn': {
                 'x': dummy['x'], 'y': dummy['y'], 'z': dummy['z'],
@@ -1036,7 +1027,7 @@ class WorkerSession(object):
                 on_local_leave=None)
         except Exception as error:
             if self.runtime is runtime:
-                self._worker_failure(error)
+                self._worker_failure(error, self._runtime_failure(runtime))
             return False
         if not accepted:
             # A synchronous BattleRuntime._fail notification may already have
@@ -1044,7 +1035,8 @@ class WorkerSession(object):
             if self.runtime is runtime:
                 self._worker_failure(RuntimeError(
                     runtime.error or
-                    'worker battle runtime rejected start'))
+                    'worker battle runtime rejected start'),
+                    self._runtime_failure(runtime))
             return False
         self._write_status(force=True)
         return True
@@ -1092,15 +1084,48 @@ class WorkerSession(object):
             self._worker_failure(error)
             return False
 
-    def _worker_failure(self, error):
+    def _runtime_failure(self, runtime):
+        """Return the runtime's own failure record for the active round."""
+        record = getattr(runtime, 'failure_record', None)
+        if (isinstance(record, dict) and self._active_round_id is not None and
+                _exact_int(record.get('round_id')) == self._active_round_id):
+            return record
+        return None
+
+    def _leave_failure(self, error, failure=None):
+        """Return the failure record this worker's leave frame carries.
+
+        ``failure`` is the round's own record: the runtime's, or the fields
+        of its battle_failed event. Without one this is the worker's own
+        failure: worker_failed with the error's text, for the round this
+        transport last received from the server.
+        """
+        failure = failure if isinstance(failure, dict) else {}
+        round_id = failure.get('round_id')
+        if round_id is None:
+            round_id = getattr(self.client, 'round_id', None)
+        detail = failure.get('detail')
+        if detail is None:
+            detail = _error_text(error)
+        return {
+            'round_id': round_id,
+            'code': failure.get('code') or 'worker_failed',
+            'player_id': failure.get('player_id'),
+            'detail': detail,
+        }
+
+    def _worker_failure(self, error, failure=None):
         if self._handling_failure or self._stopped:
             return False
         self._handling_failure = True
-        server_busy = 'battle already in progress' in str(error).lower()
+        # Name the round before teardown clears its identity.
+        leave_failure = self._leave_failure(error, failure)
+        text = _error_text(error)
+        server_busy = 'battle already in progress' in text.lower()
         if server_busy:
             self._retry_delay = WORKER_BUSY_RETRY_SECONDS
         sys.stdout.write(
-            '[Offline LAN 0.9.22] simulation worker failed: %s\n' % error)
+            '[Offline LAN 0.9.22] simulation worker failed: %s\n' % text)
         if self._active_round_id is not None:
             self._retired_rounds.add(self._active_round_id)
         self._pending_start = None
@@ -1115,18 +1140,19 @@ class WorkerSession(object):
             cleanup_failed = True
             sys.stdout.write(
                 '[Offline LAN 0.9.22] worker cleanup failed: %s\n' %
-                cleanup_error)
+                _error_text(cleanup_error))
         client = self.client
         self._generation += 1
         if client is not None:
             try:
+                client.leave_failure = leave_failure
                 client.on_event = None
                 client.stop()
             except Exception as cleanup_error:
                 cleanup_failed = True
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] worker transport cleanup failed: '
-                    '%s\n' % cleanup_error)
+                    '%s\n' % _error_text(cleanup_error))
             else:
                 if self.client is client:
                     self.client = None
@@ -1150,7 +1176,7 @@ class WorkerSession(object):
             self._write_status(force=True)
             sys.stdout.write(
                 '[Offline LAN 0.9.22] worker retry failed: %s\n' %
-                retry_error)
+                _error_text(retry_error))
             return False
         return True
 
@@ -1182,7 +1208,7 @@ class WorkerSession(object):
             else:
                 self.state = 'standby'
         elif kind in ('snapshot', 'events', 'battle_live',
-                      'bot_observation', 'player_destructible_contact'):
+                      'player_destructible_contact'):
             if (self.runtime is not None and
                     not self.client.is_bot_authority()):
                 self._retire_or_fail('authority_lost')
@@ -1198,13 +1224,14 @@ class WorkerSession(object):
                 self.runtime.on_events(message)
             elif kind == 'battle_live':
                 self.runtime.on_battle_live(message)
-            elif kind == 'player_destructible_contact':
-                self.runtime.on_player_destructible_contact(message)
             else:
-                self.runtime.on_bot_observation(message)
+                self.runtime.on_player_destructible_contact(message)
         elif kind == 'battle_failed':
             self._worker_failure(RuntimeError(
-                message.get('message') or 'worker battle failed'))
+                message.get('message') or 'worker battle failed'), {
+                    'round_id': message.get('round_id'),
+                    'code': message.get('code'),
+                    'player_id': message.get('player_id')})
         elif kind in ('error', 'connection_lost', 'disconnected'):
             self._worker_failure(RuntimeError(
                 _transport_failure_text(kind, message)))
@@ -1347,10 +1374,10 @@ class WorkerSession(object):
 
     def _runtime_status(self, now):
         runtime = self.runtime
-        sampler = getattr(runtime, '_authority_worker_probe_sample', None)
-        if runtime is None or not callable(sampler):
+        if runtime is None:
             self._reset_probe_window()
             return {}
+        sampler = runtime._authority_worker_probe_sample
         try:
             sample = dict(sampler() or {})
         except Exception:
@@ -1368,10 +1395,9 @@ class WorkerSession(object):
         probe_deltas = probe_rates = None
         timed_probe_seconds = timed_probe_ms = None
         presentation_delta = presentation_rates = None
-        catchup_delta = debt_callback_delta = None
+        debt_callback_delta = None
         astar_exhausted_delta = astar_completed_delta = None
         astar_failed_delta = None
-        visibility_delta = visibility_hz = None
         shot_lane_delta = shot_lane_hz = None
         if same_window:
             window_seconds = float(now - previous_time)
@@ -1399,8 +1425,6 @@ class WorkerSession(object):
                 presentation_delta, window_seconds)
             current_control = sample.get('control') or {}
             previous_control = previous.get('control') or {}
-            catchup_delta = self._counter_delta(
-                current_control, previous_control, 'catchup_callbacks')
             debt_callback_delta = self._counter_delta(
                 current_control, previous_control, 'debt_callbacks')
             astar_exhausted_delta = self._counter_delta(
@@ -1412,14 +1436,6 @@ class WorkerSession(object):
                 current_control, previous_control, 'astar_failed')
             current_diagnostics = sample.get('bot_diagnostics') or {}
             previous_diagnostics = previous.get('bot_diagnostics') or {}
-            visibility_delta = {}
-            for name in _VISIBILITY_DIAGNOSTIC_COUNTERS:
-                delta = self._counter_delta(
-                    current_diagnostics, previous_diagnostics, name)
-                if delta is not None:
-                    visibility_delta[name] = delta
-            visibility_hz = self._mapping_rates(
-                visibility_delta, window_seconds)
             shot_lane_delta = {}
             for name in _SHOT_LANE_DIAGNOSTIC_COUNTERS:
                 delta = self._counter_delta(
@@ -1446,13 +1462,10 @@ class WorkerSession(object):
             'timed_probe_ms_delta': timed_probe_ms,
             'presentation_delta': presentation_delta,
             'presentation_hz': presentation_rates,
-            'catchup_delta': catchup_delta,
             'debt_callback_delta': debt_callback_delta,
             'astar_budget_exhausted_delta': astar_exhausted_delta,
             'astar_completed_delta': astar_completed_delta,
             'astar_failed_delta': astar_failed_delta,
-            'visibility_counter_delta': visibility_delta,
-            'visibility_counter_hz': visibility_hz,
             'shot_lane_counter_delta': shot_lane_delta,
             'shot_lane_counter_hz': shot_lane_hz,
         })

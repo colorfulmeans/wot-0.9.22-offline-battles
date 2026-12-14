@@ -56,7 +56,7 @@ PyObject *WOT_CDECL driver_geometry(PyObject *,PyObject *args) {
         if(op==7)return traffic_crossing_law::separation_call(a[1],a[2],a[3],profile);
         if(op==8)return traffic_crossing_law::adjust_roster_call(a[1],a[2],a[3],profile);
         if(op==9) { profile.opcode(op); return driver_candidates_law::run(a[1],a[2],a[3],profile); }
-        if((op<0 || op>2) && op!=10)throw Unsupported();
+        if((op<0 || op>1) && op!=10)throw Unsupported();
         profile.opcode(op);
         require_sequence(a[1],7,true);double v[7];for(int i=0;i<7;++i)v[i]=finite_number(items(a[1])[i]);
         require_sequence(a[2],0);require_sequence(a[3],0);
@@ -111,12 +111,6 @@ PyObject *WOT_CDECL driver_geometry(PyObject *,PyObject *args) {
         }
         const long result=profile.run([&]()->long {
             using namespace driver_geometry_law;
-            if(op==2) {
-                long occupied=0;
-                for(const auto &p:peers)for(double f:fractions)
-                    if(overlaps(v[0],v[2],v[3]+v[6]*f,v[4],v[5],p))++occupied;
-                return occupied;
-            }
             const double sign=op==0?-1.:1.;
             const double sx=v[0]+sign*std::sin(v[3])*v[6]*.5;
             const double sz=v[2]+sign*std::cos(v[3])*v[6]*.5;
@@ -134,5 +128,5 @@ PyObject *WOT_CDECL driver_geometry(PyObject *,PyObject *args) {
             return op==0?-1:0;
         });return int_new(result);
     }catch(const PythonAllocationFailed &){profile.fail();return 0;}
-     catch(...){profile.fail();return fallback();}
+     catch(...){profile.fail();return rejected();}
 }

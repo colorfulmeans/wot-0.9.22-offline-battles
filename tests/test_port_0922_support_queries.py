@@ -5,6 +5,7 @@ from unittest import mock
 import test_port_0922_battle_runtime as engine
 from gui.mods.offline_lan_0922.support_queries import SupportQueries
 from gui.mods.offline_lan_0922.entities import remote_vehicle
+from runtime_bundle_fixture import with_runtime
 
 class SupportReuseTests(unittest.TestCase):
     def test_exact_cache_keeps_none_and_does_not_merge_different_rays(self):
@@ -81,7 +82,7 @@ class SupportReuseTests(unittest.TestCase):
         self.assertEqual(2,inversions[0])
 
     def test_runtime_memoizes_terrain_only_inside_one_support_context(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         battle._collide_static_down=mock.Mock(return_value=None)
         battle._stack_ground_hit=lambda start,end,ground:ground
         battle._stack_candidates=lambda actor:iter(())
@@ -99,7 +100,7 @@ class SupportReuseTests(unittest.TestCase):
         battle._finish_stack_support_context(previous)
 
     def test_complete_columns_reuse_only_exact_inputs_and_live_geometry(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         revision=[1]
         battle._destructibles=types.SimpleNamespace(_spatial_revision_1513=lambda:revision[0])
         battle._stack_context={'queries':SupportQueries(lambda:1.)}
@@ -118,7 +119,7 @@ class SupportReuseTests(unittest.TestCase):
         self.assertEqual(5,battle._support_column.call_count)
 
     def test_unavailable_support_column_is_retried_inside_the_solve(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         battle._destructibles=types.SimpleNamespace(_spatial_revision_1513=lambda:1)
         battle._stack_context={'queries':SupportQueries(lambda:1.)}
         battle._support_column=mock.Mock(return_value=None)
@@ -126,7 +127,7 @@ class SupportReuseTests(unittest.TestCase):
         self.assertEqual(2,battle._support_column.call_count)
 
     def test_complete_column_cache_never_skips_moving_roof_observation(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         battle._destructibles=types.SimpleNamespace(_spatial_revision_1513=lambda:1)
         battle._stack_context={'queries':SupportQueries(lambda:1.), 'candidates':[object()]}
         battle._support_column=mock.Mock(return_value=2.)
@@ -137,7 +138,7 @@ class SupportReuseTests(unittest.TestCase):
         self.assertEqual(2,battle._suspension_ground_y_impl.call_count)
 
     def test_suspension_reuse_restores_layers_and_invalidates_on_change(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         battle._destructibles=types.SimpleNamespace(_spatial_revision_1513=lambda:1)
         battle._stack_context={'queries':SupportQueries(lambda:1.)}
         def sample(*args):
@@ -153,7 +154,7 @@ class SupportReuseTests(unittest.TestCase):
         self.assertEqual(2,battle._suspension_ground_y_impl.call_count)
 
     def test_roof_hits_reuse_prepared_pose_and_exact_ray_without_losing_carrier(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         state=dict(id=12,x=0.,y=0.,z=0.,yaw=0.,collision_shape=(1.5,3.,0.,2.))
         entity=types.SimpleNamespace(typeDescriptor=engine._Descriptor())
         actor=dict(id=1,kind='player',x=0.,y=2.,z=0.,yaw=0.,pitch=0.,roll=0.)
@@ -177,7 +178,7 @@ class SupportReuseTests(unittest.TestCase):
         battle._finish_stack_support_context(previous)
 
     def test_profile_emits_split_costs_counts_and_simulated_time(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         battle.client=types.SimpleNamespace(round_id=7,authority_epoch=1)
         now=[0.]
         battle._clock=lambda:now[0]
@@ -201,7 +202,7 @@ class SupportReuseTests(unittest.TestCase):
             self.assertIsNone(battle._stack_context)
 
     def test_elapsed_physics_time_is_fully_consumed(self):
-        battle=engine.BattleRuntime(engine._runtime())
+        battle=with_runtime(engine.BattleRuntime(), engine._runtime())
         battle._sender=mock.Mock();battle._server=mock.Mock()
         steps=[]
         battle._drive_local_step=lambda dt:steps.append(dt) or False

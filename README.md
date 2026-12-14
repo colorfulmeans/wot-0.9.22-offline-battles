@@ -7,7 +7,7 @@ You supply your own client. The client still provides the maps, vehicles,
 rendering, HUD and physics. This repository provides the client mod, the bot
 and battle logic, a small LAN server and a launcher.
 
-Current release: **v1.1.3** — [release notes](docs/releases/v1.1.3.md).
+Current release: **v1.1.4** — [release notes](docs/releases/v1.1.4.md).
 
 ### Historical battle review notes
 
@@ -175,15 +175,16 @@ Automatic restart. Export the diagnostic report to check the generated slot map.
    unpack it, and start `wot-0.9.22-offline-battles.exe`.
 2. Select your World of Tanks folder. The launcher recognizes the client,
    removes any older mod files and installs the matching mod.
-3. Select a mode:
-   - **Single player**: you play alone against bots. The launcher runs the
-     server for you; every battle uses the same LAN authority path.
-   - **Host a LAN battle**: other players join this PC. The launcher starts the
-     server and prints the address to give them.
-   - **Join a LAN battle**: type the host's address, for example
-     `192.168.1.20`.
-4. Click **Start game**. In the garage, fit a tank and click **Battle!** or
-   **Create Platoon**.
+3. Choose a tab:
+   - **Single player**: you play alone against bots. Click
+     **Start single-player battle**. The launcher runs the server for you;
+     every battle uses the same LAN authority path.
+   - **Online**: to host, click **Start LAN room**. The launcher starts the
+     server and its hidden simulation worker, and its log shows the LAN
+     address to give the other players. Then click **Join network battle**
+     with the default address. To join another host, type its address, for
+     example `192.168.1.20`, and click **Join network battle**.
+4. In the garage, fit a tank and click **Battle!** or **Create Platoon**.
    Everyone lands in the LAN waiting room over the stock queue screen. The
    host picks the map - **RANDOM MAP**, or **MAP** to browse the client's own
    map window and choose a battle time - and clicks **START BATTLE**.
@@ -204,6 +205,17 @@ launches retain English unless `WOT_OFFLINE_UI_LANGUAGE=zh` is set.
 When you host, approve the UAC prompt that opens TCP 28782 for the launcher.
 Run the server only on a network you trust.
 
+Known limits:
+
+- Bot tracks and road wheels do not turn, so a broken enemy track has no
+  visual cue; read the damage panel instead.
+- The client is 32-bit, but its executable is large-address-aware: on 64-bit
+  Windows it can use about 4 GB instead of the usual 2 GB. A very long session
+  can still run out of memory and exit, so restart the client between long
+  sessions.
+- One of the client's 680 vehicles, germany:G138_VK168_02_Mauerbrecher, ships
+  no models. The garage and the Bot lineups skip it.
+
 Bot error reports automatically include bounded motion and navigation receipts:
 stationary hulls at most once per three seconds, and hulls circling inside an
 eight-metre pocket at most once per fifteen seconds. The receipts include nearby
@@ -213,10 +225,8 @@ and export the launcher's error report; no debug switch is required.
 
 Temporary pressure deployments now retain their waypoint progress while their
 current lane still needs support, even when another lane becomes the highest
-priority. Artillery which exhausts its checked parking candidates starts another
-bounded exclusion cycle instead of permanently keeping the last failed goal.
-Normal connectivity, occupancy, hull collision and ballistic checks remain in
-force. Error reports distinguish the server battle round from the planner seed,
+priority. Normal connectivity, occupancy, hull collision and ballistic checks
+remain in force. Error reports distinguish the server battle round from the planner seed,
 include the actual base-defense input and final responders, and record native
 contact geometry and same-step movement phases for unresolved stalls.
 
@@ -281,18 +291,16 @@ gravity and landing damage remain active. Live #1513 playtesting is required.
 
 Blocked artillery deployment first uses collision-checked straight escape
 steps when the hull cannot pivot. After twenty seconds without net progress,
-it can choose another reachable parking position, keeping manual positions
-inside authored regions and respecting other artillery reservations. Retries
-are bounded. Shallow depressions now check opposing chassis support before
+including while its position is occupied, the SPG gives the position up and
+holds where it is, firing when it can; that position is not refilled for the
+round. Shallow depressions now check opposing chassis support before
 small successive drops can lower a Bot or wreck between the banks; ordinary
 slopes and genuine cliff departures retain their normal support behaviour.
 
 Nearby Bot route corners now use the installed traverse rate to brake and
 align before advancing, preventing a coasting hull from orbiting a short
 navigation point. Failed forward motion can try shorter checked straight
-escapes before repeating a pivot. Artillery stuck in a coarse navigation hole
-can rank alternate parking from its original connected spawn, while all
-movement still uses the live pose and native collision checks. Capture squads
+escapes before repeating a pivot. Capture squads
 replace a member after twenty seconds without net progress when another
 eligible vehicle is available; vehicles inside the circle or fighting known
 contacts retain their places, and the three-vehicle limit remains unchanged.
@@ -653,7 +661,8 @@ whose profile changed after it started must be restarted first.
 - Bots that use map geometry, terrain, water, firing lanes, team strength and
   shared contacts to route, take cover, pick targets and choose ammunition,
   including SPG arcs. Navigation and foliage data ship for all 41 supported
-  standard-battle maps.
+  standard-battle maps; Bot routes come from the built-in Default tactics that
+  the launcher editor shows.
 - Completing the final macro-route point hands travel over to a stationary
   engagement or capture hold. The Bot keeps its selected enemy and existing
   firing-lane permission instead of circling the base coordinate; a displaced
@@ -694,10 +703,9 @@ whose profile changed after it started must be restarted first.
   to react, how patiently it waits for the aiming circle, how far off centre
   it lays the gun and how badly it leads a moving target. The same rating is
   the chance it does the tactically right thing each time the situation
-  comes up: reaching for cover, peeking out of it, angling its hull, picking
-  the round that beats the armour in front of it, aiming at the part it can
-  actually hurt, turning on whoever just hit it, breaking off when it should,
-  avoiding a crossfire and going around a flank. A weak Bot is not a Bot that
+  comes up: reaching for cover, peeking out of it, angling its hull, aiming at
+  the part it can actually hurt, turning on whoever just hit it and going
+  around a flank. A weak Bot is not a Bot that
   does everything slightly worse; it is one that does not think of some of
   it. The waiting room chooses how competence is spread over the whole roster
   - easy, relaxed, pub mix, hard or brutal - and the launcher's exact Bot
@@ -753,18 +761,18 @@ physics and frame pacing can only be judged in the Windows client.
 
 ## Build it yourself
 
-The `Build Windows launcher` GitHub Actions workflow builds the server, client
-package and x64 launcher together and publishes the complete ZIP as one
-artifact. For a local build, use this order from the repository root:
+The `Build Windows launcher` GitHub Actions workflow builds the client package
+and the x64 launcher, which carries the LAN server, and publishes the complete
+ZIP as one artifact. For a local build, use this order from the repository
+root:
 
 ```bash
-# Windows server, with x64 Python 3.11 and the pinned packager
-python -m pip install -r server/requirements-windows-build.txt
-pwsh -NoProfile -File server/build_windows_server.ps1
 # Reproduce the verified recorder resource, then build with CPython 2.7
 python tools/build_replay_runtime.py
 python2.7 build_wotmod.py
-# Windows launcher, after the client package exists
+# Windows launcher, with x64 Python 3.11 and the pinned packager, after the
+# client package exists
+python -m pip install -r launcher/requirements-build.txt
 pwsh -NoProfile -File launcher/build_launcher.ps1
 ```
 
@@ -777,7 +785,7 @@ game and stops the server when the game closes.
 The navigation baker reads placed BSMI/BSMO colliders and resolves each BSP
 triangle's material ID through its model's compiled remap. Original
 destructible surfaces (materials 71 through 85) are omitted before raster,
-clearance, node, link, connected-component and route generation. Hard faces
+clearance, node, link and connected-component construction. Hard faces
 inside mixed models, replacement surfaces and vehicle-only bridge decks stay
 in the collision input. Birth-overlap checks are separate from route costs.
 Missing collision resources or ambiguous material mappings abort the bake;
@@ -808,7 +816,7 @@ spacing, the original 2.15 m body radius, and body-height-clipped collision
 triangles in the new local regions. Seasonal patches publish only links proved
 on both maps. All eight openings are checked in both directions for physical
 clearance and short paths, rather than connectivity by a remote detour.
-The retained base nodes, links, routes and spawns are unchanged.
+The retained base nodes, links and spawns are unchanged.
 Local mesh support is shared by Python geometry and the shipping C++ search;
 it does not change C, avoidance, retry/route-switch or local driving distances.
 Hull footprint checks use the same additive support as path queries, while
@@ -840,11 +848,11 @@ sweep, including both crossings of the -pi/pi boundary.
 
 Route-assignment evidence includes pressure scores, every donor candidate's
 outcome, the previous waypoint/distance, and the last eight assignment events.
-This preserves expiry followed by reassignment within one server update;
+This preserves a catalog reset followed by reassignment within one server update;
 `history_dropped` explicitly counts older omitted events. The server also logs
 each new `BOT ROUTE ASSIGNMENT` once, without waiting for an order revision;
 round changes reset the diagnostic sequence tracking. These diagnostics do
-not change route selection, lease renewal/expiry, avoidance or retry policy.
+not change route selection, avoidance or retry policy.
 
 Artillery retains one same-region retry after a confirmed blocked firing
 episode. A second completed failure gives other reachable parking regions an
@@ -855,7 +863,7 @@ exhaust it. `SPG POSITION RETRY` records both selection attempts and any cycle
 restart. Every new parking point still requires native ballistic clearance.
 
 Review the generated artifact differences and retain the existing terrain,
-water, bridge, route and spawn validations. The batch publishes only after
+water, bridge and spawn validations. The batch publishes only after
 every map passes. These source changes alone do not disable the live repair
 logic in separately distributed test builds; deployment of regenerated data
 and removal of that runtime dependency remain a distinct integration step.
@@ -902,8 +910,6 @@ arrival/fallback policy because it has no ordered return corridor.
 The retained physical boundary also applies the existing ground-exit proof to
 upper hull rays, so leaving a slope is not rejected as an upper wall; real
 walls and beams still require a clear remainder and continue to block.
-Known test-build map identities remain readable so saved user route points
-are preserved when returning to the original navigation resources.
 
 Temporary Bot suspension uses the basic centre/front/rear/right/left footprint:
 any missing valid support point enables the detailed solver without a vehicle
@@ -930,8 +936,8 @@ assets are not included; this project is not affiliated with or endorsed by
 Wargaming. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for lineage
 and bundled runtimes.
 
-Artillery uses its own parking connections and attack routes, or automatic
-navigation when the corresponding route is absent. It is never assigned another
+Artillery reaches, changes and returns to its parking by automatic navigation
+and follows its own attack routes in the endgame. It is never assigned another
 vehicle class's ordinary road or counted against its capacity. Ordinary class
 variants still share each road's three-vehicle main
 threshold before reserve/overflow admission. The route editor toolbar uses two
@@ -944,19 +950,19 @@ aiming and reloading; worker-local pursuit cannot replace it with an outside goa
 Physical displacement requests circle re-entry. Capture scoring keeps its native
 three-contributor rate limit. Recovery reverses no longer consume a cumulative
 half-forward-distance allowance; normal physical probes and route retries remain.
-Artillery uses authored travel when present and the previous automatic navigation
-when the corresponding deployment, relocation, defense or sortie connection is
-absent. See the updated [route-task validation](docs/testing/authored-route-tasks-20261025.md).
+Artillery deployment, relocation and parking return use automatic navigation;
+an endgame sortie follows an attack route, and defending reverses that route.
+See the updated [route-task validation](docs/testing/authored-route-tasks-20261025.md).
 
 ### Static navigation review removal test
 
-This test branch removes broad native static-edge review and its live missing-cell/link repair machinery for every map. The rebuilt Airfield graph is retained; the other 40 graphs are unchanged and are not represented as newly baked. Local displaced-hull connector checks, moving-vehicle avoidance, wreck costs, per-Bot contact recovery and final physical collision remain. Native gameplay and performance require testing on the exact client.
+This test branch removes broad native static-edge review and its live missing-cell/link repair machinery for every map. The rebuilt Airfield graph is retained; the other 40 graphs are not represented as newly baked. Local displaced-hull connector checks, moving-vehicle avoidance, wreck costs, per-Bot contact recovery and final physical collision remain. Native gameplay and performance require testing on the exact client.
 
-The route editor offers All class routes above All vehicle classes. Default route names are editable in shared, individual-class and total views; parking names are also editable. User-entered names stay unchanged when switching UI language. Authors can name the complete experimental layout in Chinese; English names are reviewed when that layout is adopted as the new bundled default. Renaming changes neither geometry nor class priorities. It shows effective per-class coloured routes and red SPG parking, without a separate shared-default line. Selecting a coloured route scopes edits to that vehicle class; overlapping routes can be selected by class in the list. All vehicle classes edits shared defaults in black. Shared travel edits preserve independently enabled class geometry, priorities and waiting places. Disabled class records follow shared travel with all waiting data removed and remain disabled. Shared defaults expose travel geometry only. A later class edit affects only that class. The symmetry checkbox controls whether the opposite team is updated; merely switching views does not replace geometry. Only explicit small parking places own waiting durations. A parent with such places grows on the selected route; collapsed groups retain a large parent marker. A parent with no small places is an ordinary travel node and cannot retain a waiting clock. Default routes can be deleted for a specific class or all classes, including from the total view; deletion follows route symmetry and excludes the lane from Bot allocation. Undo or resetting the profile restores deleted defaults. New routes contain fixed own/enemy spawn endpoints. Blank left clicks select nothing and add nothing; Shift-click or Insert point adds a draggable intermediate node, always before the terminal endpoint. Selecting fixed endpoints cannot move/delete them or clear redo history. The sixteen-node limit includes both endpoints. Existing reviewed capture-area terminals are retained. The Pit, Tundra and Lost City disable route symmetry; other maps reverse intermediate travel with fixed team endpoints. Waiting-mode blank clicks still add a 60-second place, and SPG parking keeps click-to-move. Double-clicking an existing route node opens waiting edits and detaches symmetry as an undoable change. This view changes no battle-side navigation work.
+The route editor offers All class routes above All vehicle classes. Default route names are editable in shared, individual-class and total views; parking names are also editable. User-entered names stay unchanged when switching UI language. Authors can name the complete experimental layout in Chinese; English names are reviewed when that layout is adopted as the new bundled default. Renaming changes neither geometry nor class priorities. It shows effective per-class coloured routes and red SPG parking, without a separate shared-default line. Selecting a coloured route scopes edits to that vehicle class; overlapping routes can be selected by class in the list. All vehicle classes edits shared defaults in black. A shared travel edit replaces the points of every class route of that lane, including the Default's own class routes, with the common sequence; class priorities are kept, and so are waiting places at nodes that did not move. Disabled class records follow shared travel with all waiting data removed and remain disabled. Shared defaults expose travel geometry only. A later class edit affects only that class. The symmetry checkbox controls whether the opposite team is updated; merely switching views does not replace geometry. Only explicit small parking places own waiting durations. A parent with such places grows on the selected route; collapsed groups retain a large parent marker. A parent with no small places is an ordinary travel node and cannot retain a waiting clock. A Default route can be deleted in All vehicle classes; deletion follows route symmetry and excludes the lane from Bot allocation. Undo or resetting the profile restores deleted defaults. New routes contain fixed own/enemy spawn endpoints. Blank left clicks select nothing and add nothing; Shift-click or Insert point adds a draggable intermediate node, always before the terminal endpoint. Selecting fixed endpoints cannot move/delete them or clear redo history. The sixteen-node limit includes both endpoints. Existing reviewed capture-area terminals are retained. The Pit, Tundra and Lost City disable route symmetry; other maps reverse intermediate travel with fixed team endpoints. Waiting-mode blank clicks still add a 60-second place, and SPG parking keeps click-to-move. Double-clicking an existing route node opens waiting edits and detaches symmetry as an undoable change. This view changes no battle-side navigation work.
 
-Route priorities are set per vehicle class (0..9, higher first). All vehicle classes has no priority control. All class routes allows editing the selected vehicle class route priority and the selected SPG parking priority; priority-only edits retain shared custom-route geometry and class membership. At fresh round creation, each Bot draws uniformly among available highest-priority lanes, with replacement until capacity is reached; lower priorities become eligible after that tier fills. Default class variants share the original lane capacity. Explicit fixed-slot custom routes retain their assignment authority. Corresponding Bots by class ordinal share symmetric lane-family draws and use their own team's geometry. Standalone/asymmetric routes draw independently; unmatched class counts, unavailable counterparts and exhausted capacity also allow local allocation. Empty/full route catalogs use automatic navigation. SPG parking regions use the same priority-before-random policy, reserving actual vehicle-sized clear space rather than distributing in region order. Edited default parking tied to symmetric lane families shares the draw when both sides have the same available families; standalone parking and unmatched safe spaces stay local. Source-catalog cost priorities retain their lower-first convention; editor priorities are higher-first. A fresh entropy seed is shared by the round's initial allocators without changing projectile random state. Published manifests preserve the choice across authority handoff and reconnect; runtime blockage/relocation remains under existing navigation owners. Save and apply for the next round; allocation adds no native movement queries or configuration rewrites.
+Route priorities are set per vehicle class (0..9, higher first). All vehicle classes has no priority control. All class routes allows editing the selected vehicle class route priority and the selected SPG parking priority; priority-only edits retain shared custom-route geometry and class membership. At fresh round creation, each Bot draws uniformly among available highest-priority lanes, with replacement until capacity is reached; lower priorities become eligible after that tier fills. Default class variants share their lane's capacity. Explicit fixed-slot custom routes retain their assignment authority. Corresponding Bots by class ordinal share symmetric lane-family draws and use their own team's geometry. Standalone/asymmetric routes draw independently; unmatched class counts, unavailable counterparts and exhausted capacity also allow local allocation. A vehicle class that no route admits shares its team's least-used route; tanks of a team with no route at all take the enemy base. SPG parking regions use the same priority-before-random policy, reserving actual vehicle-sized clear space rather than distributing in region order. Edited default parking tied to symmetric lane families shares the draw when both sides have the same available families; standalone parking and unmatched safe spaces stay local. Source-catalog cost priorities retain their lower-first convention; editor priorities are higher-first. A fresh entropy seed is shared by the round's initial allocators without changing projectile random state. Published manifests preserve the choice across authority handoff and reconnect; runtime blockage/relocation remains under existing navigation owners. Save and apply for the next round; allocation adds no native movement queries or configuration rewrites.
 
-Default SPG parking is deletable from the total, shared and SPG editor views. A bounded per-map deletion list persists after saving, reopening and applying the profile. Deleting parking also removes its edited override, leaves combat routes and opposite-side parking unchanged, and excludes it from initial placement and later artillery relocation. Deleting the last default parking uses automatic deployment rather than reinstating the deleted list. Undo restores the previous draft.
+Default SPG parking is deletable from the total, shared and SPG editor views. A bounded per-map deletion list persists after saving, reopening and applying the profile. Deleting parking also removes its edited override, leaves combat routes and opposite-side parking unchanged, and excludes it from initial placement and later artillery relocation. Deleting the last default parking leaves that team's artillery without positions: each SPG holds where it is and fires when it can, and the deleted list is not reinstated. Undo restores the previous draft.
 
 Deleting the last small waiting place restores a three-field ordinary parent gate, with no hold flag or clock. Contract loading/saving discards retired parent-only durations and empty waiting-place collections. Reselecting or double-clicking that parent only focuses its waiting editor; it cannot recreate a sixty-second small place. The explicit Add wait point action still permits intentional placement at the parent's coordinates. Existing nonempty places retain their individual times and geometry.
 

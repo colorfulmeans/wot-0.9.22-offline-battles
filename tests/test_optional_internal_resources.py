@@ -1,5 +1,4 @@
 """Source leads cannot silently become invented internal collision zones."""
-import json
 from pathlib import Path
 import sys
 import tempfile

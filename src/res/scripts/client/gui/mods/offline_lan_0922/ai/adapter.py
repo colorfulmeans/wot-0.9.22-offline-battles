@@ -1,8 +1,8 @@
-"""Plain-data adapter between a battle runtime and the pure bot planner.
+"""Plain-data adapter between a battle runtime and the local Bot driver.
 
 The adapter deliberately does not inspect BigWorld entities.  A caller sends
-JSON-like dictionaries and receives a JSON-safe order: a route/goal, a local
-movement command, and optional fire intent.  The caller remains responsible
+a JSON-like state and a server macro order and receives a JSON-safe local
+movement command with optional fire intent.  The caller remains responsible
 for visibility, collision probes, and applying commands to any client entity.
 """
 
@@ -14,7 +14,6 @@ import math
 from gui.mods.offline_lan_0922.ai.driver import (
     LocalDriver, WAYPOINT_ARRIVAL_RADIUS, recovery_probe_distance,
 )
-from gui.mods.offline_lan_0922.ai.planner import BattleDirector
 
 
 def _position(value, fallback=(0.0, 0.0, 0.0)):
@@ -26,22 +25,14 @@ def _position(value, fallback=(0.0, 0.0, 0.0)):
         return fallback
 
 
-def _contact(value):
-    if not isinstance(value, dict):
-        return None
-    result = dict(value)
-    result['position'] = _position(value.get('position'))
-    result['visible'] = bool(value.get('visible', False))
-    return result
-
-
 class BotAdapter(object):
-    """Owns pure planner/driver state for one map and battle seed."""
+    """Owns the local driver state of one battle's Bots.
 
-    def __init__(self, map_name, battle_seed, bases=None, bounds=None,
-                 navigation_target=None, baked_routes=None):
-        self.director = BattleDirector(map_name, battle_seed, bases, bounds,
-                                      baked_routes=baked_routes)
+    ``map_name`` and ``battle_seed`` are the runtime adapter factory's
+    arguments; the driver itself needs neither.
+    """
+
+    def __init__(self, map_name=None, battle_seed=None, navigation_target=None):
         self.driver = LocalDriver()
         self.navigation_target = navigation_target
         self._contact_peers = {}
@@ -53,12 +44,8 @@ class BotAdapter(object):
         self._withdrawal_attempts = {}
         self._flank_arrivals = {}
 
-    def register(self, bot_id, team, descriptor, display_name='Bot'):
-        return self.director.register(bot_id, team, descriptor, display_name)
-
     def forget(self, bot_id):
         self.driver.forget(bot_id)
-        self.director.agents.pop(int(bot_id), None)
         self._contact_peers.pop(int(bot_id), None)
         self._contact_attempts.pop(int(bot_id), None)
         self._contact_escapes.pop(int(bot_id), None)
@@ -70,9 +57,7 @@ class BotAdapter(object):
 
     def _hull_contact(self, bot_id, state, position):
         """Return geometry for a real hull contact across small gaps."""
-        shape = state.get('collision_shape') or (
-            state.get('half_width', 1.7), state.get('half_length', 3.5),
-            tank_collision.DEFAULT_SHAPE[2], tank_collision.DEFAULT_SHAPE[3])
+        shape = state['collision_shape']
         previous = self._contact_peers.get(bot_id)
         own_body = self.driver.collision_body(state)
         state['_hull_contact_receipt'] = dict(at=state.get('now'), separated=[])
@@ -235,11 +220,8 @@ class BotAdapter(object):
             preferred = 1.0 if longitudinal_offset > 0.0 else -1.0
         else:
             preferred = -1.0
-        shape = state.get('collision_shape') or (
-            state.get('half_width', 1.7), state.get('half_length', 3.5),
-            tank_collision.DEFAULT_SHAPE[2], tank_collision.DEFAULT_SHAPE[3])
-        half_width = float(state.get('half_width', shape[0]))
-        half_length = float(state.get('half_length', shape[1]))
+        half_width = float(state['half_width'])
+        half_length = float(state['half_length'])
         neighbours = state.get('neighbours', ())
         memory = self._contact_escape_memory(bot_id, position, contact, half_length, yaw)
         for sign in (preferred, -preferred):
@@ -294,8 +276,8 @@ class BotAdapter(object):
                 strategic.get('throttle_override') is not None):
             return None
         yaw = float(state.get('yaw', 0.0))
-        length = float(state.get('half_length', 3.5))
-        width = float(state.get('half_width', 1.7))
+        length = float(state['half_length'])
+        width = float(state['half_width'])
         history = self._wreck_history.setdefault(bot_id, {})
         # A short candidate gap or a second nearby corpse is still the same
         # local jam. Retire receipts only after leaving their encounter region.
@@ -468,9 +450,7 @@ class BotAdapter(object):
             side = 1.0 if int((attempt['elapsed']-6.0)/2.0) % 2 else -1.0
             sample_yaw = yaw + side*0.45
             pose_clear = state.get('push_pose_clear')
-            own_shape = state.get('collision_shape') or (
-                width, length, tank_collision.DEFAULT_SHAPE[2],
-                tank_collision.DEFAULT_SHAPE[3])
+            own_shape = state['collision_shape']
             if (self.driver._clear(direction_clear, sample_yaw, reach) and
                     (pose_clear is None or pose_clear(sample_yaw)) and
                     tank_collision.rotation_fraction(
@@ -480,41 +460,6 @@ class BotAdapter(object):
                   position[2]+forward[1]*reach)
         return target, dict(throttle=1.0, turn=turn, target_yaw=heading,
                             recovery_mode='wreck_push', recovery_probe_distance=reach)
-
-    def decide(self, state, direction_clear):
-        """Return a deterministic, serializable command for one bot.
-
-        ``state`` needs ``id``, ``slot``, ``position``, ``yaw``, ``speed``,
-        ``dt``, ``now`` and optionally ``health``, ``max_health``, ``contacts``
-        and ``neighbours``.  ``direction_clear(yaw)`` is the sole runtime probe.
-        """
-        strategic=self.plan_order(state)
-        return self._drive_order(int(state.get('id', 0)), state,
-                                 _position(state.get('position')),
-                                 strategic, direction_clear)
-
-    def plan_order(self,state):
-        """Select a local macro order before class-specific travel ownership."""
-        state = state if isinstance(state, dict) else {}
-        bot_id = int(state.get('id', 0))
-        position = _position(state.get('position'))
-        speed = float(state['speed'])
-        contacts = [_contact(item) for item in state.get('contacts', ())]
-        contacts = [item for item in contacts if item is not None]
-        team = self.director.agents[bot_id]['team']
-        now = float(state.get('now', 0.0))
-        for contact in contacts:
-            self.director.update_contact(
-                team, contact.get('id', 0), contact.get('team', 0),
-                contact['position'], contact.get('health', 1.0),
-                contact.get('max_health', 1.0), contact.get('class_tag'),
-                contact['visible'], now, contact.get('armor', 0.0),
-                contact.get('speed', 0.0))
-        strategic = self.director.order_for(
-            bot_id, position, float(state.get('yaw', 0.0)),
-            speed,
-            state.get('health', 1.0), state.get('max_health', 1.0), now)
-        return strategic
 
     def decide_with_order(self, state, strategic, direction_clear):
         """Apply a server macro order through the same local terrain driver."""
@@ -536,9 +481,7 @@ class BotAdapter(object):
         after contact is lost the ordinary route driver may turn and travel.
         Native motion still independently proves every realised movement.
         """
-        if strategic.get('combat_mode') not in (
-                'withdraw', 'low_health_retreat', 'magazine_reload_retreat', 'under_fire_withdraw',
-                'crossfire_withdraw'):
+        if strategic.get('combat_mode') not in ('withdraw', 'magazine_reload_retreat'):
             return None
         if strategic.get('throttle_override') is not None:
             return None
@@ -589,8 +532,8 @@ class BotAdapter(object):
         if abs(error) > math.pi / 3.0:
             evidence['phase'] = 'orientation_handoff'
             return None
-        length = float(state.get('half_length', 3.5))
-        width = float(state.get('half_width', 1.7))
+        length = float(state['half_length'])
+        width = float(state['half_width'])
         reach = min(distance, length * 1.6)
         clear = True
         blocker = None
@@ -645,6 +588,8 @@ class BotAdapter(object):
 
     def _drive_order_controls(self, bot_id, state, position, strategic,
                                        direction_clear):
+        # Every owner's realised pose extends the hull's own track.
+        self.driver.record_track(bot_id, position)
         # Navigation waits, withdrawal and contact plans do not execute drive.
         # Their receipts must not reuse the previous drive call's distances.
         self.driver.states.get(bot_id, {}).pop('arrival_trace', None)
@@ -734,7 +679,7 @@ class BotAdapter(object):
                     flank_arrival['key'] != flank_key or
                     math.hypot(position[0]-flank_arrival['position'][0],
                                position[2]-flank_arrival['position'][2]) >
-                    max(WAYPOINT_ARRIVAL_RADIUS, float(state.get('half_length', 3.5)))))):
+                    max(WAYPOINT_ARRIVAL_RADIUS, float(state['half_length']))))):
             self._flank_arrivals.pop(bot_id, None)
             flank_arrival = None
         if flank_arrival is not None:
@@ -756,9 +701,7 @@ class BotAdapter(object):
             WAYPOINT_ARRIVAL_RADIUS)
         if mechanical_hold:
             movement_intent = False
-        if strategic.get('combat_mode') not in (
-                'withdraw', 'low_health_retreat', 'magazine_reload_retreat', 'under_fire_withdraw',
-                'crossfire_withdraw'):
+        if strategic.get('combat_mode') not in ('withdraw', 'magazine_reload_retreat'):
             self._withdrawal_attempts.pop(bot_id, None)
         requested_dx = float(move_position[0]) - float(position[0])
         requested_dz = float(move_position[2]) - float(position[2])
@@ -772,10 +715,13 @@ class BotAdapter(object):
         # Runtime supplies the producer status. A close bypass is not an A* wait.
         navigation_wait = navigation_wait and state.get(
             'navigation_status', 'pending') in ('pending', 'blocked')
+        # An own-track retrace owns recovery like a contact plan. A pending
+        # path search must not freeze its checked exit halfway out.
+        navigation_wait = navigation_wait and not self.driver.retracing(bot_id)
         # A centreline endpoint never removes the leading half of the hull.
         state['navigation_probe_distance'] = max(
             math.hypot(target_dx, target_dz),
-            float(state.get('half_length', 3.5)) + max(0.5,
+            float(state['half_length']) + max(0.5,
             abs(float(state.get('speed', 0.0))) *
             max(0.0, float(state.get('decision_horizon', state.get('dt', 0.0))))))
         if not movement_intent:
@@ -792,8 +738,8 @@ class BotAdapter(object):
                 bot_id, int(state['slot']), position,
                 float(state.get('yaw', 0.0)), float(state.get('speed', 0.0)),
                 float(state.get('dt', 0.0)), state.get('neighbours', ()),
-                direction_clear, half_length=float(state.get('half_length', 3.5)),
-                half_width=float(state.get('half_width', 1.7)),
+                direction_clear, half_length=float(state['half_length']),
+                half_width=float(state['half_width']),
                 recovery_allowed=bool(state.get('navigation_recovery_allowed')),
                 body=self.driver.collision_body(state))
         else:
@@ -807,8 +753,8 @@ class BotAdapter(object):
                     target, state.get('neighbours', ()), direction_clear,
                     body=self.driver.collision_body(state),
                     velocity=state.get('velocity'),
-                    half_length=float(state.get('half_length', 3.5)),
-                    half_width=float(state.get('half_width', 1.7)),
+                    half_length=float(state['half_length']),
+                    half_width=float(state['half_width']),
                     movement_intent=movement_intent,
                     stopping_distance=state.get('stopping_distance'),
                     stop_at_target=stop_at_target,
@@ -823,8 +769,14 @@ class BotAdapter(object):
                         (('combat', strategic.get('target_kind'), strategic['target_id'])
                         if strategic.get('target_id') is not None and
                         not strategic.get('parking_phase') and strategic.get('combat_mode') not in
-                        ('base_defense', 'artillery_deploy', 'artillery_relocate') else None)),
+                        ('base_defense', 'artillery_deploy') else None)),
                     arrival_radius=strategic.get('arrival_radius') if stop_at_target else None)
+        if local.get('recovery_mode') != 'track_retrace':
+            # Only drive continues an own-track retrace. A contact plan or a
+            # withdrawal that takes the decision ends it, so the paused track
+            # records again from the pose that owner leaves.
+            self.driver.end_track_retrace(bot_id, position,
+                float(state.get('yaw', 0.0)), 'owner_changed')
         # Preserve the mature face-position intent which is separate from the
         # gun target.  At a route/cover stop it gives armoured turreted tanks
         # their stable 12-30 degree hull angle while the turret keeps tracking
@@ -851,9 +803,9 @@ class BotAdapter(object):
         if ((vehicle_blockage or native_blockage or active_replan) and movement_intent and not navigation_wait and
                 not local.get('navigation_recovery') and recovery_mode in (
                 'blocked', 'pivot_recovery', 'reverse_turn', 'short_forward_escape',
-                'short_reverse_escape', 'forward_escape', 'avoid') and
+                'short_reverse_escape', 'forward_escape', 'avoid', 'track_retrace') and
                 self.driver.recovery_replan(bot_id, position,
-                    float(state.get('half_length', 3.5)))):
+                    float(state['half_length']))):
             local['navigation_replan'] = True
         target_yaw = float(local['target_yaw'])
         turn = float(local['turn'])
@@ -926,7 +878,8 @@ class BotAdapter(object):
                 strategic.get('hull_angle_degrees'))
         for name in ('forward_blocked_by', 'reverse_blocked_by', 'recovery_probe_distance',
                      'recovery_probe_origin', 'recovery_probe_yaw', 'recovery_probe_length',
-                     'navigation_recovery', 'navigation_replan', 'partial_pivot_search'):
+                     'navigation_recovery', 'navigation_replan', 'partial_pivot_search',
+                     'track_retrace'):
             if name in local:
                 result[name] = local[name]
         if state.get('_contact_escape_evidence') is not None:

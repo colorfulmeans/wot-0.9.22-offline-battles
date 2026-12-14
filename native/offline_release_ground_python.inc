@@ -57,7 +57,7 @@ PyObject *WOT_CDECL rotation_envelope(PyObject *,PyObject *args) {
         });
         OwnedTuple result(2);result.set(0,world_numbers(value.data(),3));result.set(1,world_numbers(value.data()+3,3));
         return result.release();
-    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }
 
 PyObject *WOT_CDECL rotation_departure(PyObject *,PyObject *args) {
@@ -94,7 +94,7 @@ PyObject *WOT_CDECL rotation_departure(PyObject *,PyObject *args) {
             return std::array<int,2>{{(after>before+1.e-8 || (drivable && after>=before-1.e-8)) && swept>=before-1.e-8,inside}};
         });
         OwnedTuple result(2);result.set(0,int_new(value[0]));result.set(1,int_new(value[1]));return result.release();
-    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }
 
 PyObject *WOT_CDECL contact_ground(PyObject *,PyObject *args) {
@@ -144,5 +144,5 @@ PyObject *WOT_CDECL contact_ground(PyObject *,PyObject *args) {
             return std::array<double,3>{{velocity[0]*sine+velocity[1]*cosine,velocity[0]*cosine-velocity[1]*sine,velocity[2]}};
         });
         return world_numbers(result.data(),op==2?3:2);
-    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }

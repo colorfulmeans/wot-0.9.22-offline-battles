@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 import bot_state_rows
+import bot_descriptor_resolvers
 
 
 PORT_ROOT = Path(__file__).resolve().parents[1]
@@ -12,10 +13,11 @@ sys.path.insert(0, str(PORT_ROOT / 'server'))
 
 from lan_battle_server import (  # noqa: E402
     BattleState, CLIENT_BUILD_0922, Player,
-    PREBATTLE_SECONDS, TICK_HZ,
+    PREBATTLE_SECONDS, SIMULATION_WORKER_AUTHORITY_ID, TICK_HZ,
 )
 from gui.mods.offline_lan_0922.spawn_planner import SpawnPlanner  # noqa: E402
 from effective_params_fixture import effective_params  # noqa: E402
+import bot_tactics_fixture
 
 
 class _Socket(object):
@@ -29,7 +31,7 @@ def _player(player_id, team, x, z, world_pose=True):
         'name': 'leftTrackHealth', 'max_hp': 100.0, 'regen_hp': 70.0,
     }]
     return Player(
-        player_id, _Socket(), ('127.0.0.1', player_id),
+        player_id, _Socket(), ('127.0.0.1', player_id), vehicle='ussr:R11_MS-1',
         team=team, slot=max(0, player_id - 1), x=x, z=z,
         client_position=world_pose, health=1000, max_health=1000,
         effective_params=params,
@@ -38,7 +40,7 @@ def _player(player_id, team, x, z, world_pose=True):
 
 class ServerCaptureTests(unittest.TestCase):
     def _state(self):
-        state = BattleState(map_name='13_erlenberg')
+        state = BattleState(map_name='13_erlenberg', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.capture_bases = {1: ((0.0, 0.0),),
@@ -77,7 +79,7 @@ class ServerCaptureTests(unittest.TestCase):
     def test_modern_capture_requires_exact_ready_bases(self):
         state = self._state()
         state.capture_bases = {}
-        # This is the old Erlenberg tactical-route endpoint, not a retail base.
+        # No base is ready, so a tank standing anywhere captures nothing.
         state.players[2] = _player(2, 2, -146.2, -0.1)
 
         self.assertFalse(self._capture_tick(state))
@@ -199,7 +201,7 @@ class ServerCaptureTests(unittest.TestCase):
     def test_first_live_bot_publication_preserves_manifest_world_pose(self):
         state = self._state()
         state.players[1] = _player(1, 1, 200.0, 0.0)
-        state.bot_authority_id = 1
+        state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_roster = [{
             'id': 16, 'team': 2, 'slot': 0, 'name': 'Enemy',
         }]
@@ -212,10 +214,13 @@ class ServerCaptureTests(unittest.TestCase):
             # BotRuntime._manifest_entry marks its resolved spawn pose.
             'world_pose': True,
             'profile': {}, 'route': {'id': 'test', 'waypoints': []},
+            'skill': 'elite', 'skill_rating': 1.0,
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1', 'elite'),
         }
-        self.assertTrue(state.update_bot_manifest(1, {
-            'round_id': state.round_id, 'bots': [manifest_bot],
-        }))
+        self.assertTrue(state.update_bot_manifest(
+            SIMULATION_WORKER_AUTHORITY_ID, {
+                'round_id': state.round_id, 'bots': [manifest_bot],
+            }))
         self.assertTrue(state.bot_states[16]['world_pose'])
 
         # Real BotRuntime bot_state messages do not repeat world_pose.  The
@@ -228,9 +233,10 @@ class ServerCaptureTests(unittest.TestCase):
             'combat_fire_elapsed': 0.0, 'combat_fire_timer': 0.0,
             'stun_end_server_time_ms': 0,
         }
-        self.assertTrue(state.update_bot_states(1, bot_state_rows.publication({
-            'round_id': state.round_id, 'bots': [publication],
-        })))
+        self.assertTrue(state.update_bot_states(
+            SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication({
+                'round_id': state.round_id, 'bots': [publication],
+            })))
         self.assertTrue(state.bot_states[16]['world_pose'])
         self.assertTrue(self._capture_tick(state))
         self.assertEqual(1, state.rules_state['bases']['1']['points'])
@@ -374,6 +380,9 @@ class ServerCaptureTests(unittest.TestCase):
         state = self._state()
         player = _player(2, 2, 0.0, 0.0)
         state.players[2] = player
+        # The shooter of _apply_canonical_critical.
+        state.bot_states[11] = {'id': 11, 'team': 1, 'alive': True,
+                                'vehicle': 'ussr:R11_MS-1'}
         for offset in range(3):
             self._capture_tick(state, offset)
         self.assertEqual(3, state.rules_state['bases']['1']['points'])

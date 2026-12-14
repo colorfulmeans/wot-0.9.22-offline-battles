@@ -1,7 +1,6 @@
 """Five-class priorities, native refusal and fitting-tier boundaries."""
 import types
 import unittest
-from unittest import mock
 
 import test_port_0922_garage as fixture
 

@@ -91,23 +91,15 @@ Vec3 ricochet_departure(const Vec3 &impact, const Vec3 &reflected,
 }
 
 double magnitude(PyObject *raw) {
-    // Float-only copied inputs, same left-to-right sum as CPython 2.7.
-    // Scalar fallback uses abs(float(gravity or 0.0)).
-    if (sequence(raw)) {
-        double squared = 0.;
-        for (Py_ssize_t i = 0; i < size(raw); ++i) {
-            const double value = finite_number(items(raw)[i]);
-            squared += value * value;
-        }
-        return std::sqrt(squared);
+    // A float-only copied gravity vector, same left-to-right sum as CPython
+    // 2.7. A projectile always carries its frozen three-component gravity.
+    require_sequence(raw, 3, true);
+    double squared = 0.;
+    for (Py_ssize_t i = 0; i < 3; ++i) {
+        const double value = finite_number(items(raw)[i]);
+        squared += value * value;
     }
-    if (raw == none_object) return 0.;
-    return std::abs(finite_number(raw));
-}
-
-double chord_error(double gravity, double duration) {
-    const double time = std::max(0., duration);
-    return gravity * time * time / 8.;
+    return std::sqrt(squared);
 }
 
 double curvature_step(double gravity, double maximum_step,
@@ -135,32 +127,23 @@ PyObject *WOT_CDECL projectile_spatial(PyObject *, PyObject *args) {
         require_sequence(args, 3, true);
         PyObject **values = items(args);
         const int op = index_value(values[0]);
-        if (op < 0 || op > 5) throw Unsupported();
-        if (op == 4 || op == 5) {
+        if (op < 0 || op > 5 || op == 4) throw Unsupported();
+        if (op == 5) {
             require_sequence(values[1], 1, true);
-            require_sequence(values[2], op == 4 ? 1 : 4, true);
+            require_sequence(values[2], 4, true);
             PyObject *gravity_source = items(values[1])[0];
             const double gravity = projectile_spatial_law::magnitude(gravity_source);
-            double out = 0.;
-            if (op == 4) {
-                const double duration = finite_number(items(values[2])[0]);
-                profile.opcode(op);
-                out = profile.run([&] {
-                    return projectile_spatial_law::chord_error(gravity, duration);
-                });
-            } else {
-                PyObject **a = items(values[2]);
-                const double step = finite_number(a[0]);
-                const double error = finite_number(a[1]);
-                const double default_step = finite_number(a[2]);
-                const double default_error = finite_number(a[3]);
-                profile.opcode(op);
-                out = profile.run([&] {
-                    return projectile_spatial_law::curvature_step(
-                        gravity, step == 0. ? default_step : step,
-                        error == 0. ? default_error : error);
-                });
-            }
+            PyObject **a = items(values[2]);
+            const double step = finite_number(a[0]);
+            const double error = finite_number(a[1]);
+            const double default_step = finite_number(a[2]);
+            const double default_error = finite_number(a[3]);
+            profile.opcode(op);
+            const double out = profile.run([&] {
+                return projectile_spatial_law::curvature_step(
+                    gravity, step == 0. ? default_step : step,
+                    error == 0. ? default_error : error);
+            });
             if (!std::isfinite(out)) throw Unsupported();
             PyObject *object = float_new(out);
             if (!object) throw PythonAllocationFailed();
@@ -199,7 +182,7 @@ PyObject *WOT_CDECL projectile_spatial(PyObject *, PyObject *args) {
             });
             if (result.valid) return projectile_spatial_law::pack_vector(result.vector);
             // Integer zero means a successfully evaluated invalid reflection;
-            // None alone indicates unsupported input and Python fallback.
+            // None alone indicates unsupported input; the caller fails closed.
             PyObject *object = int_new(0);
             if (!object) throw PythonAllocationFailed();
             return object;
@@ -213,6 +196,6 @@ PyObject *WOT_CDECL projectile_spatial(PyObject *, PyObject *args) {
         return 0;
     } catch (...) {
         profile.fail();
-        return fallback();
+        return rejected();
     }
 }

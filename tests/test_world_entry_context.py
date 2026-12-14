@@ -20,7 +20,7 @@ class WorldEntryContextTests(unittest.TestCase):
                 [module._UNPREPARED_COLLISION_FILTER, None], vector,
                 vector(0.,0.,0.), 0., (-1.,1.,3.,3.), (0.,2.), None,
                 7, 5., None, [False], False, None, False, None, {},
-                None, module.ground_collision_filter,
+                module.ground_collision_filter,
                 types.SimpleNamespace(wg_collideSegment=engine))).dispatch
         first, second = context(first_engine), context(second_engine)
         rows = (((0.,2.,0.), (0.,-2.,0.), 0),)

@@ -1710,8 +1710,7 @@ class BootstrapLifecycleTests(unittest.TestCase):
             seen.append(tuple(result))
             return result
         modules['items'].vehicles.getDefaultAmmoForGun = record_native
-        with mock.patch.dict(sys.modules, modules), mock.patch.object(
-                DEFAULT_LOADOUTS, 'descriptor_roles', side_effect=AssertionError('Bot-only ammo policy')):
+        with mock.patch.dict(sys.modules, modules):
             selected = bootstrap._selected_vehicle({'vehicle': 'ussr:R11_MS-1'})
         self.assertTrue(seen)
         for record in selected['vehicles']:
@@ -2156,7 +2155,7 @@ class TopModuleRuleTests(unittest.TestCase):
     """Top fittings reproduce the exact #1513 comparison sequence."""
 
     def setUp(self):
-        self.bootstrap = BootstrapLifecycleTests._load(self)[0]
+        self.configuration = VEHICLE_CONFIGURATION
 
     @staticmethod
     def _part(name, level, compact_descr=0, price=0, **values):
@@ -2175,12 +2174,12 @@ class TopModuleRuleTests(unittest.TestCase):
                 self._part('_105mm_SPH_M4_L23', 5)]
 
         self.assertEqual('_105mm_Gun_T5E1M2',
-                         self.bootstrap._top_component(guns).name)
+                         self.configuration.top_component(guns).name)
 
     def test_a_tie_takes_the_later_entry(self):
         parts = [self._part('stock', 5), self._part('later', 5)]
 
-        self.assertEqual('later', self.bootstrap._top_component(parts).name)
+        self.assertEqual('later', self.configuration.top_component(parts).name)
 
     def test_unique_highest_level_wins_before_research_cost(self):
         lower = self._part('lower', 4, 101)
@@ -2189,7 +2188,7 @@ class TopModuleRuleTests(unittest.TestCase):
             unlocksDescrs=((99999, lower.compactDescr),
                            (1, highest.compactDescr)))
 
-        selected = self.bootstrap._top_component(
+        selected = self.configuration.top_component(
             (lower, highest), vehicle_type, 'engine')
 
         self.assertIs(highest, selected)
@@ -2203,7 +2202,7 @@ class TopModuleRuleTests(unittest.TestCase):
                            (100, tied_a.compactDescr),
                            (200, tied_b.compactDescr)))
 
-        selected = self.bootstrap._top_component(
+        selected = self.configuration.top_component(
             (lower, tied_a, tied_b), vehicle_type, 'engine')
 
         self.assertIs(lower, selected)
@@ -2264,7 +2263,7 @@ class TopModuleRuleTests(unittest.TestCase):
                                (wrong_cost, wrong.compactDescr)))
 
             with self.subTest(vehicle=vehicle_name):
-                selected = self.bootstrap._top_component(
+                selected = self.configuration.top_component(
                     (expected, wrong), vehicle_type, kind)
                 self.assertEqual(expected_name, selected.name)
 
@@ -2273,7 +2272,7 @@ class TopModuleRuleTests(unittest.TestCase):
         later = self._part('later', 5, 102, power=650)
         vehicle_type = types.SimpleNamespace(unlocksDescrs=())
 
-        selected = self.bootstrap._top_component(
+        selected = self.configuration.top_component(
             (stronger, later), vehicle_type, 'engine')
 
         self.assertIs(stronger, selected)
@@ -2292,7 +2291,7 @@ class TopModuleRuleTests(unittest.TestCase):
             type=vehicle_type,
             turret=types.SimpleNamespace(guns=(burst, later)))
 
-        selected = self.bootstrap._top_component(
+        selected = self.configuration.top_component(
             (burst, later), vehicle_type, 'gun', vehicle)
 
         self.assertIs(burst, selected)
@@ -2309,7 +2308,7 @@ class TopModuleRuleTests(unittest.TestCase):
             checked.append(component.name)
             return (component is not rejected, 'incompatible')
 
-        selected = self.bootstrap._top_component(
+        selected = self.configuration.top_component(
             (fallback, rejected), vehicle_type, 'engine', None,
             may_install)
 
@@ -2340,7 +2339,7 @@ class TopModuleRuleTests(unittest.TestCase):
         descriptor.mayInstallComponent = may_install
         descriptor.installComponent = install
 
-        self.bootstrap._install_top_modules(descriptor)
+        self.configuration.install_top_modules(descriptor)
 
         self.assertIs(fallback, descriptor.chassis)
         self.assertEqual([rejected.compactDescr, fallback.compactDescr],
@@ -2359,7 +2358,7 @@ class TopModuleRuleTests(unittest.TestCase):
                 mounted.compactDescr,))
 
         with self.assertRaisesRegex(ValueError, 'top chassis'):
-            self.bootstrap._install_top_modules(descriptor)
+            self.configuration.install_top_modules(descriptor)
 
     def test_install_component_fails_closed_when_every_candidate_is_rejected(self):
         selected = self._part('selected', 5, 102, maxLoad=40)
@@ -2374,7 +2373,7 @@ class TopModuleRuleTests(unittest.TestCase):
             installComponent=mock.Mock())
 
         with self.assertRaisesRegex(ValueError, 'no installable top chassis'):
-            self.bootstrap._install_top_modules(descriptor)
+            self.configuration.install_top_modules(descriptor)
 
         descriptor.installComponent.assert_not_called()
 
@@ -2397,7 +2396,7 @@ class TopModuleRuleTests(unittest.TestCase):
                 mounted_turret.compactDescr, mounted_gun.compactDescr])
 
         with self.assertRaisesRegex(ValueError, 'top turret'):
-            self.bootstrap._install_top_modules(descriptor)
+            self.configuration.install_top_modules(descriptor)
 
     def test_install_turret_fails_closed_when_every_pair_is_rejected(self):
         gun = self._part('gun', 5, 202, shots=())
@@ -2418,18 +2417,18 @@ class TopModuleRuleTests(unittest.TestCase):
 
         with self.assertRaisesRegex(
                 ValueError, 'no installable top turret/gun'):
-            self.bootstrap._install_top_modules(descriptor)
+            self.configuration.install_top_modules(descriptor)
 
         descriptor.installTurret.assert_not_called()
 
     def test_a_single_entry_keeps_the_retail_fitting(self):
         parts = [self._part('only', 1)]
 
-        self.assertEqual('only', self.bootstrap._top_component(parts).name)
+        self.assertEqual('only', self.configuration.top_component(parts).name)
 
     def test_an_empty_list_has_no_top(self):
-        self.assertIsNone(self.bootstrap._top_component(()))
-        self.assertIsNone(self.bootstrap._top_component(None))
+        self.assertIsNone(self.configuration.top_component(()))
+        self.assertIsNone(self.configuration.top_component(None))
 
 
 if __name__ == '__main__':

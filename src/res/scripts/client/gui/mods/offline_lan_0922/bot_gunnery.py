@@ -38,10 +38,12 @@ reaches for it at all.  That is what turns one probability into a ladder, so
 a stronger roster does not merely hesitate less often, it has strictly more
 tactics available.  An onset of zero is the original behaviour exactly.
 
-Every draw is seeded from stable round, Bot and target identity, so authority
-takeover reproduces the same gunner rather than re-rolling one mid-engagement.
-The radius law matches ``bot_runtime._dispersed_barrel_angles`` so the project
-keeps one truncated-half-normal idiom instead of two.
+Every draw is seeded from stable round, Bot and target identity, so a
+recomputed draw reproduces the same gunner rather than re-rolling one
+mid-engagement.
+The radius law matches the native weapon store's shot scatter
+(``NativeWeapons.scattered_angles``) so the project keeps one
+truncated-half-normal idiom instead of two.
 """
 
 import hashlib
@@ -75,12 +77,9 @@ PROVEN_CREW_LEVELS = (50, 75, 100)
 # recognisable habit ("that one never angles") instead of only Bots that
 # hesitate uniformly.
 CAPABILITY_WEAK_SPOT = 'weak_spot'
-CAPABILITY_SHELL_CHOICE = 'shell_choice'
 CAPABILITY_URGENT_COVER = 'urgent_cover'
 CAPABILITY_TACTICAL_COVER = 'tactical_cover'
 CAPABILITY_COVER_PEEK = 'cover_peek'
-CAPABILITY_CROSSFIRE = 'crossfire'
-CAPABILITY_WITHDRAW = 'withdraw'
 CAPABILITY_HULL_ANGLING = 'hull_angling'
 CAPABILITY_FLANK = 'flank'
 
@@ -99,10 +98,8 @@ TARGET_CAPABILITIES = (
     CAPABILITY_TARGET_RETALIATION, CAPABILITY_TARGET_HUMAN)
 
 CAPABILITIES = (
-    CAPABILITY_WEAK_SPOT, CAPABILITY_SHELL_CHOICE,
-    CAPABILITY_URGENT_COVER,
+    CAPABILITY_WEAK_SPOT, CAPABILITY_URGENT_COVER,
     CAPABILITY_TACTICAL_COVER, CAPABILITY_COVER_PEEK,
-    CAPABILITY_CROSSFIRE, CAPABILITY_WITHDRAW,
     CAPABILITY_HULL_ANGLING, CAPABILITY_FLANK) + TARGET_CAPABILITIES
 
 # Rolled once for the whole round from round and slot identity.
@@ -405,11 +402,6 @@ def resolve_rating(mode, round_id, team, slot):
     return _interpolate(_MODE_RATING_POINTS[mode], roll)
 
 
-def resolve_skill(mode, round_id, team, slot):
-    """Return the tier name labelling one roster slot's drawn rating."""
-    return skill_for_rating(resolve_rating(mode, round_id, team, slot))
-
-
 def capability_onset(capability):
     """Return the rating at which one capability starts to appear at all."""
     return normalize_rating(CAPABILITY_ONSETS.get(capability, 0.0))
@@ -444,7 +436,7 @@ def capability_allowed(rating, capability, *occasion):
     an aiming epoch or a cover-manoeuvre instance gives a Bot that hesitates;
     seeding it with the round and slot latches the answer for the battle.
     Nothing is stored either way, so the planner may recompute an order every
-    tick and an authority takeover cannot make a Bot change its mind.
+    tick without making a Bot change its mind.
 
     A rating of 0 never succeeds and a rating of 1 always does, so the ends
     of a preset stay honest.  In between, a capability with an onset above 0

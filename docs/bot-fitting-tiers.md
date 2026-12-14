@@ -122,7 +122,7 @@ are included in the exact-client resource audit.
 ## Validation
 
 - `python tools/run_test_suite.py --pattern test_bot_fittings.py`
-- Existing Bot gunnery, runtime, presentation, server manifest/takeover and
+- Existing Bot gunnery, runtime, presentation, server manifest and
   tier-consumable suites remain enabled; crew expectations now use 50/75/100/100.
 - `python tools/verify_bot_fittings.py CLIENT --output AUDIT.json` checks all
   576 vehicles / 2304 plans against exact packed resources: modules, compatible

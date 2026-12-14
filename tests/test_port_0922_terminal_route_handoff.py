@@ -5,6 +5,7 @@ import unittest
 
 from test_port_0922_server_bot_ai import BotPlanner, _bot, _bot_contact, _route, _state
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
+import bot_descriptor_resolvers
 
 
 class TerminalRouteHandoffTests(unittest.TestCase):
@@ -38,7 +39,8 @@ class TerminalRouteHandoffTests(unittest.TestCase):
         pose=scene[2][0]
         command=BotAdapter('86_himmelsdorf_winter',1).decide_with_order(dict(
             id=17,slot=1,team=2,position=(pose['x'],pose['y'],pose['z']),
-            yaw=pose['yaw'],speed=0.,dt=.1),order,lambda *a:True)
+            yaw=pose['yaw'],speed=0.,dt=.1,half_length=3.5,half_width=1.7,
+            collision_shape=bot_descriptor_resolvers.SHAPE),order,lambda *a:True)
         self.assertFalse(command['movement_intent'])
         self.assertTrue(command['control_trace']['face_override'])
         face=order['face_position']
@@ -105,7 +107,7 @@ class TerminalRouteHandoffTests(unittest.TestCase):
     def test_only_empty_magazine_retains_withdrawal_ownership(self):
         scene=self.scene();scene[2][0].update(health=10)
         order=self.order(scene)
-        self.assertNotIn(order['combat_mode'],('low_health_retreat','low_health_defend'))
+        self.assertNotIn(order['combat_mode'],('magazine_reload_retreat','magazine_reload_hold'))
         scene=self.scene();scene[2][0].update(clip=0,clip_size=4,fire_seq=1,reload_time=25.)
         order=self.order(scene)
         self.assertEqual('engage',order['combat_mode'])

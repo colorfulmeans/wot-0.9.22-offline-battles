@@ -20,8 +20,8 @@ Point point(PyObject *value) {
     Point result = {};
     for (int i = 0; i < 3; ++i) {
         result[i] = finite_number(items(value)[i]);
-        // Admission bound only: unusual inputs retain the Python law. This
-        // keeps intermediate quadratics finite, never clamps geometry.
+        // Admission bound only: unusual inputs are rejected. This keeps
+        // intermediate quadratics finite, never clamps geometry.
         if (std::abs(result[i]) > 1.e6) throw Unsupported();
     }
     return result;

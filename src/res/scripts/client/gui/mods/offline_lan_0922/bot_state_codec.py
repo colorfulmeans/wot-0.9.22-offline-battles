@@ -28,6 +28,7 @@ compare, so a row carries them rather than depending on a second message.
 
 import math
 from gui.mods.offline_lan_0922 import tank_contact_ledger, ram_motion
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 # Canonical orders. A row carries slot indices into these tuples, never names.
@@ -385,7 +386,7 @@ def encode_row(state):
                     raw = _wrapped_angle(raw)
                 row.append(_fixed(raw, scale, CLAMPS.get(name)))
             except (ValueError, TypeError, OverflowError) as error:
-                raise BotStateCodecError('%s: %s' % (name, error))
+                raise BotStateCodecError('%s: %s' % (name, _error_text(error)))
             continue
         value = state.get(name, 0)
         if name == 'turret_yaw':
@@ -399,7 +400,7 @@ def encode_row(state):
             else:
                 row.append(_fixed(value, scale, CLAMPS.get(name)))
         except (ValueError, TypeError, OverflowError) as error:
-            raise BotStateCodecError('%s: %s' % (name, error))
+            raise BotStateCodecError('%s: %s' % (name, _error_text(error)))
 
     if flags & F_HAS_AMMO:
         shells = list(ammo)

@@ -1,12 +1,13 @@
 """Report 202110: lane publication, executed aiming and capture defence."""
 import copy
-import math
 import unittest
 
 import test_port_0922_server_bot_ai as ai
 import test_port_0922_bot_runtime as runtime_fixtures
 import test_port_0922_bot_state_codec as wire
 from gui.mods.offline_lan_0922 import bot_state_codec as codec
+import bot_descriptor_resolvers
+import native_host
 
 
 class TargetEvidenceTests(unittest.TestCase):
@@ -144,7 +145,8 @@ class TargetEvidenceTests(unittest.TestCase):
             states={'1': dict(invaders=1, time_left=60)},
             contributors={'1': [dict(kind='human', id=2)]})
         contacts = {1: [dict(id=2, target_kind='human', visible=True,
-            position=dict(x=0, y=0, z=0), shootable_by_bot_ids=[11])], 2: []}
+            position=dict(x=0, y=0, z=0), shootable_by_bot_ids=[11],
+            radio_bot_until=dict.fromkeys((11, 12, 13), 100.0))], 2: []}
         update = lambda now: self.planner._update_base_defense(bots, contacts, defense, now)[1]
         self.assertIn(11, update(1))
         update(2)
@@ -192,7 +194,9 @@ class TargetEvidenceTests(unittest.TestCase):
         self.assertEqual(('bot', 19, False), tuple(decoded[k] for k in (
             'aim_feedback_kind', 'aim_feedback_id', 'aim_feedback_aligned')))
         self.assertAlmostEqual(2.6, decoded['aim_feedback_error'], places=4)
-        identity = dict(id=17, team=1, slot=0, name='KV13', max_health=1200)
+        identity = dict(id=17, team=1, slot=0, name='KV13', max_health=1200,
+                        vehicle='ussr:R11_MS-1',
+                        fitting=bot_descriptor_resolvers.wire('ussr:R11_MS-1'))
         admitted = ai.BattleState._sanitize_bot_state(decoded, identity, None, trusted=True)
         self.assertEqual(19, admitted['aim_feedback_id'])
         raw.update(alive=False)
@@ -205,12 +209,13 @@ class TargetEvidenceTests(unittest.TestCase):
 class LanePublicationTests(unittest.TestCase):
     def setUp(self):
         self.module = runtime_fixtures._load()
-        self.runtime = self.module.BotRuntime(1)
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.runtime.states = {11: dict(id=11, team=1, alive=True)}
         self.key = (1, 'bot', 19)
         self.target = dict(id=19, network_id=19, kind='bot', team=2,
             alive=True, x=0., y=0., z=100., health=500, max_health=1000)
-        self.runtime._renew_team_spot(self.key, 1.)
+        # A ten-second team spot from 1 s, as the native control writes it.
+        self.runtime._spot_until[self.key] = 11.
         self.runtime._visible_target_poses[self.key] = dict(self.target)
         self.runtime._server_orders[11] = dict(target_kind='bot', target_id=19)
         self.radio_left = 5.

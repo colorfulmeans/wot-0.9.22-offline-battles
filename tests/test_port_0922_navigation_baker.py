@@ -35,6 +35,8 @@ def load_module(name):
 space = load_module('space_bin_0922')
 baker = load_module('bake_navigation_0922')
 packed = load_module('packed_xml')
+# The reviewed navigation grid source; an edit to it updates this pin.
+NAVIGATION_GRID_SHA256 = '1dcb863e2486fb402173ecae84fd6329c4e5c5bee24f1d93c5570184fd38c59b'
 
 
 def section(name, version, offset, size, rows=0):
@@ -100,61 +102,8 @@ class CompiledSpace0922Test(unittest.TestCase):
             with self.assertRaises(baker.UnsafeBakeInputError):
                 baker.ctf_base_radii(invalid, graph['objective_bases'])
 
-    def test_ordinary_routes_use_one_canonical_reversible_polyline(self):
-        graph = {'bake': {'soft_route_fallbacks': []}}
-        routes = {
-            '1': [
-                {'id': 'through', 'capacity': 5, 'risk': 0.6,
-                 'role_weights': {'scout': 1.0},
-                 'waypoints': [[0.0, 0.0, False],
-                               [4.0, 4.0, True],
-                               [8.0, 8.0, False]]},
-                {'id': 'rear_guard', 'capacity': 1, 'risk': 0.1,
-                 'role_weights': {'artillery': 1.0},
-                 'waypoints': [[0.0, 0.0, False],
-                               [-4.0, 0.0, True]]},
-            ],
-            '2': [
-                {'id': 'through', 'capacity': 5, 'risk': 0.6,
-                 'role_weights': {'scout': 1.0},
-                 'waypoints': [[8.0, 8.0, False],
-                               [8.0, 4.0, True],
-                               [0.0, 0.0, False]]},
-                {'id': 'rear_guard', 'capacity': 1, 'risk': 0.1,
-                 'role_weights': {'artillery': 1.0},
-                 'waypoints': [[8.0, 8.0, False],
-                               [12.0, 8.0, True]]},
-            ],
-        }
-
-        result = baker.canonicalize_reversible_routes(graph, routes)
-
-        self.assertEqual(
-            [[8.0, 8.0, False], [4.0, 4.0, True],
-             [0.0, 0.0, False]],
-            result['2'][0]['waypoints'])
-        self.assertEqual(
-            [[8.0, 8.0, False], [12.0, 8.0, True]],
-            result['2'][1]['waypoints'])
-        self.assertEqual(
-            ['through'], graph['bake']['canonical_reversible_routes'])
-
-    def test_directional_fallback_mismatch_is_rejected(self):
-        graph = {'bake': {'soft_route_fallbacks': ['1:through']}}
-        route = {'id': 'through', 'capacity': 1, 'risk': 0.5,
-                 'role_weights': {},
-                 'waypoints': [[0.0, 0.0, False],
-                               [4.0, 4.0, False]]}
-        reverse = dict(route)
-        reverse['waypoints'] = list(reversed(route['waypoints']))
-        with self.assertRaisesRegex(
-                baker.UnsafeBakeInputError,
-                'reversible tactical fallback differs'):
-            baker.canonicalize_reversible_routes(
-                graph, {'1': [route], '2': [reverse]})
-
-    def test_final_validation_rejects_a_canonical_reverse_on_one_way_links(self):
-        legacy = baker._legacy_baker()
+    def test_validation_reports_no_route_statistics(self):
+        navgrid = baker.navgrid
         graph = {
             'cell_size': 4.0,
             'origin': (0.0, 0.0),
@@ -162,96 +111,31 @@ class CompiledSpace0922Test(unittest.TestCase):
             'width': 3,
             'height': 1,
             'heights_mm': [0, 0, 0],
-            # East-only links let team one cross the fixture but deliberately
-            # make the same sampled corridor invalid in reverse.
-            'links': [1 << 4, 1 << 4, 0],
+            'links': [1 << 4, (1 << 3) | (1 << 4), 1 << 3],
             'hazards': [0, 0, 0],
             'directions': [list(direction)
-                           for direction in legacy.DIRECTIONS],
-            'bake': {'soft_route_fallbacks': []},
+                           for direction in navgrid.DIRECTIONS],
         }
-        first = {
-            'id': 'through', 'capacity': 1, 'risk': 0.5,
-            'role_weights': {},
-            'waypoints': [[0.0, 0.0, False],
-                          [4.0, 0.0, True],
-                          [8.0, 0.0, False]],
-        }
-        second = dict(first)
-        second['waypoints'] = list(reversed(first['waypoints']))
-        routes = {'1': [first], '2': [second]}
+        result = navgrid.validate_graph(graph, {'bases': ((0.0, 0.0), (8.0, 0.0))})
+        self.assertEqual(1, result['components'])
+        self.assertEqual(3, result['base_path_nodes'])
+        self.assertEqual([], [key for key in result if 'route' in key])
 
-        graph['routes'] = baker.canonicalize_reversible_routes(
-            graph, routes)
-
-        with self.assertRaisesRegex(
-                ValueError, 'route segment is disconnected'):
-            legacy.validate_graph(
-                graph, {'bases': ((0.0, 0.0), (8.0, 0.0)),
-                        'routes': (), 'anchors': ()})
-
-    def test_navigation_baker_uses_neutral_pinned_baseline(self):
-        path = Path(baker.NAVIGATION_BAKER)
-        self.assertTrue(path.is_file())
-        self.assertEqual(
-            Path(baker.NAVIGATION_BASELINE_ROOT) / 'tools' /
-            'bake_navigation.py', path)
-        self.assertEqual(
-            baker.NAVIGATION_BAKER_SHA256,
-            hashlib.sha256(path.read_bytes()).hexdigest())
-        self.assertEqual(
-            'f5b0173c296cd36753a5866ba5e6f2119e3edb25',
-            baker.NAVIGATION_BASELINE_COMMIT)
-        self.assertEqual(7, len(baker.NAVIGATION_BASELINE_SHA256))
-        baseline_root = Path(baker.NAVIGATION_BASELINE_ROOT)
-        self.assertEqual('navigation_baseline_f5b0173', baseline_root.name)
-        self.assertEqual(
-            set(baker.NAVIGATION_BASELINE_SHA256),
-            {path.relative_to(baseline_root).as_posix()
-             for path in baseline_root.rglob('*') if path.is_file()})
-        for relative_path, digest in baker.NAVIGATION_BASELINE_SHA256.items():
-            baseline_path = baseline_root / Path(relative_path)
-            self.assertEqual(
-                digest, hashlib.sha256(baseline_path.read_bytes()).hexdigest())
-
-    def test_reviewed_gate_uses_decoded_team_starts_not_tactical_bases(self):
-        graph = json.loads((ROOT / 'navgraphs' / '84_winter.json').read_text())
-        objectives = tuple(tuple(point) for point in graph['objective_bases'])
-        route_starts = tuple(tuple(point) for point in graph['spawn_anchors'])
-        legacy = baker._legacy_baker()
-
-        exact = baker._target_tactical_config(
-            legacy, '84_winter', objectives, route_starts)
-        regression_fixture = baker._target_tactical_config(
-            legacy, '84_winter', objectives,
-            ((-410.0, -350.0), (410.0, 350.0)))
-
-        def ice_road_gate(config):
-            route = next(record for record in config['routes']
-                         if record['team'] == 1 and
-                         record['id'] == 'ice_road')
-            held = [point[:2] for point in route['points'] if point[2]]
-            self.assertEqual(1, len(held))
-            return held[0]
-
-        self.assertEqual(objectives, exact['bases'])
-        self.assertEqual((150.0, 318.0), ice_road_gate(exact))
-        self.assertEqual(
-            (-250.0, -22.0), ice_road_gate(regression_fixture))
-
-    def test_baker_applies_reviewed_route_removal_once_from_raw_authoring(self):
+    def test_bake_config_carries_the_objectives_and_no_routes(self):
         graph = json.loads((ROOT / 'navgraphs' / '06_ensk.json').read_text())
         objectives = tuple(tuple(point) for point in graph['objective_bases'])
-        route_starts = tuple(tuple(point) for point in graph['spawn_anchors'])
-        config = baker._target_tactical_config(
-            baker._legacy_baker(), '06_ensk', objectives, route_starts)
-        for team in (1, 2):
-            routes = [route for route in config['routes']
-                      if route['team'] == team]
-            self.assertEqual(
-                {'west_city', 'east_field'},
-                {route['id'] for route in routes})
-            self.assertEqual([7, 7], [route['capacity'] for route in routes])
+        config = baker._bake_config(graph['bounds'], objectives)
+        self.assertEqual(objectives, config['bases'])
+        self.assertEqual({'bounds', 'bases'}, set(config))
+        self.assertEqual(tuple(graph['bounds']), config['bounds'])
+
+    def test_navigation_grid_is_pinned_by_its_own_hash(self):
+        # A checkout may use CRLF; the pin is over the LF-normalized source.
+        source = (TOOLS / 'navigation_grid.py').read_bytes().replace(b'\r\n', b'\n')
+        self.assertEqual(NAVIGATION_GRID_SHA256, hashlib.sha256(source).hexdigest())
+        self.assertIs(baker.navgrid, sys.modules['navigation_grid'])
+        self.assertEqual(['wot_space_bin_utils'],
+                         sorted(path.name for path in (TOOLS / 'vendor').iterdir()))
 
     @staticmethod
     def _vehicle_chassis_visual(minimum, maximum):
@@ -322,16 +206,16 @@ class CompiledSpace0922Test(unittest.TestCase):
 
     def test_spawn_clearance_uses_yaw_oriented_maximum_chassis_obb(self):
         obstacles = types.SimpleNamespace(
-            raster_size=1.0, cells={(0, 4): [0.65, 2.4]})
-        legacy = types.SimpleNamespace(
-            VEHICLE_GROUND_CLEARANCE=0.65,
+            raster_size=1.0, cells={(0, 4): [0.6, 2.4]})
+        navgrid = types.SimpleNamespace(
+            OBSTACLE_FLOOR_HEIGHT=0.6,
             VEHICLE_CLEARANCE_HEIGHT=2.4)
 
         self.assertTrue(baker.spawn_obstacle_obb_blocked(
-            obstacles, 0.0, 0.0, 0.0, 0.0, 2.24, 5.46, legacy))
+            obstacles, 0.0, 0.0, 0.0, 0.0, 2.24, 5.46, navgrid))
         self.assertFalse(baker.spawn_obstacle_obb_blocked(
             obstacles, 0.0, 0.0, 0.0, math.pi / 2.0,
-            2.24, 5.46, legacy))
+            2.24, 5.46, navgrid))
 
     def test_spawn_clearance_rejects_overlapping_maximum_chassis_obbs(self):
         first = (0.0, 0.0, 0.0, 0.0)
@@ -411,8 +295,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         self.assertEqual(
             'offline-lan-0922-navgraph',
             loaded_without_manifest_identity['format'])
-        self.assertGreater(len(loaded['routes']['1']), 0)
-        self.assertGreater(loaded['validation']['route_segments'], 0)
+        self.assertNotIn('routes', loaded)
 
     def test_real_lakeville_graph_marks_compiled_water_cells_fatal(self):
         graph = ROOT / 'navgraphs' / '07_lakeville.json'
@@ -427,27 +310,8 @@ class CompiledSpace0922Test(unittest.TestCase):
         self.assertEqual(len(water_indexes), data['bake']['rejected_water_nodes'])
         self.assertTrue(all(data['heights_mm'][index] is None
                             for index in water_indexes))
-        self.assertGreater(data['validation']['route_segments'], 0)
 
-    def test_real_himmelsdorf_rear_guard_has_connected_locomotion(self):
-        graph = ROOT / 'navgraphs' / '04_himmelsdorf.json'
-        self.assertTrue(graph.is_file(), 'baked Himmelsdorf graph is missing')
-        data = json.loads(graph.read_text())
-
-        for team in ('1', '2'):
-            route = next(value for value in data['routes'][team]
-                         if value['id'] == 'rear_guard')
-            self.assertGreaterEqual(len(route['waypoints']), 2)
-            self.assertLessEqual(len(route['waypoints']), 16)
-            self.assertTrue(route['waypoints'][-1][2])
-            start = route['waypoints'][0]
-            anchor = data['spawn_anchors'][int(team) - 1]
-            self.assertLessEqual(
-                ((start[0] - anchor[0]) ** 2 +
-                 (start[1] - anchor[1]) ** 2) ** 0.5,
-                data['cell_size'] * 1.5)
-
-    def test_real_dday_graph_uses_packed_ctf_bases_and_valid_routes(self):
+    def test_real_dday_graph_uses_packed_ctf_bases(self):
         graph = ROOT / 'navgraphs' / '101_dday.json'
         self.assertTrue(graph.is_file(), 'baked D-Day graph is missing')
         data = json.loads(graph.read_text())
@@ -464,43 +328,21 @@ class CompiledSpace0922Test(unittest.TestCase):
         self.assertEqual([[], []], data['ctf_spawn_points'])
         self.assertEqual('ctf objectives projected onto validated graph',
                          data['spawn_anchor_source'])
-        self.assertLess(data['bake']['maximum_route_projection'], 8.0)
-        self.assertEqual([], data['bake']['soft_route_fallbacks'])
         self.assertGreater(data['bake']['rejected_obstacle_nodes'], 0)
         self.assertEqual(sum(bool(v&1) for v in data['hazards']),data['bake']['rejected_water_nodes'])
         self.assertEqual(1.2,data['bake']['water_depth_limit'])
-        self.assertEqual(90, data['validation']['route_segments'])
-        for team, start, finish in (
-                ('1', data['spawn_anchors'][0], data['spawn_anchors'][1]),
-                ('2', data['spawn_anchors'][1], data['spawn_anchors'][0])):
-            self.assertEqual({'beach', 'village', 'cliff'},
-                             {route['id'] for route in data['routes'][team]})
-            for route in data['routes'][team]:
-                self.assertEqual(16, len(route['waypoints']))
-                self.assertEqual(start, route['waypoints'][0][:2])
-                self.assertEqual(finish, route['waypoints'][-1][:2])
 
-    def test_real_thepit_routes_start_after_verified_one_way_ingress(self):
+    def test_real_thepit_spawns_use_verified_one_way_ingress(self):
         graph = ROOT / 'navgraphs' / '100_thepit.json'
         self.assertTrue(graph.is_file(), 'baked The Pit graph is missing')
         data = json.loads(graph.read_text())
 
         self.assertTrue(data['bake']['directed_spawn_ingress'])
-        self.assertEqual([], data['bake']['soft_route_fallbacks'])
         for team in ('1', '2'):
             ingress = data['validation']['spawn_ingress'][team]
             self.assertTrue(ingress['forward_connected'])
             self.assertTrue(ingress['reverse_links_absent'])
             self.assertGreater(ingress['one_way_links'], 0)
-            start = data['spawn_anchors'][int(team) - 1]
-            finish = data['spawn_anchors'][2 - int(team)]
-            self.assertEqual(
-                {'rim_west', 'pit', 'rim_east'},
-                {route['id'] for route in data['routes'][team]})
-            for route in data['routes'][team]:
-                self.assertEqual(16, len(route['waypoints']))
-                self.assertEqual(start, route['waypoints'][0][:2])
-                self.assertEqual(finish, route['waypoints'][-1][:2])
 
     def test_real_eiffel_graph_uses_ctf_objectives_and_mature_obstacle_rules(self):
         graph = (ROOT / 'navgraphs' /
@@ -521,7 +363,6 @@ class CompiledSpace0922Test(unittest.TestCase):
         self.assertEqual('ctf objectives projected onto validated graph',
                          data['spawn_anchor_source'])
         self.assertGreater(data['bake']['soft_model_instances'], 0)
-        self.assertGreater(data['bake']['local_obstacle_instances'], 0)
         self.assertGreater(data['bake']['bridge_model_instances'], 0)
         self.assertGreater(data['bake']['bridge_surface_triangles'], 0)
         # Exact BSP2 v2 decoding exposes the authored Eiffel collision that
@@ -539,18 +380,8 @@ class CompiledSpace0922Test(unittest.TestCase):
         self.assertAlmostEqual(0.81698,
                                data['bake']['retained_fraction'], places=5)
         self.assertEqual(1, data['validation']['components'])
-        self.assertEqual(90, data['validation']['route_segments'])
         self.assertLessEqual(max(data['validation']['spawn_start_reach_metres']),
                              data['cell_size'])
-        for team, start, finish in (
-                ('1', data['spawn_anchors'][0], data['spawn_anchors'][1]),
-                ('2', data['spawn_anchors'][1], data['spawn_anchors'][0])):
-            self.assertEqual({'tower_west', 'center', 'tower_east'},
-                             {route['id'] for route in data['routes'][team]})
-            for route in data['routes'][team]:
-                self.assertEqual(16, len(route['waypoints']))
-                self.assertEqual(start, route['waypoints'][0][:2])
-                self.assertEqual(finish, route['waypoints'][-1][:2])
 
     def test_every_shipped_map_has_a_complete_validated_spawn_formation(self):
         graph_root = ROOT / 'navgraphs'
@@ -579,7 +410,14 @@ class CompiledSpace0922Test(unittest.TestCase):
                     True, validation['spawn_compiled_bsp_obb_clearance'])
                 self.assertIs(
                     True, validation['spawn_pairwise_obb_clearance'])
-                mounted = validation.get('spawn_railway_revalidation')
+                # Eleven graphs were revalidated with every chassis and
+                # mounted hull; the rest keep the chassis-only envelope.
+                mounted = validation['spawn_vehicle_bounds_source'] == (
+                    '#1513 collision_client chassis and mounted hull boundingBox')
+                if not mounted:
+                    self.assertEqual(
+                        '#1513 collision_client chassis visual boundingBox',
+                        validation['spawn_vehicle_bounds_source'])
                 self.assertAlmostEqual(
                     2.418090105 if mounted else 2.239622,
                     validation['spawn_vehicle_half_width_metres'], places=6)
@@ -588,19 +426,24 @@ class CompiledSpace0922Test(unittest.TestCase):
                     validation['spawn_vehicle_half_length_metres'], places=6)
                 self.assertEqual(1068 if mounted else 534,
                     validation['spawn_vehicle_resources_scanned'])
-                if mounted:
-                    self.assertEqual(30, mounted['slots_checked'])
-                    self.assertEqual([], mounted['vehicle_envelope']['undonated_hull_resources'])
-                    self.assertTrue(mounted['hard_and_soft_clearance'])
-                    self.assertTrue(mounted['directed_home_connection'])
-                    self.assertTrue(mounted['pairwise_clearance'])
-                else:
-                    self.assertEqual(
-                        'vehicles/japan/J24_Mi_To_130_tons/collision_client/'
-                        'Chassis.visual_processed',validation['spawn_vehicle_width_source'])
-                    self.assertEqual(
-                        'vehicles/british/GB63_TOG_II/collision_client/'
-                        'Chassis.visual_processed',validation['spawn_vehicle_length_source'])
+                self.assertEqual(
+                    'vehicles/japan/J24_Mi_To_130_tons/collision_client/' +
+                    ('Hull' if mounted else 'Chassis') + '.visual_processed',
+                    validation['spawn_vehicle_width_source'])
+                self.assertEqual(
+                    ('vehicles/german/G45_G_Tiger/collision_client/Hull'
+                     if mounted else
+                     'vehicles/british/GB63_TOG_II/collision_client/Chassis') +
+                    '.visual_processed', validation['spawn_vehicle_length_source'])
+                # The obstacle re-measure checks every slot with the graph's
+                # own published envelope.
+                remeasure = validation['spawn_obstacle_revalidation']
+                self.assertEqual(30, remeasure['slots_checked'])
+                self.assertEqual(
+                    {'half_width': validation['spawn_vehicle_half_width_metres'],
+                     'half_length': validation['spawn_vehicle_half_length_metres']},
+                    remeasure['vehicle_envelope'])
+                self.assertEqual([], remeasure['preexisting_unreachable_slots'])
                 self.assertNotIn(
                     'fallback', data['spawn_formation_source'].lower())
 
@@ -626,8 +469,8 @@ class CompiledSpace0922Test(unittest.TestCase):
             bounds = resource['boxes'][instance[13]][:6]
             records.append(baker._soft_destructible_spawn_obb(
                 transform, bounds))
-        legacy = types.SimpleNamespace(
-            VEHICLE_GROUND_CLEARANCE=0.65,
+        navgrid = types.SimpleNamespace(
+            OBSTACLE_FLOOR_HEIGHT=0.6,
             VEHICLE_CLEARANCE_HEIGHT=2.4)
         obstacles = types.SimpleNamespace(
             raster_size=1.0, cells={}, soft_spawn_obbs=records)
@@ -638,13 +481,13 @@ class CompiledSpace0922Test(unittest.TestCase):
         # The captured M41 90 birth pose is inside wire (32386, 24).
         self.assertTrue(baker.spawn_soft_destructible_obb_blocked(
             obstacles, -26.0, 386.0, 3.829, math.pi,
-            half_width, half_length, legacy))
+            half_width, half_length, navgrid))
         failures = []
         for team in ('1', '2'):
             for slot, pose in enumerate(graph['spawn_formations'][team]):
                 if baker.spawn_soft_destructible_obb_blocked(
                         obstacles, pose[0], pose[2], pose[1], pose[3],
-                        half_width, half_length, legacy):
+                        half_width, half_length, navgrid):
                     failures.append((team, slot))
 
         # Soft objects at exact decoded spawns are cleared during startup;
@@ -685,116 +528,166 @@ class CompiledSpace0922Test(unittest.TestCase):
                     record['sha256'],
                     hashlib.sha256(graph_path.read_bytes()).hexdigest())
 
-    def test_every_shipped_map_has_exact_tactical_route_contracts(self):
+    def test_every_shipped_map_keeps_its_topology_and_carries_no_routes(self):
         graph_root = ROOT / 'navgraphs'
         paths = sorted(path for path in graph_root.glob('*.json')
                        if path.name != 'manifest.json')
         self.assertEqual(41, len(paths))
-        roles = {
-            'brawler', 'support', 'flanker',
-            'sniper', 'scout', 'artillery',
-        }
+        navigation_baker = load_module('bake_navigation_0922')
+        navgrid = navigation_baker.navgrid
+        baker_policy = navigation_baker.NAVIGATION_COLLISION_POLICY
+        chokepoints = load_module('build_chokepoint_local_meshes')
+
+        identity_history = ('capture_coordinate_previous_sha256', 'terrain_edge_previous_sha256',
+                            'navigation_previous_sha256', 'navigation_previous_sha256s',
+                            'route_previous_sha256')
+
+        def route_fields(node, path=''):
+            found = []
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    child = path + '.' + key if path else key
+                    if 'route' in key or 'previous_sha256' in key:
+                        found.append(child)
+                    found.extend(route_fields(value, child))
+            elif isinstance(node, list):
+                for item in node:
+                    found.extend(route_fields(item, path))
+            return found
+
+        def without_routes(graph):
+            # Exactly what removing the old routes and old identities deleted.
+            result = copy.deepcopy(graph)
+            del result['routes']
+            route_statistics = ('route_segments', 'maximum_route_detour',
+                                'maximum_opening_regression', 'maximum_anchor_offset')
+            for key in route_statistics + ('water_rebake_layered_routes',):
+                result['validation'].pop(key, None)
+            for key in ('canonical_reversible_routes', 'maximum_route_projection',
+                        'soft_route_fallbacks', 'soft_route_fallback_causes'):
+                del result['bake'][key]
+            railway = result['bake'].get('railway_obstacles')
+            for record in (result['bake'].get('continuous_terrain_validation'),
+                           (railway or {}).get('validation')):
+                for key in route_statistics:
+                    (record or {}).pop(key, None)
+            if railway:
+                del railway['routes_preserved']
+            # Collision proofs recorded for the old route segments.
+            (result['bake'].get('local_meshes') or {}).pop('geometry_provenance', None)
+            for key in identity_history:
+                result.pop(key, None)
+            return result
+
+        def with_local_hazard_rebake(graph, current):
+            # tools/rebake_local_mesh_hazards.py measured water and cliff
+            # edges only on local samples with no height and no hazard bit.
+            for patch, rebaked in zip(graph.get('local_meshes', ()), current.get('local_meshes', ())):
+                for index, height in enumerate(patch['heights_mm']):
+                    if (height is None and not patch['hazards'][index] and
+                            rebaked['hazards'][index] in (navgrid.HAZARD_WATER, navgrid.HAZARD_EDGE)):
+                        patch['hazards'][index] = rebaked['hazards'][index]
+            return graph
+
+        def with_chokepoint_meshes(graph, current):
+            # tools/build_chokepoint_local_meshes.py later added local meshes
+            # to three re-measured graphs, with one empty re-measure receipt
+            # layer each (test_port_0922_chokepoint_local_meshes checks the
+            # meshes). They have no re-measure removals to replay.
+            if graph['map'] in chokepoints.CHOKEPOINTS:
+                self.assertNotIn('local_meshes', graph)
+                self.assertNotIn('local_meshes', graph['bake'])
+                graph['local_meshes'] = copy.deepcopy(current['local_meshes'])
+                graph['bake']['local_meshes'] = copy.deepcopy(
+                    current['bake']['local_meshes'])
+            return graph
+
+        def with_obstacle_remeasure(graph, current):
+            # tools/remeasure_navigation_obstacles_0922.py removed the nodes
+            # it lists, and links only; it folded in the retired railway
+            # receipts.
+            catalog = (ROOT / 'destructibles' / (graph['map'] + '.json')).read_bytes()
+            listed = json.loads(catalog)['impassable_wreck_instances']
+            receipt = current['bake']['obstacle_remeasure']
+            self.assertEqual(baker_policy, receipt['policy'])
+            self.assertEqual(hashlib.sha256(catalog).hexdigest(),
+                             receipt['destructible_catalog_sha256'])
+            self.assertEqual(len(listed), receipt['impassable_wreck_instances'])
+            # The floor the graph was measured with, under its former names,
+            # and the counts of the local-obstacle pass deleted in e0ff0027.
+            bake = graph['bake']
+            floor = bake.pop('vehicle_ground_clearance')
+            self.assertEqual(floor, bake.pop('local_obstacle_max_height'))
+            self.assertEqual(floor, bake.pop('compiled_local_obstacles')[
+                'maximum_local_height'])
+            del bake['local_obstacle_instances']
+            self.assertEqual(floor, receipt['recorded_obstacle_floor_height'])
+            bake['obstacle_floor_height'] = navgrid.OBSTACLE_FLOOR_HEIGHT
+            layers = [graph] + list(graph.get('local_meshes', ()))
+            current_layers = [current] + list(current.get('local_meshes', ()))
+            self.assertEqual(len(layers), len(current_layers))
+            self.assertEqual(len(layers), len(receipt['layers']))
+            railway = graph['bake'].pop('railway_obstacles', None)
+            railway_layers = list((railway or {}).get('layers', ()))
+            # Stalingrad's local meshes came after the railway pass, which
+            # removed nothing from them.
+            railway_layers += [
+                {'removed_node_indices': [], 'removed_directed_links': 0}
+                for unused in layers[len(railway_layers):]]
+            for layer, now, done, earlier in zip(
+                    layers, current_layers, receipt['layers'], railway_layers):
+                removed = set(done['removed_node_indices'])
+                self.assertLessEqual(set(earlier['removed_node_indices']), removed)
+                for index in removed - set(earlier['removed_node_indices']):
+                    self.assertIsNotNone(layer['heights_mm'][index])
+                    layer['heights_mm'][index] = None
+                self.assertEqual([], [index for index, (old, new) in enumerate(
+                    zip(layer['links'], now['links'])) if new & ~old])
+                self.assertEqual(
+                    done['removed_directed_links'] - earlier['removed_directed_links'],
+                    sum(bin(old).count('1') - bin(new).count('1')
+                        for old, new in zip(layer['links'], now['links'])))
+                layer['links'] = list(now['links'])
+            spawn = current['validation']['spawn_obstacle_revalidation']
+            earlier = graph['validation'].pop('spawn_railway_revalidation', None)
+            earlier = (earlier or {}).get('changes', [])
+            self.assertEqual(earlier, spawn['changes'][:len(earlier)])
+            for change in spawn['changes'][len(earlier):]:
+                slot = graph['spawn_formations'][change['team']]
+                self.assertEqual(change['before'], slot[change['slot']])
+                slot[change['slot']] = change['after']
+            # The graph's own summary describes the re-measured graph.
+            summary = navgrid.validate_graph(current, {'bases': current['bases']})
+            self.assertEqual(summary, dict(
+                (key, current['validation'][key]) for key in summary))
+            graph['validation'].update(summary)
+            graph['validation']['spawn_obstacle_revalidation'] = spawn
+            graph['bake']['obstacle_remeasure'] = receipt
+            graph['bake']['navigation_collision_policy'] = receipt['policy']
+            return graph
+
         for path in paths:
             with self.subTest(map=path.stem):
                 data = json.loads(path.read_text())
                 # Railway pruning already left some disconnected static
                 # pockets in the retained input. Compare actual topology,
                 # not its stale pre-pruning "one component" summary.
-                legacy=load_module('bake_navigation_0922')._legacy_baker()
                 prior=json.loads(subprocess.check_output(['git','show',
                     '100bac61:navgraphs/'+path.name],cwd=ROOT))
-                before=legacy._connected_components(prior)
-                after=legacy._connected_components(data)
+                before=navgrid._connected_components(prior)
+                after=navgrid._connected_components(data)
                 self.assertEqual(len(before),len(after),(path.stem,'new disconnected pocket'))
                 self.assertEqual(len(after),data['validation']['components'])
                 self.assertGreaterEqual(data['validation']['largest_fraction'],
                     round(before[0]/float(sum(before)),5))
-                self.assertEqual(
-                    sum(len(route['waypoints']) - 1
-                        for team in ('1', '2')
-                        for route in data['routes'][team]),
-                    data['validation']['route_segments'])
-
-                soft_routes = set(data['bake']['soft_route_fallbacks'])
-                self.assertEqual(
-                    soft_routes,
-                    set(data['bake']['soft_route_fallback_causes']))
-                self.assertTrue(all(
-                    isinstance(cause, str) and cause
-                    for cause in
-                    data['bake']['soft_route_fallback_causes'].values()))
-                team_metadata = []
-                route_keys = set()
-                for team in ('1', '2'):
-                    routes = data['routes'][team]
-                    route_ids = [route['id'] for route in routes]
-                    if path.stem == '04_himmelsdorf':
-                        self.assertEqual(
-                            {'banana', 'hill', 'rail', 'rear_guard'},
-                            set(route_ids))
-                    elif path.stem == '06_ensk':
-                        self.assertEqual(
-                            {'west_city', 'east_field'}, set(route_ids))
-                        self.assertEqual(
-                            [7, 7],
-                            [route['capacity'] for route in routes])
-                    else:
-                        self.assertEqual(3, len(routes))
-                    self.assertEqual(len(route_ids), len(set(route_ids)))
-                    own = data['spawn_anchors'][int(team) - 1]
-                    enemy = data['spawn_anchors'][2 - int(team)]
-                    metadata = []
-                    for route in routes:
-                        route_key = '%s:%s' % (team, route['id'])
-                        route_keys.add(route_key)
-                        self.assertEqual(own, route['waypoints'][0][:2])
-                        self.assertGreaterEqual(route['capacity'], 1)
-                        self.assertGreaterEqual(route['risk'], 0.0)
-                        self.assertLessEqual(route['risk'], 1.0)
-                        self.assertEqual(roles, set(route['role_weights']))
-                        self.assertTrue(all(
-                            0.0 <= value <= 1.0
-                            for value in route['role_weights'].values()))
-                        self.assertGreaterEqual(len(route['waypoints']), 2)
-                        self.assertLessEqual(len(route['waypoints']), 16)
-                        for x, z, unused_hold in route['waypoints']:
-                            column = int(round(
-                                (x - data['origin'][0]) / data['cell_size']))
-                            row = int(round(
-                                (z - data['origin'][1]) / data['cell_size']))
-                            self.assertGreaterEqual(column, 0)
-                            self.assertLess(column, data['width'])
-                            self.assertGreaterEqual(row, 0)
-                            self.assertLess(row, data['height'])
-                            index = row * data['width'] + column
-                            if data['heights_mm'][index] is None:
-                                # A former waypoint cell may now be occupied by
-                                # solid railway stock. Existing projection must
-                                # still find support within the arrival radius.
-                                removed=data['bake']['railway_obstacles']['layers'][0]['removed_node_indices']
-                                self.assertIn(index,removed)
-                                from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
-                                grid=TerrainGrid(lambda *a:None,baked_graph=data)
-                                safe=grid._nearest_baked_cell((column,row),3)
-                                self.assertIsNotNone(safe)
-                                self.assertLessEqual(math.hypot(safe[0]-column,safe[1]-row)*data['cell_size'],12.)
-                            self.assertEqual(0, data['hazards'][index] & 3)
-                        if (route.get('terminal_hold', False) or
-                                route['id'] == 'rear_guard'):
-                            self.assertTrue(route['waypoints'][-1][2])
-                        else:
-                            self.assertEqual(enemy, route['waypoints'][-1][:2])
-                        metadata.append((
-                            route['id'], route['capacity'], route['risk'],
-                            route['role_weights'],
-                            bool(route.get('terminal_hold', False))))
-                    for role in roles - {'artillery'}:
-                        self.assertGreater(
-                            max(route['role_weights'][role]
-                                for route in routes), 0.0)
-                    team_metadata.append(metadata)
-                self.assertEqual(team_metadata[0], team_metadata[1])
-                self.assertTrue(soft_routes.issubset(route_keys))
+                # Bot routes come from the built-in Default tactics, and a
+                # graph names only its own identity.
+                self.assertEqual([], route_fields(data))
+                shipped=subprocess.check_output(['git','show',
+                    '54c995f9:navgraphs/'+path.name],cwd=ROOT)
+                self.assertEqual(with_obstacle_remeasure(with_chokepoint_meshes(
+                    with_local_hazard_rebake(without_routes(json.loads(shipped)), data),
+                    data), data), data)
 
     def test_reads_0920_bwt2_chunk_vector(self):
         settings = struct.pack('<f4i3I', 100.0, -4, 3, -4, 3, 0, 0, 0)
@@ -830,23 +723,23 @@ class CompiledSpace0922Test(unittest.TestCase):
             identity, (2.5, 0.7, -0.25, 3.5, 2.0, 0.25))
         inside_clearance = baker._soft_destructible_spawn_obb(
             identity, (2.49, 0.7, -0.25, 3.5, 2.0, 0.25))
-        legacy = types.SimpleNamespace(
-            VEHICLE_GROUND_CLEARANCE=0.65,
+        navgrid = types.SimpleNamespace(
+            OBSTACLE_FLOOR_HEIGHT=0.6,
             VEHICLE_CLEARANCE_HEIGHT=2.4)
 
         # At 90 degrees the 2 m half-length lies on X.  Its clearance shell
         # ends at x=2.5, where exact contact is allowed but 1 cm inside is not.
         self.assertFalse(baker.spawn_soft_destructible_obb_blocked(
             types.SimpleNamespace(soft_spawn_obbs=(touching,)),
-            0.0, 0.0, 0.0, math.pi / 2.0, 1.0, 2.0, legacy))
+            0.0, 0.0, 0.0, math.pi / 2.0, 1.0, 2.0, navgrid))
         self.assertTrue(baker.spawn_soft_destructible_obb_blocked(
             types.SimpleNamespace(soft_spawn_obbs=(inside_clearance,)),
-            0.0, 0.0, 0.0, math.pi / 2.0, 1.0, 2.0, legacy))
+            0.0, 0.0, 0.0, math.pi / 2.0, 1.0, 2.0, navgrid))
         # Without the rotation the 1 m half-width lies on X, so the same body
         # remains a full metre outside the expanded chassis footprint.
         self.assertFalse(baker.spawn_soft_destructible_obb_blocked(
             types.SimpleNamespace(soft_spawn_obbs=(inside_clearance,)),
-            0.0, 0.0, 0.0, 0.0, 1.0, 2.0, legacy))
+            0.0, 0.0, 0.0, 0.0, 1.0, 2.0, navgrid))
 
     def test_compiled_bridge_keeps_walkable_deck_and_blocks_body(self):
         deck = ((0.0, 2.0, 0.0), (4.0, 2.0, 0.0), (0.0, 2.0, 4.0))
@@ -869,12 +762,12 @@ class CompiledSpace0922Test(unittest.TestCase):
                 self.blockers.append(triangle)
 
         obstacles = Obstacles()
-        legacy = types.SimpleNamespace(
+        navgrid = types.SimpleNamespace(
             _is_bridge_model=lambda name: 'bridge' in name.lower())
 
         baker._raster_compiled_collision_instance(
             obstacles, 'content/WideBridge.primitives_processed',
-            [deck, body], legacy)
+            [deck, body], navgrid)
 
         self.assertEqual(1, obstacles.bridge_instance_count)
         self.assertEqual(1, obstacles.bridge_surface_triangle_count)
@@ -915,12 +808,12 @@ class CompiledSpace0922Test(unittest.TestCase):
             ((-1.0, -2.0, -3.0), (-4.0, -5.0, -6.0),
              (-7.0, -8.0, -9.0)),
         ]
-        legacy = types.SimpleNamespace(
+        navgrid = types.SimpleNamespace(
             _bsp_triangles=lambda unused_section, unused_names, unused_flags:
             self.fail('version 2 must not use the legacy parser'))
 
         decoded = baker._bsp_triangles_0922(
-            self._bsp2_v2(triangles, node_count=3, shared_count=2), legacy)
+            self._bsp2_v2(triangles, node_count=3, shared_count=2), navgrid)
 
         self.assertEqual(triangles, decoded)
 
@@ -928,7 +821,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         triangle = ((0.0, 0.0, 0.0),
                     (1.0, 0.0, 0.0),
                     (0.0, 1.0, 0.0))
-        legacy = types.SimpleNamespace(_bsp_triangles=None)
+        navgrid = types.SimpleNamespace(_bsp_triangles=None)
         wrong_triangle_count = bytearray(self._bsp2_v2([triangle]))
         struct.pack_into('<I', wrong_triangle_count, 16, 2)
         malformed = (
@@ -942,7 +835,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         for section_data in malformed:
             with self.subTest(length=len(section_data)):
                 with self.assertRaises(ValueError):
-                    baker._bsp_triangles_0922(section_data, legacy)
+                    baker._bsp_triangles_0922(section_data, navgrid)
 
     def test_bsp2_legacy_layout_remains_compatible(self):
         triangle = ((0.0, 1.0, 2.0),
@@ -952,11 +845,11 @@ class CompiledSpace0922Test(unittest.TestCase):
                         struct.pack('<9fI',
                                     *(triangle[0] + triangle[1] + triangle[2] +
                                       (0,))))
-        legacy = types.SimpleNamespace(
+        navgrid = types.SimpleNamespace(
             _bsp_triangles=lambda value, names, flags:
             [('legacy', value, names, flags)])
 
-        decoded = baker._bsp_triangles_0922(section_data, legacy)
+        decoded = baker._bsp_triangles_0922(section_data, navgrid)
 
         self.assertEqual([('legacy', section_data, (), {})], decoded)
 
@@ -1031,11 +924,10 @@ class CompiledSpace0922Test(unittest.TestCase):
         arena = (-500.0, -500.0, 500.0, 500.0)
         config = {
             'bounds': arena,
-            # Prokhorovka's east lane waypoint. The baseline baker's 16 m
-            # anchor margin used to push the sampled rectangle out to x=512,
-            # and Bot A* reached every cell baked out there.
-            'anchors': ((496.0, -316.0),),
-            'bases': ((-126.0, 446.0), (54.0, -446.0)),
+            # An objective at the arena's east edge. A 16 m margin used to
+            # push the sampled rectangle out to x=512, and Bot A* reached
+            # every cell baked out there.
+            'bases': ((496.0, -316.0), (54.0, -446.0)),
         }
 
         self.assertEqual(
@@ -1053,9 +945,9 @@ class CompiledSpace0922Test(unittest.TestCase):
         self.assertLess(sampled[2] - arena[2], 4.0)
         self.assertLess(sampled[3] - arena[3], 4.0)
 
-    def test_sampling_grid_refuses_an_anchor_outside_the_play_area(self):
+    def test_sampling_grid_refuses_an_objective_outside_the_play_area(self):
         config = {'bounds': (-500.0, -500.0, 500.0, 500.0),
-                  'anchors': ((504.0, 0.0),)}
+                  'bases': ((504.0, 0.0), (0.0, 0.0))}
 
         with self.assertRaises(space.UnsafeBakeInputError):
             baker._target_sampling_bounds('05_prohorovka', config, 4.0)
@@ -1205,7 +1097,7 @@ class CompiledSpace0922Test(unittest.TestCase):
                     return False
                 return blocked(x, z, ground, margin)
 
-        legacy = types.SimpleNamespace(
+        navgrid = types.SimpleNamespace(
             HAZARD_EDGE=2, HAZARD_WATER=1, WATER_DEPTH_LIMIT=0.9,
             BRIDGE_OBSTACLE_MARGIN=1.0, VEHICLE_HALF_WIDTH=2.15,
             MAX_GRADE_UP=0.38, MAX_GRADE_DOWN=0.38,
@@ -1218,13 +1110,13 @@ class CompiledSpace0922Test(unittest.TestCase):
             x, z, ground: edge_clear(x, z, ground)
             if edge_clear is not None else True,
         )
-        return Terrain(), Obstacles(), legacy
+        return Terrain(), Obstacles(), navgrid
 
     def test_lakeville_corner_link_changes_only_the_proved_two_bits(self):
         graph = self._lakeville_corner_graph()
         segments = []
         samples = []
-        terrain, obstacles, legacy = self._lakeville_corner_dependencies(
+        terrain, obstacles, navgrid = self._lakeville_corner_dependencies(
             segment_clear=lambda unused_terrain, unused_obstacles, start, end:
             segments.append((start, end)) or True,
             edge_clear=lambda x, z, ground:
@@ -1232,7 +1124,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         )
 
         added = baker.install_lakeville_narrow_corner_link(
-            graph, terrain, obstacles, legacy)
+            graph, terrain, obstacles, navgrid)
 
         self.assertEqual(1, added)
         self.assertEqual(2, len(segments))
@@ -1254,7 +1146,7 @@ class CompiledSpace0922Test(unittest.TestCase):
                 if name == 'corner_hazard':
                     graph['hazards'][0] = 3
                 calls = []
-                terrain, obstacles, legacy = self._lakeville_corner_dependencies(
+                terrain, obstacles, navgrid = self._lakeville_corner_dependencies(
                     segment_clear=lambda unused_terrain, unused_obstacles,
                     start, unused_end: calls.append(start) or
                     not (name == 'one_way' and len(calls) == 2),
@@ -1270,7 +1162,7 @@ class CompiledSpace0922Test(unittest.TestCase):
 
                 with self.assertRaises(space.UnsafeBakeInputError):
                     baker.install_lakeville_narrow_corner_link(
-                        graph, terrain, obstacles, legacy)
+                        graph, terrain, obstacles, navgrid)
 
                 self.assertEqual([0, 0, 0, 0], graph['links'])
 
@@ -1295,7 +1187,7 @@ class CompiledSpace0922Test(unittest.TestCase):
 
         terrain = Terrain()
         obstacles = Obstacles()
-        legacy = types.SimpleNamespace(
+        navgrid = types.SimpleNamespace(
             HAZARD_WATER=1,
             HAZARD_EDGE=2,
             HAZARD_SHALLOW_WATER=4,
@@ -1318,7 +1210,7 @@ class CompiledSpace0922Test(unittest.TestCase):
                 lambda unused_terrain, unused_obstacles,
                 unused_start, unused_end: True),
         )
-        return terrain, obstacles, legacy
+        return terrain, obstacles, navgrid
 
     @staticmethod
     def _reviewed_adapter_graph(origin=(0.0, 0.0), width=3, height=3):
@@ -1355,10 +1247,10 @@ class CompiledSpace0922Test(unittest.TestCase):
             'points': ((0.0, 0.0), (4.0, 4.0)),
             'side_states': {(4.0, 0.0): 2, (0.0, 4.0): 2},
         }
-        terrain, obstacles, legacy = self._reviewed_adapter_dependencies()
+        terrain, obstacles, navgrid = self._reviewed_adapter_dependencies()
 
         record = baker.install_reviewed_narrow_corner_link(
-            graph, terrain, obstacles, legacy, contract)
+            graph, terrain, obstacles, navgrid, contract)
 
         self.assertEqual('safe_diagonal', record['kind'])
         self.assertEqual(2, record['directed_links_added'])
@@ -1373,7 +1265,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         graph['hazards'][1] = 2
         graph['hazards'][2] = 3
         original = copy.deepcopy(graph)
-        terrain, obstacles, legacy = self._reviewed_adapter_dependencies()
+        terrain, obstacles, navgrid = self._reviewed_adapter_dependencies()
         contract = {
             'id': 'test_safe_diagonal',
             'points': ((0.0, 0.0), (4.0, 4.0)),
@@ -1382,7 +1274,7 @@ class CompiledSpace0922Test(unittest.TestCase):
 
         with self.assertRaises(space.UnsafeBakeInputError):
             baker.install_reviewed_narrow_corner_link(
-                graph, terrain, obstacles, legacy, contract)
+                graph, terrain, obstacles, navgrid, contract)
 
         self.assertEqual(original, graph)
 
@@ -1403,11 +1295,11 @@ class CompiledSpace0922Test(unittest.TestCase):
             'side_states': {(4.0, 0.0): 2},
             'maximum_water_depth': 0.9,
         }
-        terrain, obstacles, legacy = self._reviewed_adapter_dependencies(
+        terrain, obstacles, navgrid = self._reviewed_adapter_dependencies(
             edge=lambda x, unused_z, unused_ground: x != 4.0)
 
         record = baker.install_reviewed_terrain_path(
-            graph, terrain, obstacles, legacy, contract)
+            graph, terrain, obstacles, navgrid, contract)
 
         self.assertEqual('edge_erosion', record['kind'])
         self.assertEqual(1, record['revived_nodes'])
@@ -1442,14 +1334,14 @@ class CompiledSpace0922Test(unittest.TestCase):
             'side_states': {(4.0, 0.0): 1},
             'maximum_water_depth': 1.1,
         }
-        terrain, obstacles, legacy = self._reviewed_adapter_dependencies(
+        terrain, obstacles, navgrid = self._reviewed_adapter_dependencies(
             water=lambda x, unused_z, unused_ground:
             1.0 if 2.0 <= x <= 6.0 else 0.0,
             edge=lambda x, unused_z, unused_ground:
             not (2.0 <= x <= 6.0))
 
         record = baker.install_reviewed_terrain_path(
-            graph, terrain, obstacles, legacy, contract)
+            graph, terrain, obstacles, navgrid, contract)
 
         self.assertEqual(1.0, record['maximum_water_depth'])
         self.assertEqual(4, graph['hazards'][middle])
@@ -1461,9 +1353,9 @@ class CompiledSpace0922Test(unittest.TestCase):
         # between these two constants is what made bots queue on the dry bank
         # of a twenty-centimetre ditch while the native probe was willing to
         # drive it, so the baker refuses to bake when they disagree.
-        legacy = baker._legacy_baker()
+        navgrid = baker.navgrid
 
-        self.assertEqual(legacy.WATER_DEPTH_LIMIT,
+        self.assertEqual(navgrid.WATER_DEPTH_LIMIT,
                          baker.SHALLOW_WATER_THRESHOLD)
         self.assertEqual(1.2, baker.SHALLOW_WATER_THRESHOLD)
 
@@ -1472,7 +1364,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         # Ordinary navigable water no longer sets HAZARD_SHALLOW_WATER, so a
         # contract that still expected it would describe a graph this baker
         # cannot produce and would fail its own pre-mutation assertion.
-        legacy = baker._legacy_baker()
+        navgrid = baker.navgrid
         contracts = []
         for records in baker._REVIEWED_TERRAIN_PATH_CONTRACTS.values():
             contracts.extend(records)
@@ -1484,7 +1376,7 @@ class CompiledSpace0922Test(unittest.TestCase):
                 for point, hazard in (contract.get(key) or {}).items():
                     with self.subTest(contract=contract['id'], point=point):
                         self.assertFalse(
-                            int(hazard) & legacy.HAZARD_SHALLOW_WATER)
+                            int(hazard) & navgrid.HAZARD_SHALLOW_WATER)
 
     def test_reviewed_ford_leaves_ordinary_navigable_water_unflagged(self):
         # One ford, both sides of the limit: the deep cell keeps the shallow
@@ -1516,16 +1408,16 @@ class CompiledSpace0922Test(unittest.TestCase):
                 return 0.5
             return 0.0
 
-        terrain, obstacles, legacy = self._reviewed_adapter_dependencies(
+        terrain, obstacles, navgrid = self._reviewed_adapter_dependencies(
             water=water,
             edge=lambda x, unused_z, unused_ground: not 2.0 <= x <= 14.0)
 
         record = baker.install_reviewed_terrain_path(
-            graph, terrain, obstacles, legacy, contract)
+            graph, terrain, obstacles, navgrid, contract)
 
         self.assertEqual(1.0, record['maximum_water_depth'])
         self.assertEqual(2, record['revived_nodes'])
-        self.assertEqual(legacy.HAZARD_SHALLOW_WATER, graph['hazards'][deep])
+        self.assertEqual(navgrid.HAZARD_SHALLOW_WATER, graph['hazards'][deep])
         self.assertEqual(0, graph['hazards'][knee])
         self.assertEqual(0, graph['heights_mm'][deep])
         self.assertEqual(0, graph['heights_mm'][knee])
@@ -1553,7 +1445,7 @@ class CompiledSpace0922Test(unittest.TestCase):
                 graph['hazards'][self._adapter_index(
                     graph, (4.0, 0.0))] = (3 if name == 'side' else 2)
                 original = copy.deepcopy(graph)
-                terrain, obstacles, legacy = self._reviewed_adapter_dependencies(
+                terrain, obstacles, navgrid = self._reviewed_adapter_dependencies(
                     height=(lambda x, unused_z: x)
                     if name == 'grade' else None,
                     water=(lambda unused_x, unused_z, unused_ground: 1.0)
@@ -1566,7 +1458,7 @@ class CompiledSpace0922Test(unittest.TestCase):
 
                 with self.assertRaises(space.UnsafeBakeInputError):
                     baker.install_reviewed_terrain_path(
-                        graph, terrain, obstacles, legacy, contract)
+                        graph, terrain, obstacles, navgrid, contract)
 
                 self.assertEqual(original, graph)
 
@@ -1595,12 +1487,12 @@ class CompiledSpace0922Test(unittest.TestCase):
             index = self._adapter_index(graph, point)
             graph['heights_mm'][index] = 8500
             graph['links'][index] = east if point[0] == -198.0 else west
-        terrain, obstacles, legacy = self._reviewed_adapter_dependencies(
+        terrain, obstacles, navgrid = self._reviewed_adapter_dependencies(
             surface=lambda x, z: 8.5
             if 80.0 <= z <= 92.0 and -198.0 <= x <= -190.0 else None)
 
         record = baker.install_munchen_underpass(
-            graph, terrain, obstacles, legacy)
+            graph, terrain, obstacles, navgrid)
 
         self.assertEqual('underpass_layer', record['kind'])
         self.assertEqual(3, record['replaced_upper_layer_nodes'])
@@ -1657,7 +1549,7 @@ class CompiledSpace0922Test(unittest.TestCase):
             def blocked(self, unused_x, unused_z, unused_height, margin):
                 return False
 
-        legacy = types.SimpleNamespace(
+        navgrid = types.SimpleNamespace(
             DIRECTIONS=directions,
             WATER_DEPTH_LIMIT=0.9,
             VEHICLE_HALF_WIDTH=2.15,
@@ -1671,8 +1563,8 @@ class CompiledSpace0922Test(unittest.TestCase):
         )
 
         record = baker.find_downhill_spawn_ingress(
-            graph, Terrain(), Obstacles(), (0.0, 0.0), (10.0, 0.0), legacy)
-        validation = baker.install_downhill_spawn_ingress(graph, record, legacy)
+            graph, Terrain(), Obstacles(), (0.0, 0.0), (10.0, 0.0), navgrid)
+        validation = baker.install_downhill_spawn_ingress(graph, record, navgrid)
 
         self.assertEqual([[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]],
                          record['cells'])
@@ -1709,7 +1601,7 @@ class CompiledSpace0922Test(unittest.TestCase):
 
         directions = ((-1, -1), (0, -1), (1, -1), (-1, 0),
                       (1, 0), (-1, 1), (0, 1), (1, 1))
-        legacy = types.SimpleNamespace(
+        navgrid = types.SimpleNamespace(
             DIRECTIONS=directions, WATER_DEPTH_LIMIT=0.9,
             VEHICLE_HALF_WIDTH=2.15, HAZARD_WATER=1, HAZARD_EDGE=2,
             _ground_height=lambda terrain, unused_obstacles, x, z:
@@ -1718,7 +1610,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         )
         with self.assertRaises(space.UnsafeBakeInputError):
             baker.find_downhill_spawn_ingress(
-                graph, Terrain(), Obstacles(), (0.0, 0.0), (10.0, 0.0), legacy)
+                graph, Terrain(), Obstacles(), (0.0, 0.0), (10.0, 0.0), navgrid)
 
 
 if __name__ == '__main__':

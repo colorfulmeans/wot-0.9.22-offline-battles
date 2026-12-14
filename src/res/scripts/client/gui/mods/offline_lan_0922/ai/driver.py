@@ -9,13 +9,17 @@ steering, so it is safe to exercise outside the BigWorld client.
 from gui.mods.offline_lan_0922.worker_diagnostics import observed
 
 import math
-import types as _types
 from gui.mods.offline_lan_0922 import tank_collision, native_math
 
 
 WAYPOINT_ARRIVAL_RADIUS = 1.5
 # Route admission is a separate policy from the physical slope-grip curve.
 NAVIGATION_MAX_GRADE = math.tan(math.radians(25.0))
+# native/world_stage.cpp probes a hull's way with horizontal rays this far
+# above its ground contact. Planning reviews a segment with the same rays,
+# and the baked graphs treat any collision the lowest ray can meet, up to a
+# hull's height, as an obstacle.
+HULL_PROBE_HEIGHTS = (0.6, 1.1, 1.6)
 SLOPE_ALIGNMENT_GRADE = math.tan(math.radians(22.5))
 SLOPE_ALIGNMENT_TURN = math.radians(45.0)
 NAVIGATION_WAIT_RECOVERY_SECONDS = 4.0
@@ -32,6 +36,23 @@ RECOVERY_TIMING_STRIDE = 7
 RECOVERY_YAW_OFFSET = 0.85
 RECOVERY_SWEEP_FRACTIONS = (0.25, 0.50, 0.75, 1.0)
 RECOVERY_COMMIT_MINIMUM = 0.5
+# Realised hull positions retained for backing a pinned hull out along its own
+# track. Returning within one sample spacing of a recorded place erases the
+# loop in between, so shuffling inside a pocket cannot push the entry track
+# out of the bounded history.
+TRACK_SAMPLE_SPACING = 0.5
+TRACK_SAMPLE_HEIGHT = 2.0
+TRACK_SAMPLE_LIMIT = 64
+# One retrace decision proves at most this rotation toward its track. The
+# runtime still checks every realised substep of the turn.
+RETRACE_TURN_STEP = 0.25
+RETRACE_ALIGNMENT = 0.05
+# Backing straight still approaches the track within this heading error.
+RETRACE_STRAIGHT_ERROR = math.pi * 0.25
+# Only a track that lies behind the hull can be backed along. A hull that
+# reversed into its place has its own track ahead.
+RETRACE_TRACK_BEHIND = math.pi * 0.5
+RETRACE_LEASE_SECONDS = 20.0
 
 
 def recovery_probe_distance(half_length):
@@ -40,8 +61,13 @@ def recovery_probe_distance(half_length):
 
 
 def short_escape_remaining(command, position):
-	"""Keep a cached straight escape bounded by its original checked endpoint."""
-	if command.get('recovery_mode') not in ('short_forward_escape', 'short_reverse_escape'):
+	"""Keep a cached checked escape bounded by its original checked endpoint.
+
+	An own-track retrace may turn while it backs. Its endpoint is measured
+	along the reverse heading that was checked when the action was selected.
+	"""
+	if command.get('recovery_mode') not in ('short_forward_escape',
+			'short_reverse_escape', 'track_retrace'):
 		return None
 	origin = command.get('recovery_probe_origin')
 	if origin is None:
@@ -122,7 +148,7 @@ def gun_yaw_limits(descriptor):
 
 def _rear_laying_deferred(hull_yaw, target_yaw, minimum_yaw, maximum_yaw,
                          rear_turn, allow_rear_start):
-    """The tactical cooldown gates both native and reference aim admission."""
+    """The tactical cooldown gates native aim admission."""
     relative = _angle_delta(target_yaw, hull_yaw)
     margin = min(0.04, max(0.0, maximum_yaw-minimum_yaw)*0.25)
     return (not allow_rear_start and not rear_turn and
@@ -131,168 +157,63 @@ def _rear_laying_deferred(hull_yaw, target_yaw, minimum_yaw, maximum_yaw,
             not minimum_yaw+margin <= relative <= maximum_yaw-margin)
 
 
-def _reference_combat_hull_aim(hull_yaw, target_yaw, minimum_yaw, maximum_yaw,
-		turn, throttle, recovery_mode, has_target=True,
-		combat_mode=None, movement_intent=False, withdrawal_aim=False,
-		rear_turn=0.0, allow_rear_start=True):
-	"""Turn a limited-traverse hull until its gun can physically bear."""
-	if _rear_laying_deferred(hull_yaw, target_yaw, minimum_yaw, maximum_yaw,
-			rear_turn, allow_rear_start):
-		return float(turn), float(throttle), False
-	if movement_intent and combat_mode in ('artillery_deploy', 'artillery_relocate'):
-		# Deployment keeps the current travel steering even for a rear threat.
-		# A stationary firing area may lay the hull after physical arrival.
-		return float(turn), float(throttle), False
-	if not has_target or recovery_mode in ('avoid', 'blocked', 'reverse_turn',
-			'pivot_recovery', 'forward_escape', 'short_forward_escape', 'short_reverse_escape',
-			'contact_escape', 'wreck_push', 'friendly_yield',
-			'nav_wait', 'physical_hold'):
-		return float(turn), float(throttle), False
-	limited = not (float(minimum_yaw) <= -math.pi + 0.1 and
-	               float(maximum_yaw) >= math.pi - 0.1)
-	relative = _angle_delta(target_yaw, hull_yaw)
-	margin = min(0.04, max(0.0, maximum_yaw - minimum_yaw) * 0.25)
-	rear_unreachable = (limited and
-	                    (rear_turn or (allow_rear_start and abs(relative) > math.pi * 0.5)) and
-	                    not minimum_yaw + margin <= relative <= maximum_yaw - margin)
-	if rear_unreachable:
-		# A retreat cannot preserve frontal armour or fire at a rear threat
-		# which the installed turret cannot reach. Brake and lay the chassis.
-		# Keep the admitted side across the +/-pi seam for this same target;
-		# target jitter must not repeatedly reverse both hull and turret.
-		center = (float(minimum_yaw) + float(maximum_yaw)) * 0.5
-		delta = _angle_delta(target_yaw - center, hull_yaw)
-		if rear_turn and abs(relative) > math.pi * 0.5 and delta * float(rear_turn) < 0.0:
-			delta += math.copysign(2.0 * math.pi, float(rear_turn))
-		return max(-1.0, min(1.0, delta / 0.58)), 0.0, True
-	if recovery_mode == 'reverse_withdraw':
-		# Only a short, physically admitted backing command may lay a fixed
-		# gun without stopping the escape. Long withdrawals retain steering.
-		relative = _angle_delta(target_yaw, hull_yaw)
-		center = (float(minimum_yaw) + float(maximum_yaw)) * 0.5
-		if (withdrawal_aim and float(throttle) < 0.0 and
-				abs(relative-center) <= 0.35 and
-				not (minimum_yaw <= -math.pi + 0.1 and maximum_yaw >= math.pi - 0.1)):
-			if minimum_yaw + 0.02 <= relative <= maximum_yaw - 0.02:
-				return 0.0, float(throttle), False
-			return -max(-0.5, min(0.5, (relative-center)/0.58)), float(throttle), True
-		return float(turn), float(throttle), False
-	if movement_intent and combat_mode != 'engage':
-		# A target can remain visible while a TD retreats or follows a route.
-		# Laying its fixed gun must not stop that move or reverse its safe turn.
-		# Explicit engagement still owns its mature stop-and-aim behaviour;
-		# a tactical firing hold may aim once the planner has ended movement.
-		return float(turn), float(throttle), False
-	limited = not (float(minimum_yaw) <= -math.pi + 0.1 and
-	               float(maximum_yaw) >= math.pi - 0.1)
-	if not limited:
-		return float(turn), float(throttle), False
-	relative = _angle_delta(target_yaw, hull_yaw)
-	minimum_yaw, maximum_yaw = float(minimum_yaw), float(maximum_yaw)
-	margin = min(0.04, max(0.0, maximum_yaw - minimum_yaw) * 0.25)
-	if minimum_yaw + margin <= relative <= maximum_yaw - margin:
-		# A firing hold must not hand the hull back to an incompatible armour
-		# angle and immediately push the target outside this same arc again.
-		# Travel and recovery keep their normal steering owner.
-		return (0.0 if abs(float(throttle)) <= 0.01 else float(turn),
-		        float(throttle), False)
-	# Aim inside the installed interval, including asymmetric and fixed guns.
-	# A zero-width gun must not create an inverted artificial margin interval.
-	center = (minimum_yaw + maximum_yaw) * 0.5
-	hull_delta = _angle_delta(target_yaw - center, hull_yaw)
-	aim_turn = max(-1.0, min(1.0, hull_delta / 0.58))
-	return aim_turn, 0.0, True
-
-
-def _reference_limited_traverse_target(relative, minimum, maximum, rear_turn=0.0):
-	"""Clamp gun travel without reversing an ongoing rear hull-laying side.
-
-	Callers retain the original bearing for alignment and fire admission.
-	"""
-	if (rear_turn and abs(relative) > math.pi * 0.5 and
-	        not minimum <= relative <= maximum):
-		return maximum if rear_turn > 0.0 else minimum
-	return max(minimum, min(maximum, relative))
-
-
-def _reference_gun_aligned(target_yaw, hull_yaw, turret_yaw, desired_pitch, gun_pitch,
-		yaw_tolerance=0.06, pitch_tolerance=0.04):
-	"""Require both rendered traverse and elevation to settle before firing."""
-	abs_yaw = float(hull_yaw) + float(turret_yaw)
-	yaw_error = abs(_angle_delta(target_yaw, abs_yaw))
-	pitch_error = abs(float(desired_pitch) - float(gun_pitch))
-	return (yaw_error <= float(yaw_tolerance) and
-	        pitch_error <= float(pitch_tolerance))
-
-
-def _reference_barrel_direction(yaw, pitch):
-	"""Unit direction for BigWorld's negative-pitch-is-up convention."""
-	horizontal = math.cos(float(pitch))
-	return (math.sin(float(yaw)) * horizontal,
-	        -math.sin(float(pitch)),
-	        math.cos(float(yaw)) * horizontal)
-
-
-
 # Engine state and installed descriptors stay with their existing callers.
 # Each frontier transfers one complete aiming decision, with no retained state.
 def combat_hull_aim(hull_yaw, target_yaw, minimum_yaw, maximum_yaw,
         turn, throttle, recovery_mode, has_target=True,
         combat_mode=None, movement_intent=False, withdrawal_aim=False,
         rear_turn=0.0, allow_rear_start=True):
+    """Return ``(turn, throttle, hull_aiming)`` from the native aim policy.
+
+    Returns None when the native aim rejected the decision: the caller keeps
+    the planner's turn with zero throttle, no hull laying and no fire.
+    """
     if _rear_laying_deferred(hull_yaw, target_yaw, minimum_yaw, maximum_yaw,
                             rear_turn, allow_rear_start):
         return float(turn), float(throttle), False
-    if movement_intent and combat_mode in ('artillery_deploy', 'artillery_relocate'):
+    if movement_intent and combat_mode == 'artillery_deploy':
         return float(turn), float(throttle), False
     held = recovery_mode in ('avoid', 'blocked', 'reverse_turn',
         'pivot_recovery', 'forward_escape', 'short_forward_escape',
         'short_reverse_escape', 'contact_escape', 'wreck_push', 'friendly_yield',
-        'nav_wait', 'physical_hold')
+        'nav_wait', 'physical_hold', 'track_retrace')
     mode = 1 if held else 2 if recovery_mode == 'reverse_withdraw' else 0
     result = native_math.call('driver_aim', 0,
         (hull_yaw, target_yaw, minimum_yaw, maximum_yaw, turn, throttle, rear_turn),
         (mode, int(bool(has_target)), int(combat_mode == 'engage'),
          int(bool(movement_intent)), int(bool(withdrawal_aim)),
          int(bool(allow_rear_start))))
-    if result is not None:
-        return result[0], result[1], bool(result[2])
-    return _reference_combat_hull_aim(hull_yaw, target_yaw, minimum_yaw,
-        maximum_yaw, turn, throttle, recovery_mode, has_target, combat_mode,
-        movement_intent, withdrawal_aim, rear_turn, allow_rear_start)
+    if result is None:
+        return None
+    return result[0], result[1], bool(result[2])
 
 
 def limited_traverse_target(relative, minimum, maximum, rear_turn=0.0):
-    result = native_math.call('driver_aim', 1,
+    """Clamp gun travel without reversing an ongoing rear hull-laying side.
+
+    Callers retain the original bearing for alignment and fire admission.
+    Returns None when the native aim rejected the angles: the caller holds
+    the turret where it is and does not fire.
+    """
+    return native_math.call('driver_aim', 1,
         (relative, minimum, maximum, rear_turn), ())
-    if result is not None:
-        return result
-    return _reference_limited_traverse_target(relative, minimum, maximum, rear_turn)
-
-
-def gun_aligned(target_yaw, hull_yaw, turret_yaw, desired_pitch, gun_pitch,
-        yaw_tolerance=0.06, pitch_tolerance=0.04):
-    result = native_math.call('driver_aim', 2,
-        (target_yaw, hull_yaw, turret_yaw, desired_pitch, gun_pitch,
-         yaw_tolerance, pitch_tolerance), ())
-    if result is not None:
-        return bool(result)
-    return _reference_gun_aligned(target_yaw, hull_yaw, turret_yaw,
-        desired_pitch, gun_pitch, yaw_tolerance, pitch_tolerance)
 
 
 def barrel_direction(yaw, pitch):
-    result = native_math.call('driver_aim', 3, (yaw, pitch), ())
-    if result is not None:
-        return result
-    return _reference_barrel_direction(yaw, pitch)
+    """Unit direction for BigWorld's negative-pitch-is-up convention.
+
+    Returns None when the native aim rejected the angles; callers treat a
+    missing barrel ray as no shot.
+    """
+    return native_math.call('driver_aim', 3, (yaw, pitch), ())
 
 
 class LocalDriver(object):
 	"""Stateful local steering keyed by bot id and a stable team-local slot.
 
-	``direction_clear(absolute_yaw)`` must return whether a short vehicle-length
-	segment in that direction is drivable.  It may raise; a failed probe is
+	``direction_clear(absolute_yaw, maximum_distance, drive_direction)`` must
+	return whether the hull can drive that far along that heading; None asks
+	about the navigation probe distance.  It may raise; a failed probe is
 	treated as blocked.
 	"""
 	_CANDIDATE_OFFSETS = (
@@ -300,7 +221,6 @@ class LocalDriver(object):
 		0.78, -0.78, 1.18, -1.18, 1.55, -1.55)
 	gun_yaw_limits = staticmethod(gun_yaw_limits)
 	combat_hull_aim = staticmethod(combat_hull_aim)
-	gun_aligned = staticmethod(gun_aligned)
 	barrel_direction = staticmethod(barrel_direction)
 
 	def __init__(self, stuck_seconds=1.8, recovery_seconds=0.85,
@@ -310,6 +230,7 @@ class LocalDriver(object):
 		self.recovery_seconds = max(0.25, float(recovery_seconds))
 		self.failure_ttl = max(0.25, float(failure_ttl))
 		self.states = {}
+		self.tracks = {}
 
 	@staticmethod
 	def resolve_order_positions(position, aim_position, move_position, face_position):
@@ -329,6 +250,7 @@ class LocalDriver(object):
 
 	def forget(self, bot_id):
 		self.states.pop(bot_id, None)
+		self.tracks.pop(bot_id, None)
 
 	def wait_for_traffic(self, bot_id, elapsed=None):
 		"""Suppress brief right-of-way waits without masking a deadlock forever.
@@ -600,31 +522,17 @@ class LocalDriver(object):
 			for key, unused in ordered[:len(failed) - 32]:
 				failed.pop(key, None)
 
-	def _neighbour_position(self, neighbour):
-		if isinstance(neighbour, dict):
-			return neighbour.get('position') or neighbour.get('pos')
-		return neighbour
-
 	def _clear(self, direction_clear, yaw, maximum_distance=None,
 			drive_direction=1.0):
-		"""Dispatch one reviewed probe arity without replaying engine effects."""
-		target = getattr(direction_clear, 'im_func',
-			getattr(direction_clear, '__func__', direction_clear))
-		code = getattr(target, 'func_code', getattr(target, '__code__', None))
-		count = 2 if maximum_distance is not None else 1
-		variadic = False
-		if code is not None:
-			bound = getattr(direction_clear, 'im_self',
-				getattr(direction_clear, '__self__', None))
-			count = code.co_argcount - (1 if bound is not None else 0)
-			variadic = bool(code.co_flags & 0x04)
+		"""Ask the direction probe about one heading, without replaying engine
+		effects.
+
+		The probe is BotRuntime's sample_clear: it takes the yaw, the maximum
+		distance (None asks about the navigation probe distance) and the drive
+		direction.
+		"""
 		try:
-			if count >= 3:
-				result = bool(direction_clear(yaw, maximum_distance, drive_direction))
-			elif (maximum_distance is not None and (count >= 2 or variadic)):
-				result = bool(direction_clear(yaw, maximum_distance))
-			else:
-				result = bool(direction_clear(yaw))
+			result = bool(direction_clear(yaw, maximum_distance, drive_direction))
 		except Exception as error:
 			self._last_direction_receipt = dict(reason='direction_callback_exception',
 				exception_type=type(error).__name__, yaw=yaw, distance=maximum_distance)
@@ -645,32 +553,16 @@ class LocalDriver(object):
 		except Exception:
 			return False
 
-	def _obb_overlap(self, first, first_yaw, first_length, first_width,
-				 second, second_yaw, second_length, second_width):
-		"""2D rectangle SAT, using yaw convention atan2(x, z)."""
-		axes = ((math.sin(first_yaw), math.cos(first_yaw)),
-		        (math.cos(first_yaw), -math.sin(first_yaw)),
-		        (math.sin(second_yaw), math.cos(second_yaw)),
-		        (math.cos(second_yaw), -math.sin(second_yaw)))
-		forward_a = (math.sin(first_yaw), math.cos(first_yaw))
-		side_a = (math.cos(first_yaw), -math.sin(first_yaw))
-		forward_b = (math.sin(second_yaw), math.cos(second_yaw))
-		side_b = (math.cos(second_yaw), -math.sin(second_yaw))
-		dx = float(second[0]) - float(first[0])
-		dz = float(second[2]) - float(first[2])
-		for axis in axes:
-			distance = abs(dx * axis[0] + dz * axis[1])
-			radius_a = (abs(forward_a[0] * axis[0] + forward_a[1] * axis[1]) * first_length +
-			            abs(side_a[0] * axis[0] + side_a[1] * axis[1]) * first_width)
-			radius_b = (abs(forward_b[0] * axis[0] + forward_b[1] * axis[1]) * second_length +
-			            abs(side_b[0] * axis[0] + side_b[1] * axis[1]) * second_width)
-			if distance > radius_a + radius_b:
-				return False
-		return True
-
 	@observed('driver.reverse_contacts')
 	def _reverse_blocked_by_vehicle(self, position, yaw, neighbours,
 			half_length, half_width, maximum_distance=None, body=None):
+		"""Reject a blind reverse whose reachable hull sweep is occupied.
+
+		``direction_clear`` answers for terrain and static world geometry only.
+		In a spawn line-up every tank reaches the stuck threshold within about a
+		second of every other one, so an unchecked reverse recovery drives each
+		hull straight into the one behind it and the whole formation grinds.
+		"""
 		distance = (max(0.0, float(half_length)) * 1.6 if maximum_distance is None
 			else max(0.0, float(maximum_distance)))
 		separated = []
@@ -694,19 +586,21 @@ class LocalDriver(object):
 					retained.append(peer)
 			neighbours = retained
 		result = self._native_geometry(0, position, yaw, neighbours, half_length, half_width, distance)
-		if result is not None:
-			peer = neighbours[result] if result >= 0 else None
+		if result is None:
+			# A sweep that cannot be proved clear is occupied by an unnamed hull.
+			blocker = True
+		elif result >= 0:
+			peer = neighbours[result]
 			blocker = (peer['id'] if isinstance(peer, dict) and peer.get('id') is not None
-				else True) if result >= 0 else None
+				else True)
 		else:
-			blocker = self._reference_reverse_blocked_by_vehicle(position, yaw, neighbours,
-				half_length, half_width, maximum_distance)
+			blocker = None
 		self._last_reverse_receipt = dict(origin=tuple(position), yaw=float(yaw),
 			body=body, separated=separated, pose_refinement=bool(pose_refinement),
 			distance=distance, half_length=half_length, half_width=half_width,
-			backend='native' if result is not None else 'reference', blocker=blocker,
-			rule='full_sweep_except_initial_non_deepening_contact',
-			result='vehicle_occupied' if blocker is not None else 'clear')
+			blocker=blocker, rule='full_sweep_except_initial_non_deepening_contact',
+			result=('native_rejected' if result is None else
+				'vehicle_occupied' if blocker is not None else 'clear'))
 		return blocker
 
 	@staticmethod
@@ -722,101 +616,12 @@ class LocalDriver(object):
 			yaw=state['yaw'], pitch=state['pitch'], roll=state['roll'])
 
 	def _native_geometry(self, op, position, yaw, neighbours, half_length, half_width, amount):
-		if not isinstance(neighbours, (tuple, list)):
-			return None
-		for name in ('_obb_overlap', '_neighbour_position'):
-			method = getattr(self, name)
-			original = getattr(LocalDriver, name)
-			if getattr(method, 'im_func', getattr(method, '__func__', method)) is not getattr(
-					original, 'im_func', getattr(original, '__func__', original)):
-				return None
-		from gui.mods.offline_lan_0922 import native_math
 		return native_math.call('driver_geometry', op,
 			(tuple(position) + (yaw, half_length, half_width, amount)),
-			neighbours, RECOVERY_SWEEP_FRACTIONS)
-
-	def _reference_reverse_blocked_by_vehicle(self, position, yaw, neighbours,
-			half_length, half_width, maximum_distance=None):
-		"""Reject a blind reverse whose reachable hull sweep is occupied.
-
-		``direction_clear`` answers for terrain and static world geometry only.
-		In a spawn line-up every tank reaches the stuck threshold within about a
-		second of every other one, so an unchecked reverse recovery drives each
-		hull straight into the one behind it and the whole formation grinds.
-		"""
-		reverse_distance = (max(0.0, float(half_length)) * 1.6
-			if maximum_distance is None else max(0.0, float(maximum_distance)))
-		# Translating an OBB along its longitudinal axis sweeps one exact longer
-		# OBB. Sampling only the final pose misses a hull at the current or an
-		# intermediate reachable position.
-		sweep = (
-			float(position[0]) - math.sin(float(yaw)) * reverse_distance * 0.5,
-			float(position[1]),
-			float(position[2]) - math.cos(float(yaw)) * reverse_distance * 0.5)
-		sweep_length = half_length + reverse_distance * 0.5
-		for neighbour in neighbours or ():
-			other = self._neighbour_position(neighbour)
-			if other is None:
-				continue
-			try:
-				if abs(float(other[1]) - float(position[1])) > 5.0:
-					continue
-			except Exception:
-				pass
-			other_yaw = 0.0
-			other_length = half_length
-			other_width = half_width
-			if isinstance(neighbour, dict):
-				other_yaw = float(neighbour.get('yaw', 0.0) or 0.0)
-				other_length = float(
-					neighbour.get('half_length', half_length) or half_length)
-				other_width = float(
-					neighbour.get('half_width', half_width) or half_width)
-			try:
-				contact = tank_collision._obb_overlap(
-					position[0], position[2], yaw, (half_width, half_length),
-					other[0], other[2], other_yaw, (other_width, other_length))
-				if contact[2] >= -1.0e-9:
-					back_x, back_z = -math.sin(yaw), -math.cos(yaw)
-					outward = back_x*contact[0] + back_z*contact[1]
-					if outward >= -1.0e-9:
-						# The sweep includes the current hull. Its front/side
-						# contact is not a new rear obstacle when every point
-						# moves out or tangentially along that face. Centre
-						# distance may stay constant in an exactly parallel
-						# side hug; neither direction may be denied for that.
-						# Centre approach cannot veto a non-deepening face.
-						# Other peers still veto the complete swept corridor.
-						continue
-				if self._obb_overlap(
-						sweep, float(yaw), sweep_length, half_width,
-						other, other_yaw, other_length, other_width):
-					# Name the hull that owns the blockage. A wedged tank whose
-					# only escape is occupied by a team mate is a queue the
-					# caller can resolve; an anonymous veto is not.
-					if isinstance(neighbour, dict) and neighbour.get('id') is not None:
-						return neighbour['id']
-					return True
-			except Exception:
-				continue
-		return None
+			neighbours or (), RECOVERY_SWEEP_FRACTIONS)
 
 	def _static_hull_ahead(self, position, candidate_yaw, neighbours,
 			half_length, half_width, body=None):
-		if body is not None and abs(math.sin(candidate_yaw-body['yaw'])) < 1.e-9:
-			stationary = [peer for peer in neighbours or () if not peer.get('alive', True) or
-				(peer.get('velocity') is not None and math.hypot(peer['velocity'][0], peer['velocity'][2]) <= .65)]
-			return self._reverse_blocked_by_vehicle(position, candidate_yaw+math.pi,
-				stationary, half_length, half_width, body=body) is not None
-		result = self._native_geometry(1, position, candidate_yaw, neighbours,
-			half_length, half_width, half_length * 1.6)
-		if result is not None:
-			return bool(result)
-		return self._reference_static_hull_ahead(position, candidate_yaw, neighbours,
-			half_length, half_width)
-
-	def _reference_static_hull_ahead(self, position, candidate_yaw, neighbours,
-			half_length, half_width):
 		"""Reject a candidate occupied by a wreck or a stationary living hull.
 
 		Moving traffic retains crossing coordination and contact physics. A
@@ -827,119 +632,31 @@ class LocalDriver(object):
 		about to enter, not a long-range forecast, so a wreck further along the
 		route never withdraws a heading that is still usable.
 		"""
-		reach = half_length * 1.6
-		sweep = (
-			float(position[0]) + math.sin(candidate_yaw) * reach * 0.5,
-			float(position[1]),
-			float(position[2]) + math.cos(candidate_yaw) * reach * 0.5)
-		sweep_length = half_length + reach * 0.5
-		for neighbour in neighbours or ():
-			if not isinstance(neighbour, dict):
-				continue
-			if neighbour.get('alive', True):
-				velocity = neighbour.get('velocity')
-				if velocity is None or math.hypot(velocity[0], velocity[2]) > 0.65:
-					continue
-			other = self._neighbour_position(neighbour)
-			if other is None:
-				continue
-			try:
-				if abs(float(other[1]) - float(position[1])) > 5.0:
-					continue
-			except Exception:
-				pass
-			try:
-				other_yaw = float(neighbour.get('yaw', 0.0) or 0.0)
-				other_length = float(
-					neighbour.get('half_length', half_length) or half_length)
-				other_width = float(
-					neighbour.get('half_width', half_width) or half_width)
-				if self._obb_overlap(
-						sweep, float(candidate_yaw), sweep_length, half_width,
-						other, other_yaw, other_length, other_width):
-					return True
-			except Exception:
-				continue
-		return False
-
-	def _recovery_occupancy(self, position, yaw, direction, neighbours,
-			half_length, half_width):
-		result = self._native_geometry(2, position, yaw, neighbours,
-			half_length, half_width, direction * RECOVERY_YAW_OFFSET)
-		if result is not None:
-			return result
-		return self._reference_recovery_occupancy(position, yaw, direction, neighbours,
-			half_length, half_width)
-
-	def _reference_recovery_occupancy(self, position, yaw, direction, neighbours,
-			half_length, half_width):
-		"""Count occupied sampled poses in one in-place recovery turn."""
-		occupied = 0
-		for neighbour in neighbours or ():
-			other = self._neighbour_position(neighbour)
-			if other is None:
-				continue
-			try:
-				if abs(float(other[1]) - float(position[1])) > 5.0:
-					continue
-			except Exception:
-				pass
-			other_yaw = 0.0
-			other_length = half_length
-			other_width = half_width
-			if isinstance(neighbour, dict):
-				try:
-					other_yaw = float(neighbour.get('yaw', 0.0) or 0.0)
-					other_length = float(
-						neighbour.get('half_length', half_length) or half_length)
-					other_width = float(
-						neighbour.get('half_width', half_width) or half_width)
-				except (TypeError, ValueError, OverflowError):
-					continue
-			for fraction in RECOVERY_SWEEP_FRACTIONS:
-				candidate_yaw = (
-					float(yaw) + float(direction) *
-					RECOVERY_YAW_OFFSET * fraction)
-				try:
-					if self._obb_overlap(
-							position, candidate_yaw,
-							half_length, half_width,
-							other, other_yaw, other_length, other_width):
-						occupied += 1
-				except Exception:
-					continue
-		return occupied
-
-	_paired_recovery_law = _recovery_occupancy
-	_paired_geometry_law = _native_geometry
+		if body is not None and abs(math.sin(candidate_yaw-body['yaw'])) < 1.e-9:
+			stationary = [peer for peer in neighbours or () if not peer.get('alive', True) or
+				(peer.get('velocity') is not None and math.hypot(peer['velocity'][0], peer['velocity'][2]) <= .65)]
+			return self._reverse_blocked_by_vehicle(position, candidate_yaw+math.pi,
+				stationary, half_length, half_width, body=body) is not None
+		result = self._native_geometry(1, position, candidate_yaw, neighbours,
+			half_length, half_width, half_length * 1.6)
+		# A candidate that cannot be proved clear is occupied.
+		return result is None or bool(result)
 
 	@observed('driver.recovery')
 	def _select_recovery_side(self, state, position, yaw, neighbours,
 			half_length, half_width):
-		"""Prefer the less occupied pivot arc, then use stable slot parity."""
-		pair = None
-		if (type(self) is LocalDriver and
-				(type(position) is tuple or type(position) is list) and
-				(type(neighbours) is tuple or type(neighbours) is list) and
-				not any(name in self.__dict__ for name in
-					('_recovery_occupancy', '_native_geometry')) and
-				LocalDriver.__dict__['_recovery_occupancy'] is
-				LocalDriver.__dict__['_paired_recovery_law'] and
-				LocalDriver.__dict__['_native_geometry'] is
-				LocalDriver.__dict__['_paired_geometry_law']):
-			pair = self._native_geometry(10, position, yaw, neighbours,
-				half_length, half_width, RECOVERY_YAW_OFFSET)
-		if pair is None:
-			negative = self._recovery_occupancy(
-				position, yaw, -1.0, neighbours, half_length, half_width)
-			positive = self._recovery_occupancy(
-				position, yaw, 1.0, neighbours, half_length, half_width)
-		else:
+		"""Prefer the less occupied pivot arc, then use stable slot parity.
+
+		A rejected occupancy pair also leaves the choice to slot parity.
+		"""
+		pair = self._native_geometry(10, position, yaw, neighbours,
+			half_length, half_width, RECOVERY_YAW_OFFSET)
+		if pair is not None:
 			negative, positive = pair
-		if negative < positive:
-			return -1.0
-		if positive < negative:
-			return 1.0
+			if negative < positive:
+				return -1.0
+			if positive < negative:
+				return 1.0
 		return self._fallback_recovery_side(state)
 
 	def _pivot_side_fits(self, pose_clear, yaw, direction):
@@ -951,13 +668,14 @@ class LocalDriver(object):
 		corners are already at the walls, so an unchecked turn only grinds
 		them and the column behind never moves.
 		"""
+		return self._arc_fits(pose_clear, yaw, float(direction) * RECOVERY_YAW_OFFSET)
+
+	def _arc_fits(self, pose_clear, yaw, extent):
+		"""Report whether the hull can sweep one in-place arc of signed ``extent``."""
 		if pose_clear is None:
 			return True
 		for fraction in RECOVERY_SWEEP_FRACTIONS:
-			if not self._pose_fits(
-					pose_clear,
-					float(yaw) + float(direction) *
-					RECOVERY_YAW_OFFSET * float(fraction)):
+			if not self._pose_fits(pose_clear, float(yaw) + float(extent) * float(fraction)):
 				return False
 		return True
 
@@ -987,53 +705,22 @@ class LocalDriver(object):
 		search['reason'] = 'all_arcs_refused'
 		return None
 
-	# Pin the current law without executing descriptors during admission.
-	_candidate_rank_failure_law = _failure_penalty
-	_candidate_rank_yaw_law = _yaw_key
-
 	def _rank_yaw_candidates(self, state, desired_yaw):
-		if (type(self) is LocalDriver and type(state) is dict and
-				all(type(key) is str for key in state) and 'clock' in state and
-				all(type(key) is str for key in self.__dict__) and
-				'failure_ttl' in self.__dict__ and 'failure_ttl' not in LocalDriver.__dict__):
-			def implementation(name):
-				value = self.__dict__.get(name, LocalDriver.__dict__.get(name))
-				if type(value) is _types.FunctionType:
-					return value
-				if type(value) is _types.MethodType:
-					return getattr(value, 'im_func', getattr(value, '__func__', None))
-				return None
-			failed = state.get('failed_yaws')
-			offsets = self.__dict__.get('_CANDIDATE_OFFSETS',
-				LocalDriver.__dict__.get('_CANDIDATE_OFFSETS'))
-			if (type(failed) is dict and (type(offsets) is tuple or type(offsets) is list) and
-					implementation('_failure_penalty') is LocalDriver.__dict__['_candidate_rank_failure_law'] and
-					implementation('_yaw_key') is LocalDriver.__dict__['_candidate_rank_yaw_law']):
-				result = native_math.call('driver_geometry', 9,
-					(desired_yaw, state['clock'], self.failure_ttl,
-					 state.get('escape_side_until', 0.0), state.get('escape_side', 0.0),
-					 math.pi, FAILED_YAW_BUCKET_COUNT), offsets, tuple(failed.items()))
-				if result is not None:
-					candidates, expired = result
-					for key in expired:
-						failed.pop(key, None)
-					return candidates
-		return self._reference_rank_yaw_candidates(state, desired_yaw)
+		"""Rank the steering fan; a rejected ranking yields no candidate.
 
-	def _reference_rank_yaw_candidates(self, state, desired_yaw):
-		candidates = []
-		for offset in self._CANDIDATE_OFFSETS:
-			candidate = desired_yaw + offset
-			score = abs(offset) + self._failure_penalty(state, candidate)
-			if (state.get('escape_side_until', 0.0) > state['clock'] and
-					float(offset) * float(
-						state.get('escape_side', 0.0)) < -0.01):
-				# Continue around the selected side before testing the mirror branch.
-				# The finite penalty still permits the other side when this fan is spent.
-				score += 1.25
-			candidates.append((score, candidate))
-		candidates.sort(key=lambda item: item[0])
-		return candidates
+		The caller then holds and starts its timed recovery instead of turning
+		blindly. drive() prunes expired failure buckets at the same clock
+		first, so every bucket passed here is live.
+		"""
+		failed = state['failed_yaws']
+		result = native_math.call('driver_geometry', 9,
+			(desired_yaw, state['clock'], self.failure_ttl,
+			 state.get('escape_side_until', 0.0), state.get('escape_side', 0.0),
+			 math.pi, FAILED_YAW_BUCKET_COUNT), self._CANDIDATE_OFFSETS,
+			tuple(failed.items()))
+		if result is None:
+			return []
+		return result
 
 	@observed('driver.choose_yaw')
 	def _choose_yaw(self, state, desired_yaw, direction_clear,
@@ -1263,6 +950,267 @@ class LocalDriver(object):
 		return dict(throttle=1.0, turn=0.0, target_yaw=escape['yaw'],
 			recovery_mode='forward_escape', recovery_probe_distance=remaining)
 
+	def record_track(self, bot_id, position):
+		"""Remember one realised hull position for an own-track retrace.
+
+		The adapter records every decision, whichever owner moves the hull.
+		Returning within one sample spacing of an older place erases the loop
+		in between. Recording pauses while a retrace backs along the track;
+		its terminal keeps only the part that still lies behind the hull.
+		"""
+		state = self.states.get(bot_id)
+		if state is not None and state.get('track_retrace') is not None:
+			return
+		track = self.tracks.setdefault(bot_id, [])
+		x, y, z = float(position[0]), float(position[1]), float(position[2])
+		spacing = TRACK_SAMPLE_SPACING * TRACK_SAMPLE_SPACING
+		# Every decision of every Bot records here: compare squared distances
+		# inline, and let a hull that has not moved stop at the newest sample.
+		if track:
+			crumb = track[-1]
+			dx = crumb[0] - x
+			dz = crumb[2] - z
+			if dx * dx + dz * dz < spacing and abs(crumb[1] - y) < TRACK_SAMPLE_HEIGHT:
+				return
+		for index, crumb in enumerate(track):
+			dx = crumb[0] - x
+			dz = crumb[2] - z
+			if dx * dx + dz * dz < spacing and abs(crumb[1] - y) < TRACK_SAMPLE_HEIGHT:
+				del track[index + 1:]
+				return
+		track.append((x, y, z))
+		del track[:-TRACK_SAMPLE_LIMIT]
+
+	def retracing(self, bot_id):
+		"""Whether an own-track retrace currently owns this hull's recovery."""
+		state = self.states.get(bot_id)
+		return bool(state is not None and state.get('track_retrace') is not None)
+
+	@staticmethod
+	def track_retrace_evidence(state):
+		"""Compact receipt of the active retrace, without its waypoint list."""
+		episode = state.get('track_retrace')
+		if episode is None:
+			return None
+		return dict((key, value) for key, value in episode.items()
+			if key not in ('waypoints', 'indices'))
+
+	def _retrace_path(self, bot_id, position, half_length):
+		"""Return track indices from the hull back to its retrace goal.
+
+		The goal is the first recorded place one pocket radius (two hull
+		half-lengths plus arrival, as recovery uses) from the hull, or the
+		farthest one when the recorded track is shorter.
+		"""
+		track = self.tracks.get(bot_id) or ()
+		reach = 2.0 * half_length + WAYPOINT_ARRIVAL_RADIUS
+		indices = []
+		for index in range(len(track) - 1, -1, -1):
+			indices.append(index)
+			if _distance(track[index], position) >= reach:
+				return indices
+		if not indices:
+			return None
+		farthest = max(range(len(indices)),
+			key=lambda item: _distance(track[indices[item]], position))
+		if _distance(track[indices[farthest]], position) < half_length:
+			return None
+		return indices[:farthest + 1]
+
+	def _start_track_retrace(self, bot_id, state, position, yaw, step,
+			neighbours, direction_clear, pose_clear, direction, rate, horizon,
+			half_length, half_width):
+		"""Back a pinned hull out along its own recorded track.
+
+		Pinned means that the full backing sweep was refused and neither
+		in-place pivot fits. Every step keeps the ordinary checks: realised
+		failures, the bounded reverse sweep, the vehicle sweep and the
+		in-place arc. The runtime still checks every realised substep.
+		"""
+		refusal = state.get('track_retrace_refusal')
+		if (refusal is not None and state['clock'] - refusal['at'] < 8.0 and
+				_distance(position, refusal['origin']) < 0.25 and
+				abs(_angle_delta(yaw, refusal['yaw'])) < 0.05):
+			return None
+		indices = self._retrace_path(bot_id, position, half_length)
+		if indices is None:
+			return None
+		track = self.tracks[bot_id]
+		waypoints = [track[index] for index in indices]
+		if abs(self._retrace_heading(waypoints, 0, position, yaw,
+				half_length)[1]) > RETRACE_TRACK_BEHIND:
+			return None
+		if (self._pivot_side_fits(pose_clear, yaw, direction) or
+				self._pivot_side_fits(pose_clear, yaw, -direction)):
+			return None
+		goal = waypoints[-1]
+		state['track_retrace'] = dict(origin=tuple(position), origin_yaw=float(yaw),
+			started_at=state['clock'], clock_basis='driver_elapsed_seconds',
+			indices=indices, waypoints=waypoints,
+			index=0, goal=goal, goal_distance=_distance(goal, position),
+			reach=2.0 * half_length + WAYPOINT_ARRIVAL_RADIUS,
+			best_distance=0.0, best_error=None, stalled=0.0, steps=0)
+		return self._track_retrace_command(bot_id, state, position, yaw, step,
+			neighbours, direction_clear, pose_clear, rate, horizon,
+			half_length, half_width)
+
+	@staticmethod
+	def _retrace_heading(waypoints, index, position, yaw, half_length):
+		"""Return the waypoint the rear backs onto and the hull's error to it."""
+		# Back the rear onto the first recorded place a half-length away.
+		while (index < len(waypoints) - 1 and
+				_distance(position, waypoints[index]) < half_length):
+			index += 1
+		return index, _angle_delta(_yaw_to(position, waypoints[index]) + math.pi, yaw)
+
+	def _track_retrace_command(self, bot_id, state, position, yaw, step,
+			neighbours, direction_clear, pose_clear, rate, horizon,
+			half_length, half_width):
+		"""Select the next checked action of the active own-track retrace."""
+		episode = state['track_retrace']
+		moved = _distance(position, episode['origin'])
+		credited = moved >= episode['best_distance'] + 0.1
+		if credited:
+			episode['best_distance'] = moved
+			episode['best_error'] = None
+		reason = None
+		command = None
+		if moved >= episode['reach'] or _distance(position, episode['goal']) <= 1.0:
+			reason = 'completed'
+		elif state['clock'] - episode['started_at'] >= RETRACE_LEASE_SECONDS:
+			reason = 'lease_expired'
+		else:
+			episode['index'], error = self._retrace_heading(episode['waypoints'],
+				episode['index'], position, yaw, half_length)
+			# Credit a new best alignment from this place, as ordinary recovery
+			# credits a new best heading; revisiting an angle earns nothing.
+			if episode['best_error'] is None or abs(error) + 0.02 < episode['best_error']:
+				credited = credited or episode['best_error'] is not None
+				episode['best_error'] = abs(error)
+			episode['stalled'] = 0.0 if credited else episode['stalled'] + step
+			if episode['stalled'] >= 2.0 * self.stuck_seconds:
+				reason = 'no_progress'
+			else:
+				command = self._track_retrace_action(state, position, yaw, error,
+					neighbours, direction_clear, pose_clear, rate, horizon,
+					half_length, half_width)
+				if command is None:
+					reason = 'blocked'
+		if reason is not None:
+			self._finish_track_retrace(bot_id, state, position, yaw, reason)
+			return None
+		episode['steps'] += 1
+		command['track_retrace'] = self.track_retrace_evidence(state)
+		return command
+
+	def _track_retrace_action(self, state, position, yaw, error, neighbours,
+			direction_clear, pose_clear, rate, horizon, half_length, half_width):
+		"""Choose a checked reverse, reverse turn or pivot toward the track.
+
+		The runtime holds the pedals of a turning drive whose next rotation is
+		refused, so a refused arc cannot ride on a reverse. Back straight, or
+		turn in place when only the arc fits.
+		"""
+		episode = state['track_retrace']
+		checks = dict(error=error, target=episode['waypoints'][episode['index']],
+			reverse=[], rotation=[], action=None)
+		episode['last_checks'] = checks
+		reverse_heading = float(yaw) + math.pi
+		reverse_distance = None
+		if abs(error) <= RETRACE_STRAIGHT_ERROR:
+			limit = max(RECOVERY_COMMIT_MINIMUM, _distance(position, episode['goal']))
+			for distance in (recovery_probe_distance(half_length), 2.0, 1.0,
+					RECOVERY_COMMIT_MINIMUM):
+				distance = min(distance, limit)
+				if any(row['distance'] == distance for row in checks['reverse']):
+					continue
+				if self._short_failure_applies(state, position, reverse_heading, distance):
+					checks['reverse'].append(dict(distance=distance, reason='realized_failure'))
+					continue
+				clear = self._clear(direction_clear, reverse_heading, distance)
+				proof = dict(self._last_direction_receipt)
+				blocker = (self._reverse_blocked_by_vehicle(position, yaw, neighbours,
+					half_length, half_width, maximum_distance=distance,
+					body=state.get('collision_body')) if clear else None)
+				checks['reverse'].append(dict(distance=distance, blocker=blocker,
+					reason=('vehicle_occupied' if blocker is not None else
+						proof.get('reason') or ('clear' if clear else
+						'direction_callback_rejected'))))
+				if clear and blocker is None:
+					reverse_distance = distance
+					break
+		rotation = None
+		if abs(error) > RETRACE_ALIGNMENT:
+			side = 1.0 if error > 0.0 else -1.0
+			for scale in (1.0, 0.5, 0.25):
+				extent = side * min(abs(error), RETRACE_TURN_STEP) * scale
+				fits = self._arc_fits(pose_clear, yaw, extent)
+				checks['rotation'].append(dict(extent=extent, clear=fits))
+				if fits:
+					rotation = extent
+					break
+		if rotation is not None:
+			if rate is not None and float(rate) > 0.0:
+				# Limit the command to the proved arc, as a partial pivot does.
+				magnitude = min(1.0, abs(rotation) / (float(rate) * max(0.001, float(horizon))))
+			else:
+				magnitude = min(1.0, abs(error) / 0.58)
+		if rotation is not None and reverse_distance is not None:
+			# The traverse law mirrors steering for an explicit reverse command.
+			action = dict(throttle=-1.0, turn=-math.copysign(magnitude, rotation),
+				target_yaw=float(yaw) + rotation)
+			checks['action'] = 'reverse_turn'
+		elif rotation is not None:
+			action = dict(throttle=0.0, turn=math.copysign(magnitude, rotation),
+				target_yaw=float(yaw) + rotation)
+			checks['action'] = 'pivot'
+		elif reverse_distance is not None:
+			action = dict(throttle=-1.0, turn=0.0, target_yaw=float(yaw))
+			checks['action'] = 'reverse'
+		else:
+			return None
+		action['recovery_mode'] = 'track_retrace'
+		if reverse_distance is not None and action['throttle'] < 0.0:
+			action.update(recovery_probe_distance=reverse_distance,
+				recovery_probe_origin=tuple(position), recovery_probe_yaw=reverse_heading,
+				recovery_probe_length=reverse_distance)
+		return action
+
+	def end_track_retrace(self, bot_id, position, yaw, reason):
+		"""End an active retrace whose decision another owner has taken."""
+		state = self.states.get(bot_id)
+		if state is not None:
+			self._finish_track_retrace(bot_id, state, position, yaw, reason)
+
+	def _finish_track_retrace(self, bot_id, state, position, yaw, reason):
+		"""Publish a retrace terminal and keep the track still behind the hull."""
+		episode = state.pop('track_retrace', None)
+		if episode is None:
+			return
+		waypoints = episode['waypoints']
+		nearest = min(range(len(waypoints)),
+			key=lambda item: _distance(position, waypoints[item]))
+		track = self.tracks.get(bot_id)
+		if track is not None:
+			del track[episode['indices'][nearest] + 1:]
+		terminal = dict((key, value) for key, value in episode.items()
+			if key not in ('waypoints', 'indices'))
+		terminal.update(reason=reason, at=state['clock'], position=tuple(position),
+			yaw=float(yaw), moved=_distance(position, episode['origin']),
+			elapsed=state['clock'] - episode['started_at'])
+		state['track_retrace_terminal'] = terminal
+		if reason == 'completed':
+			state.pop('track_retrace_refusal', None)
+			if state.get('recovery_time', 0.0) > 0.0:
+				state['recovery_count'] = state.get('recovery_count', 0) + 1
+			state['recovery_time'] = 0.0
+			state['recovery_side'] = 0.0
+			state['stuck_time'] = 0.0
+			state['heading_progress_yaw'] = None
+		elif reason in ('blocked', 'no_progress', 'lease_expired'):
+			state['track_retrace_refusal'] = dict(at=state['clock'],
+				origin=tuple(position), yaw=float(yaw), reason=reason)
+
 	def retire_local_target(self, bot_id, target):
 		"""Release only the alignment lease of an expired navigation modifier."""
 		state = self.states.get(int(bot_id))
@@ -1351,6 +1299,7 @@ class LocalDriver(object):
 			state['native_translation_stalled'] = False
 			state.pop('short_translation_escape', None)
 			state.pop('translation_escape', None)
+			self._finish_track_retrace(bot_id, state, position, yaw, 'movement_hold')
 			if preserve_progress:
 				# Pause an intentional firing hold, rather than either granting
 				# new travel or counting the hold itself as a failed movement.
@@ -1579,6 +1528,7 @@ class LocalDriver(object):
 		if (target_distance <= arrival and not objective_stalled and
 				not native_translation_stalled and not retained_recovery):
 			state.pop('short_translation_escape', None)
+			self._finish_track_retrace(bot_id, state, position, yaw, 'arrived')
 			# Reaching a waypoint is a stop, not a request to drive north: atan2(0, 0)
 			# is zero and previously produced full throttle until the next order tick.
 			state['stuck_time'] = 0.0
@@ -1604,6 +1554,12 @@ class LocalDriver(object):
 			neighbours, direction_clear, own_half_length, own_half_width)
 		if translation is not None:
 			return translation
+		if state.get('track_retrace') is not None:
+			retrace = self._track_retrace_command(bot_id, state, position, yaw, step,
+				neighbours, direction_clear, pose_clear, turn_speed_limit,
+				max(step, float(decision_horizon)), own_half_length, own_half_width)
+			if retrace is not None:
+				return retrace
 		# Credit only a new best alignment with a fixed heading anchor. Comparing
 		# adjacent samples lets a stationary left/right oscillation repeatedly
 		# earn back the stuck time from its previous half-cycle. Keep small goal
@@ -1701,6 +1657,15 @@ class LocalDriver(object):
 					position, yaw, neighbours,
 					own_half_length, own_half_width, body=state.get('collision_body'))
 			if not reverse_clear or reverse_blocker is not None:
+				# Neither the full backing sweep nor an in-place pivot fits.
+				# Back out along the hull's own recorded track before the
+				# fixed short shuffles, which cannot leave such a pocket.
+				retrace = self._start_track_retrace(bot_id, state, position, yaw,
+					step, neighbours, direction_clear, pose_clear, direction,
+					turn_speed_limit, max(step, float(decision_horizon)),
+					own_half_length, own_half_width)
+				if retrace is not None:
+					return retrace
 				if objective_stalled or translation_stalled or pocket_stalled:
 					# A slope may permit a short straight exit while rejecting
 					# the full backing sweep. Prefer proved translation after

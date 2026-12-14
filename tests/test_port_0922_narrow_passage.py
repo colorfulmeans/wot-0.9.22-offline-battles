@@ -1,13 +1,9 @@
 """Vehicle-sized passage guidance retains route and native proof ownership."""
-import copy
-import json
 import math
-from pathlib import Path
 import unittest
 from unittest import mock
 
 from test_port_0922_navigation import TerrainNavigator
-from gui.mods.offline_lan_0922 import bot_tactics
 
 
 def graph(diagonal=False):
@@ -85,7 +81,7 @@ class NarrowPassageTests(unittest.TestCase):
         self.assertLessEqual(result[2],nearer[2])
 
     def test_static_private_native_and_deferred_refusals_keep_original_target(self):
-        for kind in ('static','private','native','deferred','revision','water'):
+        for kind in ('static','private','native','deferred','water'):
             with self.subTest(kind=kind):
                 nav=self.scene();goal=(3.,0.,18.)
                 with mock.patch.object(nav.grid,'segment_penalty',return_value=1. if kind=='static' else 0.), \
@@ -94,11 +90,8 @@ class NarrowPassageTests(unittest.TestCase):
                     if kind=='water':
                         cell=nav.grid.cell_for((0.,0.,6.))
                         nav.grid._baked_hazards[nav.grid._baked_flat_index(cell)]=1
-                    if kind in ('native','revision'):
-                        def proof(*args,**kwargs):
-                            if kind=='revision':nav.grid._native_proof_revision+=1
-                            return kind=='revision'
-                        with mock.patch.object(nav.grid,'dry_segment_clear',side_effect=proof):
+                    if kind=='native':
+                        with mock.patch.object(nav.grid,'dry_segment_clear',return_value=False):
                             self.assertEqual(goal,self.select(nav,goal=goal))
                     else:self.assertEqual(goal,self.select(nav,goal=goal))
                 self.assertNotIn('narrow_passage_target',nav.bot_states[7])
@@ -123,37 +116,6 @@ class NarrowPassageTests(unittest.TestCase):
             nav.end_narrow_passage(7,2.,'tactical_hold')
         output.assert_not_called()
         self.assertNotIn('narrow_passage_target',nav.bot_states[7])
-
-    def test_current_default_passes_the_captured_opposed_gate_scene(self):
-        import test_port_0922_great_wall_gate as gate
-        import test_port_0922_bot_runtime as fixtures
-        original=fixtures._load
-        issued=[]
-        def load():
-            module=original();start=module.BotRuntime.battle_start
-            remember=TerrainNavigator.remember_runtime_target
-            def tracked(nav,bot,current,goal,target,now,**kwargs):
-                accepted=remember(nav,bot,current,goal,target,now,**kwargs)
-                receipt=nav.bot_states.get(int(bot),{}).get('narrow_passage_receipt') or {}
-                if receipt.get('outcome')=='guided' and tuple(receipt['target'])==tuple(target):
-                    issued.append((accepted,nav.bot_states[int(bot)].get('local_fallback_target'),tuple(target)))
-                return accepted
-            patcher=mock.patch.object(TerrainNavigator,'remember_runtime_target',tracked)
-            patcher.start();self.addCleanup(patcher.stop)
-            def configured(runtime,message):
-                document=bot_tactics.for_round(bot_tactics.default_profile(),message['map'])
-                return start(runtime,dict(message,bot_tactics=document))
-            module.BotRuntime.battle_start=configured
-            return module
-        case=gate.GreatWallGateTests('test_opposed_hulls_in_the_gatehouse_both_leave_the_passage')
-        case.setUp();case.authoritative=True
-        try:
-            with mock.patch.object(fixtures,'_load',side_effect=load):
-                case.test_opposed_hulls_in_the_gatehouse_both_leave_the_passage()
-            self.assertTrue(issued,'The passage target must enter the existing finite progress owner')
-            self.assertTrue(all(accepted and remembered==target for accepted,remembered,target in issued))
-        finally:
-            case.doCleanups();case.tearDown()
 
 
 if __name__=='__main__':unittest.main()

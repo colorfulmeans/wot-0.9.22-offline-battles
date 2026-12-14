@@ -121,9 +121,11 @@ ValueError; this does not restore the retired policy of making crushable props
 hard route obstacles for some vehicles. Callback arities are inspected before
 calling them, so a TypeError in a callback body cannot duplicate a native call.
 Mounted forward/reverse numeric snapshots are refreshed on descriptor changes
-and battle manifests. Same-map new rounds invalidate old paths and native
-receipts. Diagnostics retain bounded search origin, goal, refusal and step
-records; invalidation and cache trimming remove their receipts too.
+and battle manifests. Same-map new rounds then invalidated old paths and
+native receipts; each round now builds a new navigator, and that invalidation
+has since been deleted (December 2026). Diagnostics retain bounded search
+origin, goal, refusal and step records; cache trimming removes their receipts
+too.
 
 Report 120135 on build109 exposed a second failure: an unproved fallback to
 the current pose was labelled safe and the driver reported arrival forever.

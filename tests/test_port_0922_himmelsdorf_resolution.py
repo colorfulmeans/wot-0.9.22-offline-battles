@@ -13,6 +13,11 @@ sys.path.insert(0, str(ROOT/'tools'))
 import bake_navigation_0922 as baker
 from read_native_evidence import parse_lines
 from gui.mods.offline_lan_0922 import bot_tactics, prebaked_navigation
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ResolutionTests(unittest.TestCase):
@@ -47,7 +52,7 @@ class ResolutionTests(unittest.TestCase):
     def test_local_exact_collision_keeps_width_and_does_not_inflate_wall_cells(self):
         import test_port_0922_navigation_collision_bake as fixture
         field=baker.compiled_navigation_obstacles(fixture.compiled([]),fixture.VFS([]),
-            baker._legacy_baker(),precise_regions=((-10.,-10.,10.,10.),))
+            baker.navgrid,precise_regions=((-10.,-10.,10.,10.),))
         wall=((0.,0.,-10.),(0.,10.,-10.),(0.,0.,10.))
         field._raster_triangle(wall)
         self.assertTrue(field.blocked(2.1,0.,1.1,margin=2.15))
@@ -60,7 +65,7 @@ class ResolutionTests(unittest.TestCase):
     def test_sloping_face_keeps_local_height_and_vertical_wall_still_blocks(self):
         import test_port_0922_navigation_collision_bake as fixture
         field=baker.compiled_navigation_obstacles(
-            fixture.compiled([]),fixture.VFS([]),baker._legacy_baker())
+            fixture.compiled([]),fixture.VFS([]),baker.navgrid)
         field._raster_triangle(((0.,0.,0.),(20.,10.,0.),(0.,0.,20.)))
         self.assertFalse(field.blocked(.5,.5,1.1,margin=0.))
         self.assertTrue(field.blocked(4.5,.5,1.1,margin=0.))
@@ -82,7 +87,7 @@ class ResolutionTests(unittest.TestCase):
         safe=grid._nearest_baked_cell(raw,3)
         self.assertIsNotNone(safe)
         self.assertIsNone(grid._baked_cell_height(raw))
-        self.assertIn(raw[1]*graph['width']+raw[0],graph['bake']['railway_obstacles']['layers'][0]['removed_node_indices'])
+        self.assertIn(raw[1]*graph['width']+raw[0],graph['bake']['obstacle_remeasure']['layers'][0]['removed_node_indices'])
         self.assertNotEqual(raw,safe)
         self.assertIsNotNone(grid._baked_cell_height(safe))
         path=grid.plan((-226.,1.1,-170.),(-218.,1.1,-158.),max_expansions=4096)
@@ -93,7 +98,7 @@ class ResolutionTests(unittest.TestCase):
     def test_separate_icicles_do_not_fill_air_and_real_walls_still_block(self):
         import test_port_0922_navigation_collision_bake as fixture
         field=baker.compiled_navigation_obstacles(
-            fixture.compiled([]),fixture.VFS([]),baker._legacy_baker())
+            fixture.compiled([]),fixture.VFS([]),baker.navgrid)
         field._mark_cell(0,0,.78,.97)
         field._mark_cell(0,0,9.97,10.13)
         self.assertFalse(field.blocked(.5,.5,1.1,margin=0.))
@@ -104,16 +109,16 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual((1.8,4.),field.height_intervals[(0,0)][1])
 
     def test_resolution_edges_check_interior_without_weakening_collision(self):
-        legacy=types.SimpleNamespace(_ground_height=lambda *args: 1.1)
+        navgrid=types.SimpleNamespace(_ground_height=lambda *args: 1.1)
         calls=[]
         def original(terrain,obstacles,start,end):
             calls.append((start,end))
             return not (.2 < end[0] < .3)
         self.assertFalse(baker._resolution_segment_clear(
-            None,None,(0.,1.1,0.),(2.,1.1,0.),legacy,original))
+            None,None,(0.,1.1,0.),(2.,1.1,0.),navgrid,original))
         self.assertEqual(.25,calls[-1][1][0])
         self.assertTrue(baker._resolution_segment_clear(
-            None,None,(0.,1.1,0.),(0.,1.1,2.),legacy,original))
+            None,None,(0.,1.1,0.),(0.,1.1,2.),navgrid,original))
 
     def test_local_meshes_keep_original_base_and_short_bidirectional_passages(self):
         import subprocess, math, copy
@@ -121,14 +126,14 @@ class ResolutionTests(unittest.TestCase):
         for name in ('04_himmelsdorf', '86_himmelsdorf_winter'):
             graph=json.loads((ROOT/'navgraphs'/(name+'.json')).read_bytes())
             baseline=json.loads(subprocess.check_output(['git','show','ca22f909:navgraphs/'+name+'.json'],cwd=ROOT))
-            for key in ('cell_size','width','height','origin','hazards','routes'):
+            for key in ('cell_size','width','height','origin','hazards'):
                 self.assertEqual(baseline[key],graph[key],key)
             expected=copy.deepcopy(baseline['spawn_formations'])
-            for change in graph['validation']['spawn_railway_revalidation']['changes']:
+            for change in graph['validation']['spawn_obstacle_revalidation']['changes']:
                 self.assertEqual(expected[change['team']][change['slot']],change['before'])
                 expected[change['team']][change['slot']]=change['after']
             self.assertEqual(expected,graph['spawn_formations'])
-            removed=set(graph['bake']['railway_obstacles']['layers'][0]['removed_node_indices'])
+            removed=set(graph['bake']['obstacle_remeasure']['layers'][0]['removed_node_indices'])
             for index,(old,new) in enumerate(zip(baseline['heights_mm'],graph['heights_mm'])):
                 self.assertEqual(None if index in removed else old,new)
             self.assertTrue(all((old&new)==new for old,new in zip(baseline['links'],graph['links'])))
@@ -173,20 +178,6 @@ class ResolutionTests(unittest.TestCase):
                         self.assertTrue(grid._baked_corridor(first,last)[0],(name,cell,other))
                         self.assertIn(tuple(sorted((cell,other))),grid._edge_keys_for_segment(first,last))
 
-    def test_previous_profile_identity_preserves_custom_waypoints(self):
-        for name in ('04_himmelsdorf', '86_himmelsdorf_winter'):
-            meta = bot_tactics.MAPS[name]
-            profile = bot_tactics.empty('retained authored route')
-            route = dict(id='banana', team=2, symmetric=False,
-                         points=[[70.,346.,0],[180.55,116.688,0],
-                                 [175.887,87.135,0],[2.,-250.,0]])
-            profile['maps'][name] = dict(mode='regular',
-                resource_sha256=meta['navigation_previous_sha256'],
-                routes=[], positions=[], default_routes=[route])
-            result = bot_tactics.canonical(profile)['maps'][name]
-            self.assertEqual(meta['resource_sha256'], result['resource_sha256'])
-            self.assertEqual(route['points'], result['default_routes'][0]['points'])
-
     def test_local_mesh_wire_keeps_base_arrays_and_adds_only_scoped_meshes(self):
         from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
         from gui.mods.offline_lan_0922.native_navigation import NativeNavigation
@@ -209,15 +200,6 @@ class ResolutionTests(unittest.TestCase):
         damaged=copy.deepcopy(graph);damaged['local_meshes'][0]['links'][0]=255
         with self.assertRaises(ValueError):
             validate_graph(damaged,'04_himmelsdorf')
-
-    def test_original_and_test_build_profile_identities_both_migrate(self):
-        for name in ('04_himmelsdorf','86_himmelsdorf_winter'):
-            meta=bot_tactics.MAPS[name]
-            for old in [meta['navigation_previous_sha256']]+meta['navigation_previous_sha256s']:
-                profile=bot_tactics.default_profile()
-                profile['maps'][name]['resource_sha256']=old
-                result=bot_tactics.canonical(profile)
-                self.assertEqual(meta['resource_sha256'],result['maps'][name]['resource_sha256'])
 
     def test_manifest_editor_and_actual_local_mesh_bytes_have_one_identity(self):
         import hashlib

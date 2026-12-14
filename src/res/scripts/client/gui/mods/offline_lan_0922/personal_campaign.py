@@ -10,6 +10,7 @@ import time
 
 from gui.mods.offline_lan_0922.account_rpc import data
 from gui.mods.offline_lan_0922.account_rpc.garage import GarageError
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 RESOURCE_ROOT = 'scripts/item_defs/potapov_quests/'
 TOKEN_EXPIRY = 4104777660
@@ -581,9 +582,9 @@ def _apply_requested_progress(state, now=None, definitions=None,
         snapshot = state.snapshot()
         snapshot.pop('personalMissionRequestedCompleted', None)
         snapshot.pop('personalMissionRequestedRegular', None)
-        snapshot['personalMissionResetError'] = str(error)
+        snapshot['personalMissionResetError'] = _error_text(error)
         state.revision += 1
-        return str(error)
+        return _error_text(error)
     if notices is not None:
         notices['missions'].extend(revoked_missions)
         notices['operations'].extend(revoked_operations)
@@ -662,7 +663,7 @@ def settle(state, now=None, definitions=None, open_section=None):
     try:
         _reconcile_order_sources(state, definitions, open_section)
     except Exception as error:
-        pending.append(('orders', str(error)))
+        pending.append(('orders', _error_text(error)))
     reset_error = _apply_requested_progress(state, now, definitions, open_section, notices)
     if reset_error:
         return {'completed': [], 'operation_rewards': [], 'missions': [],
@@ -724,7 +725,7 @@ def settle(state, now=None, definitions=None, open_section=None):
                     child(definition['main'], 'bonusDelayed'))})
         except Exception as error:
             snapshot = state.snapshot()
-            pending.append((int(key), str(error)))
+            pending.append((int(key), _error_text(error)))
     progress_totals = None
     try:
         progress_totals = _rebuild_progress_tokens(state, progress, definitions, open_section)
@@ -735,14 +736,14 @@ def settle(state, now=None, definitions=None, open_section=None):
             if not batch:
                 break
     except Exception as error:
-        pending.append(('operation', str(error)))
+        pending.append(('operation', _error_text(error)))
         operation_rewards = [row['id'] for row in notices['operations']
                              if row.get('phase') == 'granted']
     if progress_totals is not None:
         try:
             _reconcile_campaign_badges(state, progress_totals, now, open_section)
         except Exception as error:
-            pending.append(('badges', str(error)))
+            pending.append(('badges', _error_text(error)))
     _reconcile_order_balance(state)
     final_badges = set(data.account_badges(state.snapshot().get('accountBadges')))
     for phase, changed in (('granted', final_badges - initial_badges),

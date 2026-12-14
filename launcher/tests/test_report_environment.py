@@ -69,27 +69,22 @@ class CrashTextTest(unittest.TestCase):
               b"Memory status:\r\nSystem: 3633459200/3221225472 "
               b"[100.00% used]")
 
-    def setUp(self):
-        self.root = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.root, True)
-
-    def _dump(self, payload):
-        path = os.path.join(self.root, "worker.dmp")
-        with open(path, "wb") as stream:
-            stream.write(payload)
-        return path
+    @staticmethod
+    def _scan(payload):
+        scanner = report_environment.CrashTextScanner()
+        scanner.feed(payload)
+        return scanner.result()
 
     def test_the_banner_is_read_out_of_the_dump(self):
-        path = self._dump(b"\0" * 8192 + self.BANNER + b"\0" * 8192)
-        text = report_environment.crash_text(path)
+        text = self._scan(b"\0" * 8192 + self.BANNER + b"\0" * 8192)
         self.assertIn("EXCEPTION_ACCESS_VIOLATION", text)
         self.assertIn("System: 3633459200/3221225472 [100.00% used]", text)
 
     def test_the_scan_is_the_same_at_any_chunk_size(self):
         # create_report feeds the scanner the 64 KiB chunks it is already
-        # copying into the ZIP, not this module's own 4 MiB reads.
+        # copying into the ZIP.
         payload = b"\0" * 100000 + self.BANNER + b"\0" * 100000
-        expected = report_environment.crash_text(self._dump(payload))
+        expected = self._scan(payload)
         for size in (1024, 4096, 65536):
             scanner = report_environment.CrashTextScanner()
             for start in range(0, len(payload), size):
@@ -127,8 +122,7 @@ class CrashTextTest(unittest.TestCase):
         # earlier version of this reader returned those instead of the crash.
         template = (b"Application %s crashed %s at %s\r\nMessage:\r\n%s\r\n"
                     b"Memory status:\r\nSystem: %lld/%lld [%3.2f%% used]")
-        self.assertIsNone(
-            report_environment.crash_text(self._dump(b"\0" + template + b"\0")))
+        self.assertIsNone(self._scan(b"\0" + template + b"\0"))
 
     def test_native_ownership_assertion_keeps_its_buildagent_source_path(self):
         # Shape of the real #1513 abort in report 83fea4595275. A source
@@ -154,16 +148,10 @@ class CrashTextTest(unittest.TestCase):
             b'Application %s crashed %s at %s\nMessage:\n'
             b'MF_ASSERT_DEV FAILED: %s\n'
             b'D:\\BuildAgent\\work\\wot_svarog\\py_systems.cpp(%d)\n')
-        self.assertIsNone(report_environment.crash_text(
-            self._dump(b'\0' + template + b'\0')))
+        self.assertIsNone(self._scan(b'\0' + template + b'\0'))
 
     def test_a_dump_with_no_banner_reports_nothing(self):
-        self.assertIsNone(
-            report_environment.crash_text(self._dump(b"\xff" * 200000)))
-
-    def test_an_unreadable_dump_reports_nothing(self):
-        self.assertIsNone(report_environment.crash_text(
-            os.path.join(self.root, "absent.dmp")))
+        self.assertIsNone(self._scan(b"\xff" * 200000))
 
     def test_the_scanner_never_raises_on_rubbish(self):
         scanner = report_environment.CrashTextScanner()

@@ -81,43 +81,6 @@ class CombatRulesTests(unittest.TestCase):
         self.assertEqual(1, result[0])
         self.assertEqual(0.0, result[2])
 
-    def test_nominal_piercing_after_obstacles_has_no_random_roll(self):
-        shot = _shot(piercing=(100.0, 50.0), maximum=720.0)
-
-        self.assertEqual(
-            75.0, combat_rules.nominal_piercing_after_loss(
-                shot, 100.0, 25.0))
-        self.assertEqual(
-            0.0, combat_rules.nominal_piercing_after_loss(
-                shot, 500.0, 50.0))
-
-    def test_one_penetration_factor_is_reused_across_range_and_vehicle(self):
-        draws = []
-
-        def low_roll(low, high):
-            draws.append((low, high))
-            return 0.75
-
-        factor = combat_rules.sample_penetration_factor(low_roll)
-        self.assertEqual(0.75, factor)
-        self.assertEqual([(1.0, 1.0 / 12.0)], draws)
-        self.assertEqual(
-            30.0, combat_rules.sampled_piercing(
-                _shot(piercing=(40.0, 40.0)), 10.0, factor, 0.0))
-
-        hull = types.SimpleNamespace(armor=20.0, vehicleDamageFactor=1.0)
-        result = combat_rules.resolve_hull_hit(
-            _shot(piercing=(40.0, 40.0)), 10.0,
-            (types.SimpleNamespace(
-                dist=10.0, hitAngleCos=1.0, matInfo=hull,
-                compName='vehicleHull'),),
-            pierce_loss=5.0, penetration_factor=factor,
-            random_gauss=lambda unused_low, unused_high: self.fail(
-                'vehicle resolution must not draw penetration again'))
-
-        self.assertEqual(2, result[0])
-        self.assertEqual(25.0, result[2])
-
     def test_ricochet_base_multiplier_precedes_roll_and_accumulated_loss(self):
         shot = _shot(piercing=(200.0, 200.0))
 
@@ -149,24 +112,6 @@ class CombatRulesTests(unittest.TestCase):
                 self.assertIsNone(
                     combat_rules.first_ricochet_penetration_multiplier(
                         shell_kind))
-
-    def test_hull_resolver_draws_one_factor_for_every_layer(self):
-        draws = []
-
-        def one_roll(low, high):
-            draws.append((low, high))
-            return 1.0
-
-        screen = _material(10.0, 0.0)
-        hull = _material(50.0)
-        result = combat_rules.resolve_hull_hit(
-            _shot(piercing=(100.0, 100.0)), 50.0,
-            (_collision(5.0, 1.0, screen, 'vehicleChassis'),
-             _collision(5.2, 1.0, hull)),
-            random_gauss=one_roll)
-
-        self.assertEqual(2, result[0])
-        self.assertEqual([(1.0, 1.0 / 12.0)], draws)
 
     def test_two_caliber_normalization_has_an_exact_boundary(self):
         armor = 60.0
@@ -390,37 +335,6 @@ class CombatRulesTests(unittest.TestCase):
                 self.assertEqual(300, low)
                 self.assertEqual(500, high)
 
-    def test_spaced_armour_is_paid_before_structural_plate(self):
-        track = _material(20.0, 0.0)
-        hull = _material(100.0)
-        collisions = (
-            _collision(5.0, 0.5, track, 'vehicleChassis'),
-            _collision(5.2, 1.0, hull),
-        )
-
-        result = combat_rules.resolve_hull_hit(
-            _shot(piercing=(120.0, 120.0)), 50.0, collisions,
-            random_gauss=lambda mean, unused_sigma: mean)
-
-        self.assertEqual(1, result[0])
-        # The 90 mm shell triggers the two-calibre normalization rule on the
-        # 20 mm external plate before that effective thickness is deducted.
-        normalization = math.radians(5.0) * 1.4 * 90.0 / 40.0
-        expected = 20.0 / math.cos(math.radians(60.0) - normalization)
-        self.assertAlmostEqual(expected, result[3], places=8)
-
-    def test_external_plate_must_itself_be_penetrated(self):
-        screen = _material(30.0, 0.0)
-        hull = _material(10.0)
-
-        result = combat_rules.resolve_hull_hit(
-            _shot(piercing=(20.0, 20.0)), 50.0,
-            (_collision(5.0, 1.0, screen, 'vehicleChassis'),
-             _collision(5.2, 1.0, hull)),
-            penetration_factor=1.0)
-
-        self.assertIsNone(result)
-
     def test_he_detonates_after_penetrating_spaced_armor(self):
         screen = _material(20.0, 0.0)
         hull = _material(1.0)
@@ -435,9 +349,6 @@ class CombatRulesTests(unittest.TestCase):
 
         self.assertEqual(('external', 1),
                          (contact['layer'], contact['result']))
-        self.assertIsNone(combat_rules.resolve_hull_hit(
-            _shot(kind='HIGH_EXPLOSIVE', piercing=(1000.0, 1000.0)),
-            50.0, collisions, penetration_factor=1.0))
 
     def test_armor_contact_preserves_external_ricochet(self):
         screen = _material(60.0, 0.0)
@@ -458,9 +369,6 @@ class CombatRulesTests(unittest.TestCase):
         self.assertEqual(5.0, contact['distance'])
         self.assertIs(screen, contact['material'])
         self.assertEqual(12.5, contact['accumulated_loss'])
-        self.assertIsNone(combat_rules.resolve_hull_hit(
-            _shot(piercing=(1000.0, 1000.0)), 50.0, collisions,
-            pierce_loss=12.5, penetration_factor=1.0))
 
     def test_armor_contact_preserves_external_non_penetration(self):
         screen = _material(30.0, 0.0)
@@ -479,34 +387,6 @@ class CombatRulesTests(unittest.TestCase):
         self.assertEqual(5.0, contact['distance'])
         self.assertIs(screen, contact['material'])
         self.assertEqual(7.0, contact['accumulated_loss'])
-
-    def test_armor_contact_keeps_structural_result_legacy_compatible(self):
-        track = _material(20.0, 0.0)
-        hull = _material(100.0)
-        collisions = (
-            _collision(5.0, 1.0, track, 'vehicleChassis'),
-            _collision(5.2, 1.0, hull),
-        )
-        shot = _shot(piercing=(120.0, 120.0))
-
-        contact = combat_rules.resolve_armor_contact(
-            shot, 50.0, collisions, pierce_loss=5.0,
-            penetration_factor=1.0)
-        legacy = combat_rules.resolve_hull_hit(
-            shot, 50.0, collisions, pierce_loss=5.0,
-            penetration_factor=1.0)
-
-        self.assertEqual(1, contact['result'])
-        self.assertEqual('structural', contact['layer'])
-        self.assertEqual(5.2, contact['distance'])
-        self.assertIs(hull, contact['material'])
-        self.assertEqual('vehicleHull', contact['component'])
-        self.assertEqual(25.0, contact['accumulated_loss'])
-        self.assertEqual(
-            (contact['result'], contact['effective_armor'],
-             contact['piercing'], contact['accumulated_loss'],
-             contact['angle_cos']),
-            legacy)
 
     def test_armor_contact_applies_base_multiplier_before_layer_loss(self):
         screen = _material(20.0, 0.0)
@@ -562,73 +442,28 @@ class CombatRulesTests(unittest.TestCase):
         self.assertEqual(('structural', 1),
                          (above['layer'], above['result']))
 
-    def test_collide_once_only_deducts_one_copy_of_the_same_plate(self):
-        once_entry = _material(
-            20.0, 0.0, kind=7, collideOnceOnly=True)
-        once_exit = _material(
-            20.0, 0.0, kind=7, collideOnceOnly=True)
-        repeated = _material(20.0, 0.0, collideOnceOnly=False)
-        hull = _material(80.0)
-
-        def resolve(first, second):
-            return combat_rules.resolve_hull_hit(
-                _shot(piercing=(110.0, 110.0)), 50.0,
-                (_collision(5.0, 1.0, first, 'vehicleChassis'),
-                 _collision(5.1, 1.0, second, 'vehicleChassis'),
-                 _collision(5.2, 1.0, hull)),
-                penetration_factor=1.0)
-
-        once_result = resolve(once_entry, once_exit)
-        repeated_result = resolve(repeated, repeated)
-
-        self.assertEqual(2, once_result[0])
-        self.assertEqual(20.0, once_result[3])
-        self.assertEqual(1, repeated_result[0])
-        self.assertEqual(40.0, repeated_result[3])
-
-    def test_destructible_loss_accumulates_before_vehicle_spaced_armour(self):
-        track = types.SimpleNamespace(armor=20.0, vehicleDamageFactor=0.0)
-        hull = types.SimpleNamespace(armor=100.0, vehicleDamageFactor=1.0)
-        collisions = (
-            types.SimpleNamespace(
-                dist=5.0, hitAngleCos=1.0, matInfo=track,
-                compName='vehicleChassis'),
-            types.SimpleNamespace(
-                dist=5.2, hitAngleCos=1.0, matInfo=hull,
-                compName='vehicleHull'),
-        )
-
-        result = combat_rules.resolve_hull_hit(
-            _shot(piercing=(160.0, 160.0)), 50.0, collisions,
-            pierce_loss=50.0,
-            random_gauss=lambda mean, unused_sigma: mean)
-
-        self.assertEqual(1, result[0])
-        self.assertEqual(70.0, result[3])
-        self.assertEqual(90.0, result[2])
-
     def test_destructible_penetration_loss_does_not_reduce_damage(self):
         hull = types.SimpleNamespace(armor=50.0, vehicleDamageFactor=1.0)
         collisions = (types.SimpleNamespace(
             dist=5.0, hitAngleCos=1.0, matInfo=hull,
             compName='vehicleHull'),)
         shot = _shot(piercing=(160.0, 160.0), damage=240.0)
-        clear = combat_rules.resolve_hull_hit(
+        clear = combat_rules.resolve_armor_contact(
             shot, 50.0, collisions,
-            random_gauss=lambda mean, unused_sigma: mean)
-        crossed = combat_rules.resolve_hull_hit(
+            random_gauss=lambda mean, unused_sigma: mean)['result']
+        crossed = combat_rules.resolve_armor_contact(
             shot, 50.0, collisions,
             random_gauss=lambda mean, unused_sigma: mean,
-            pierce_loss=25.0)
+            pierce_loss=25.0)['result']
 
-        self.assertEqual(2, clear[0])
-        self.assertEqual(2, crossed[0])
+        self.assertEqual(2, clear)
+        self.assertEqual(2, crossed)
         self.assertEqual(
             combat_rules.damage(
-                shot, clear[0], 50.0,
+                shot, clear, 50.0,
                 random_gauss=lambda mean, unused_sigma: mean),
             combat_rules.damage(
-                shot, crossed[0], 50.0,
+                shot, crossed, 50.0,
                 random_gauss=lambda mean, unused_sigma: mean))
 
     def test_collision_adapter_rejects_incomplete_1513_result(self):
@@ -638,59 +473,6 @@ class CombatRulesTests(unittest.TestCase):
 
         with self.assertRaises(AttributeError):
             combat_rules.collision_layers((collision,))
-
-    def test_heat_penetrates_external_plate_then_reaches_structure(self):
-        track = _material(20.0, 0.0)
-        hull = _material(100.0)
-
-        result = combat_rules.resolve_hull_hit(
-            _shot(kind='HOLLOW_CHARGE', piercing=(400.0, 400.0)),
-            50.0,
-            (_collision(5.0, 1.0, track, 'vehicleChassis'),
-             _collision(5.2, 1.0, hull)),
-            penetration_factor=1.0)
-
-        self.assertEqual(2, result[0])
-        # After the 20 mm screen, 380 mm remains. The native jet starts behind
-        # that nominal 20 mm, so its 18 cm air gap costs 9% of 380 mm.
-        self.assertAlmostEqual(54.2, result[3], places=8)
-        self.assertAlmostEqual(345.8, result[2], places=8)
-
-    def test_heat_must_penetrate_the_external_plate(self):
-        track = _material(20.0, 0.0)
-        hull = _material(1.0)
-
-        result = combat_rules.resolve_hull_hit(
-            _shot(kind='HOLLOW_CHARGE', piercing=(19.999, 19.999)),
-            50.0,
-            (_collision(5.0, 1.0, track, 'vehicleChassis'),
-             _collision(5.1, 1.0, hull)),
-            penetration_factor=1.0)
-
-        self.assertIsNone(result)
-
-    def test_heat_gap_halves_current_jet_penetration_per_metre(self):
-        track = _material(20.0, 0.0)
-        hull = _material(95.0)
-        shot = _shot(kind='HOLLOW_CHARGE', piercing=(200.0, 200.0))
-
-        short_gap = combat_rules.resolve_hull_hit(
-            shot, 50.0,
-            (_collision(5.0, 1.0, track, 'vehicleChassis'),
-             _collision(5.82, 1.0, hull)),
-            penetration_factor=1.0)
-        one_metre = combat_rules.resolve_hull_hit(
-            shot, 50.0,
-            (_collision(5.0, 1.0, track, 'vehicleChassis'),
-             _collision(6.02, 1.0, hull)),
-            penetration_factor=1.0)
-
-        self.assertEqual(2, short_gap[0])
-        self.assertAlmostEqual(92.0, short_gap[3], places=8)
-        self.assertAlmostEqual(108.0, short_gap[2], places=8)
-        self.assertEqual(1, one_metre[0])
-        self.assertAlmostEqual(110.0, one_metre[3], places=8)
-        self.assertAlmostEqual(90.0, one_metre[2], places=8)
 
     def test_heat_charges_gap_before_collide_once_only_deduplication(self):
         screen_entry = _material(
@@ -743,20 +525,6 @@ class CombatRulesTests(unittest.TestCase):
         self.assertEqual(100.0, contact['accumulated_loss'])
         self.assertEqual(100.0, contact['piercing'])
 
-    def test_heat_jet_does_not_ricochet_after_the_external_plate(self):
-        track = _material(20.0, 0.0)
-        hull = _material(60.0)
-
-        result = combat_rules.resolve_hull_hit(
-            _shot(kind='HOLLOW_CHARGE', caliber=10.0,
-                  piercing=(2000.0, 2000.0)),
-            50.0,
-            (_collision(5.0, 1.0, track, 'vehicleChassis'),
-             _collision(5.2, math.cos(math.radians(85.0)), hull)),
-            penetration_factor=1.0)
-
-        self.assertEqual(2, result[0])
-
     def test_he_uses_first_structural_nominal_armour(self):
         track = types.SimpleNamespace(armor=40.0, vehicleDamageFactor=0.0)
         hull = types.SimpleNamespace(armor=75.0, vehicleDamageFactor=1.0)
@@ -772,56 +540,19 @@ class CombatRulesTests(unittest.TestCase):
 
         self.assertEqual(75.0, armor)
 
-    def test_he_splash_interpolates_from_center_to_edge_factor(self):
-        shot = _shot(
-            kind='HIGH_EXPLOSIVE', damage=400.0,
-            explosion_radius=10.0)
-
-        mean_roll = lambda mean, unused_sigma: mean
-        center = combat_rules.he_splash_damage(
-            shot, 0.0, 0.0, random_gauss=mean_roll)
-        middle = combat_rules.he_splash_damage(
-            shot, 50.0, 0.5, random_gauss=mean_roll)
-        edge = combat_rules.he_splash_damage(
-            shot, 0.0, 1.0, random_gauss=mean_roll)
-
-        self.assertTrue(combat_rules.is_he(shot))
-        self.assertEqual(10.0, combat_rules.he_radius(shot))
-        self.assertEqual(200, center)
-        self.assertEqual(65, middle)
-        self.assertEqual(60, edge)
-
     def test_spall_liner_scales_the_he_armour_absorption_term(self):
         shot = _shot(
             kind='HIGH_EXPLOSIVE', damage=400.0, explosion_radius=10.0)
         mean_roll = lambda mean, unused_sigma: mean
 
-        bare = combat_rules.he_splash_damage(
-            shot, 50.0, 0.0, random_gauss=mean_roll)
-        lined = combat_rules.he_splash_damage(
-            shot, 50.0, 0.0, random_gauss=mean_roll, spall_coefficient=1.5)
         direct_bare = combat_rules.damage(
             shot, 1, 50.0, random_gauss=mean_roll)
         direct_lined = combat_rules.damage(
             shot, 1, 50.0, random_gauss=mean_roll, spall_coefficient=1.5)
 
         # 400 * 0.5 - 1.3 * 50 * spall
-        self.assertEqual(135, bare)
-        self.assertEqual(102, lined)
         self.assertEqual(135, direct_bare)
         self.assertEqual(102, direct_lined)
-
-    def test_he_absorption_ignores_an_absent_or_invalid_spall_factor(self):
-        shot = _shot(
-            kind='HIGH_EXPLOSIVE', damage=400.0, explosion_radius=10.0)
-        mean_roll = lambda mean, unused_sigma: mean
-        baseline = combat_rules.he_splash_damage(
-            shot, 50.0, 0.0, random_gauss=mean_roll)
-
-        for value in (None, 'x', float('nan'), float('inf'), 0.0, -2.0, 0.5):
-            self.assertEqual(baseline, combat_rules.he_splash_damage(
-                shot, 50.0, 0.0, random_gauss=mean_roll,
-                spall_coefficient=value), value)
 
     def test_spall_coefficient_reads_the_1513_descriptor_default(self):
         self.assertEqual(1.0, tank_collision.descriptor_spall_coefficient(
@@ -834,24 +565,6 @@ class CombatRulesTests(unittest.TestCase):
         self.assertEqual(1.0, tank_collision.descriptor_spall_coefficient(
             types.SimpleNamespace(
                 miscAttrs={'antifragmentationLiningFactor': 0.4})))
-
-    def test_native_1513_shell_type_overrides_all_he_factors(self):
-        shell_type = types.SimpleNamespace(
-            name='HIGH_EXPLOSIVE', explosionRadius=10.0,
-            explosionDamageFactor=0.6,
-            explosionDamageAbsorptionFactor=1.0,
-            explosionEdgeDamageFactor=0.2)
-        shot = types.SimpleNamespace(
-            shell=types.SimpleNamespace(
-                type=shell_type, caliber=122.0, damage=(400.0, 90.0)),
-            piercingPower=(60.0, 60.0), maxDistance=720.0)
-
-        value = combat_rules.he_splash_damage(
-            shot, 50.0, 0.5,
-            random_gauss=lambda mean, unused_sigma: mean)
-
-        self.assertEqual((0.6, 1.0, 0.2), combat_rules.he_factors(shot))
-        self.assertEqual(110, value)
 
     def test_he_missing_contact_does_not_borrow_descriptor_armor(self):
         material = types.SimpleNamespace(

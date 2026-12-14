@@ -51,6 +51,7 @@ class BotCorridorWidthTests(unittest.TestCase):
         battle._avatar = types.SimpleNamespace(spaceID=1)
         battle._water_depth = lambda unused_position: -1.0
         battle._destructibles = None
+        battle._stack_context = None
         return battle, samples
 
     def test_small_chassis_can_follow_a_passable_wallside_corridor(self):

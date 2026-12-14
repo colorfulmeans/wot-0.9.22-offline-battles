@@ -1,5 +1,7 @@
 """Opt-in verification of the actual packaged editor; writes only a temp store."""
+import contextlib
 import copy
+import io
 import json
 import tempfile
 from pathlib import Path
@@ -265,7 +267,7 @@ def run(destination):
             # Actual canvas callbacks, not directly constructing the profile.
             ui.new_route(); root.update()
             assert ui._selected()['class_priorities'] == {'heavyTank': 5}
-            for point in graph['routes']['1'][0]['waypoints'][:4]:
+            for point in storage.contract.baseline_routes('08_ruinberg')['1'][0]['waypoints'][:4]:
                 x, y = ui.view.screen(point)
                 ui.canvas.event_generate('<ButtonPress-1>', x=int(x), y=int(y))
                 ui.canvas.event_generate('<ButtonRelease-1>', x=int(x), y=int(y))
@@ -291,7 +293,22 @@ def run(destination):
             spawn = graph['spawn_formations']['1'][0]
             state = dict(id=11, team=1, slot=0, vehicle='smoke:SPG', profile={'class_tag':'SPG'},
                          collision_shape=(1.8,4.,-.8,2.), x=spawn[0],y=spawn[1],z=spawn[2])
-            plans, statuses = storage.runtime.assign_manual_positions(active, '08_ruinberg', graph, [state])
+            # The x64 launcher cannot load the x86 native module, so the
+            # parking search answers from a stated fixed rule: every cell is
+            # reachable at 0 m. This step proves that the plan reader sees the
+            # saved manual position, not that a parking place is reachable.
+            from gui.mods.offline_lan_0922 import native_math
+            saved_native = native_math._backend, native_math._attempted
+            native_math._backend = SimpleNamespace(
+                parking_distances=lambda width, height, *unused:
+                    (0.0,) * (width * height))
+            native_math._attempted = True
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    plans, statuses = storage.runtime.assign_manual_positions(
+                        active, '08_ruinberg', graph, [state])
+            finally:
+                native_math._backend, native_math._attempted = saved_native
             assert statuses[11] == 'manual_selected' and plans[11]['source'] == 'launcher_manual_v1'
             assert len(storage.contract.MAPS) == 41
             # Drive connection controls through the frozen editor's save owner.
@@ -308,7 +325,6 @@ def run(destination):
             ui.route_class_var.set('SPG');ui.change_route_class();ui.new_route();ui.save(True)
             active=ui.store.active()
             assert any(r.get('purpose')=='spg_attack' for r in active['maps']['08_ruinberg']['routes'])
-            assert all(not p.get('travel') and not p.get('links') for p in active['maps']['08_ruinberg']['positions'])
             report['authored_connections_and_route_tiers']=True
             assert ui.route_class_var.get()=='spg_attack'
             assert ui.canvas.find_withtag('artillery_attack')
@@ -318,8 +334,6 @@ def run(destination):
             ui.route_class_var.set('all');ui.change_route_class()
             assert not ui.canvas.find_withtag('artillery_attack')
             ui.route_class_var.set('SPG');ui.change_route_class()
-            assert not hasattr(ui,'connect_all_button') and not hasattr(ui,'network_box')
-            assert not ui.tree_connections
             ui.save(True);assert not ui.dirty()
             assert ui.defense_panel!=ui.artillery_panel
             report['automatic_parking_navigation']=True

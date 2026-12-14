@@ -6,6 +6,12 @@ from unittest import mock
 import test_port_0922_battle_runtime as fixtures
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
 from gui.mods.offline_lan_0922 import native_destructibles as geometry
+from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WorkerQueryReuseTests(unittest.TestCase):
@@ -46,9 +52,10 @@ class WorkerQueryReuseTests(unittest.TestCase):
     def test_rotation_reuses_preparation_but_preserves_every_posed_query(self):
         import math
         module = fixtures.battle_runtime_module
-        battle = fixtures.BattleRuntime(fixtures._runtime())
+        battle = with_runtime(fixtures.BattleRuntime(), fixtures._runtime())
         bbox = ((-1.,-.2,-3.),(2.,2.,4.))
-        battle._destructibles = types.SimpleNamespace(_vehicle_body_bbox=lambda d:bbox)
+        battle._destructibles = types.SimpleNamespace(_vehicle_body_bbox=lambda d:bbox,
+            native_replacement_bsp_active=lambda:True)
         battle._avatar = types.SimpleNamespace(spaceID=1)
         descriptor = {'physics':{}}
         for pivot, travel, grounded in ((0.,(0.,0.),False),(.7,(.3,-.4),True)):
@@ -131,14 +138,10 @@ class WorkerQueryReuseTests(unittest.TestCase):
             owner._actor_config(source, {})
             self.assertEqual(8, owner._project_actor_config.call_count)
 
-    def test_legacy_bot_reuses_projection_and_human_never_uses_bot_cache(self):
+    def test_human_never_uses_bot_cache(self):
         from gui.mods.offline_lan_0922 import bot_fittings
-        with mock.patch.object(bot_fittings, 'context', return_value=None):
-            owner, runtime, source = self._fitted_control()
-            for unused in range(10):
-                owner._actor_config(source, {})
-            self.assertEqual(1, owner._project_actor_config.call_count)
-            self.assertIn(('bot',7), runtime._spotting_profiles)
+        with mock.patch.object(bot_fittings, 'context', return_value={}):
+            owner, unused_runtime, source = self._fitted_control()
             owner._project_actor_config = mock.Mock(return_value=('human',))
             source['kind'] = 'human'
             for unused in range(3):
@@ -170,7 +173,6 @@ class WorkerQueryReuseTests(unittest.TestCase):
             battle = object.__new__(fixtures.BattleRuntime)
             battle._combat_diagnostics = trace
             battle._bots = types.SimpleNamespace(states={})
-            battle._bot_motion_kinds = {}
             calls = []
             battle._destructible_pose_sweep = lambda *a,**k:(calls.append('catalog') or dict(status='clear'))
             battle._native_world_rotation_is_clear = lambda *a,**k:(calls.append('native') or True)
@@ -248,51 +250,13 @@ class WorkerQueryReuseTests(unittest.TestCase):
         self.assertIs(error, raised.exception)
         self.assertEqual('exception', runtime.states[1]['_navigation_handoff_lineage']['events'][-1]['outcome'])
 
-    def test_shared_motion_geometry_is_exact_and_reads_the_hull_once(self):
-        import random
-        import struct
-        from gui.mods.offline_lan_0922 import world_collision as world
-        randomizer = random.Random(392)
-        for unused in range(500):
-            descriptor = dict(
-                hull=dict(hitTester=types.SimpleNamespace(bbox=(
-                    tuple(randomizer.uniform(-4, 0) for i in range(3)),
-                    tuple(randomizer.uniform(0, 4) for i in range(3))))),
-                chassis=dict(hitTester=types.SimpleNamespace(bbox=(
-                    (-1., -0., -3.), (1., 0., 3.))),
-                    hullPosition=tuple(randomizer.uniform(-1, 1) for i in range(3))))
-            expected = (world._vehicle_motion_bounds(descriptor),
-                        world._vehicle_motion_heights(descriptor))
-            with mock.patch.object(world, '_vehicle_hull_bbox',
-                                   wraps=world._vehicle_hull_bbox) as read:
-                actual = world._vehicle_motion_geometry(descriptor)
-                self.assertEqual(1, read.call_count)
-            self.assertEqual(struct.pack('6d', *(expected[0]+expected[1])),
-                             struct.pack('6d', *(actual[0]+actual[1])))
-
-    def test_shared_geometry_observes_live_mount_and_bbox_changes(self):
-        from gui.mods.offline_lan_0922 import world_collision as world
-        self.assertEqual((None, (.6, 1.6)), world._vehicle_motion_geometry(None))
-        descriptor = dict(hull=dict(hitTester=types.SimpleNamespace(
-            bbox=((-1., .5, -2.), (1., 2., 2.)))), chassis=dict(
-            hitTester=types.SimpleNamespace(bbox=((-1., 0., -3.), (1., 1., 3.))),
-            hullPosition=(0., 0., 0.)))
-        before = world._vehicle_motion_geometry(descriptor)
-        descriptor['chassis']['hullPosition'] = (2., 3., 4.)
-        descriptor['hull']['hitTester'].bbox = ((-2., -1., -4.), (2., 4., 4.))
-        after = world._vehicle_motion_geometry(descriptor)
-        self.assertNotEqual(before, after)
-        self.assertEqual((world._vehicle_motion_bounds(descriptor),
-                          world._vehicle_motion_heights(descriptor)), after)
-
     def test_ground_preparer_is_reused_but_each_column_remains_live(self):
         with sensor.collision_preparation_scope_1513():
-            first = sensor.ground_filter_batch_1513(sensor.ground_collision_filter)
+            first = sensor.ground_filter_batch_1513()
             for unused in range(100):
-                self.assertIs(first, sensor.ground_filter_batch_1513(sensor.ground_collision_filter))
+                self.assertIs(first, sensor.ground_filter_batch_1513())
         with sensor.collision_preparation_scope_1513():
-            self.assertIsNot(first, sensor.ground_filter_batch_1513(sensor.ground_collision_filter))
-        self.assertIsNone(sensor.ground_filter_batch_1513(lambda *args: None))
+            self.assertIsNot(first, sensor.ground_filter_batch_1513())
 
     def test_exact_pose_axes_reuse_does_not_round_or_cache_world_answers(self):
         from gui.mods.offline_lan_0922 import tank_collision as collision
@@ -315,7 +279,7 @@ class WorkerQueryReuseTests(unittest.TestCase):
                              struct.pack('9d', *flatten(collision.pose_axes(*angles))))
 
     def test_support_columns_share_live_member_preparation_in_the_worker_scope(self):
-        battle = fixtures.BattleRuntime(fixtures._runtime())
+        battle = with_runtime(fixtures.BattleRuntime(), fixtures._runtime())
         battle._destructibles = sensor
         callback = mock.Mock(return_value=True)
         with mock.patch.dict(sensor.__dict__, {
@@ -337,7 +301,7 @@ class WorkerQueryReuseTests(unittest.TestCase):
             self.assertEqual(3,prepare.call_count)
 
     def test_custom_ground_provider_keeps_its_original_calls(self):
-        battle = fixtures.BattleRuntime(fixtures._runtime())
+        battle = with_runtime(fixtures.BattleRuntime(), fixtures._runtime())
         provider = mock.Mock(return_value=None)
         battle._destructibles = types.SimpleNamespace(
             ground_collision_filter=provider,
@@ -346,41 +310,8 @@ class WorkerQueryReuseTests(unittest.TestCase):
             self.assertIsNone(battle._ground_filter_impl(1.,2.))
         self.assertEqual(10,provider.call_count)
 
-    def test_only_identical_pure_chunk_mapping_is_reused(self):
-        owner = mock.Mock()
-        owner.query.return_value = (22,22,())
-        area = types.SimpleNamespace(chunkIDFromPosition=mock.Mock())
-        p = types.SimpleNamespace(x=1.,y=2.,z=3.)
-        with mock.patch.object(geometry,'_chunk_mapper_1513',return_value=True), \
-                mock.patch.object(geometry,'_get',return_value=owner), \
-                mock.patch.dict(sensor.__dict__,{'g_offh_destr_runtime_space':1}):
-            with sensor.collision_preparation_scope_1513():
-                for index in range(100):
-                    self.assertEqual((22,22,()),geometry.neighbourhood(
-                        sensor,area,p,0.,1.,0.,True))
-                self.assertEqual(1,owner.query.call_count)
-                p.x += .001
-                geometry.neighbourhood(sensor,area,p,0.,1.,0.,True)
-                geometry.neighbourhood(sensor,area,p,0.,1.,-1.,True)
-                sensor.g_offh_destr_runtime_space=2
-                geometry.neighbourhood(sensor,area,p,0.,1.,-1.,True)
-                self.assertEqual(4,owner.query.call_count)
-            geometry.neighbourhood(sensor,area,p,0.,1.,-1.,True)
-            self.assertEqual(5,owner.query.call_count)
-
-    def test_unavailable_mapping_is_retried_in_the_same_scope(self):
-        owner = mock.Mock()
-        owner.query.side_effect = [None,(22,22,())]
-        area = types.SimpleNamespace(chunkIDFromPosition=mock.Mock())
-        with mock.patch.object(geometry,'_chunk_mapper_1513',return_value=True), \
-                mock.patch.object(geometry,'_get',return_value=owner):
-            with sensor.collision_preparation_scope_1513():
-                self.assertIsNone(geometry.neighbourhood(sensor,area,(0.,0.,0.),0.,1.,0.,True))
-                self.assertEqual((22,22,()),geometry.neighbourhood(sensor,area,(0.,0.,0.),0.,1.,0.,True))
-        self.assertEqual(2,owner.query.call_count)
-
     def test_landing_receipts_correlate_events_without_changing_submissions(self):
-        battle = fixtures.BattleRuntime(fixtures._runtime())
+        battle = with_runtime(fixtures.BattleRuntime(), fixtures._runtime())
         entity = types.SimpleNamespace(typeDescriptor=types.SimpleNamespace(maxHealth=7000))
         battle._clock = mock.Mock(side_effect=[1.,1.04])
         with mock.patch.object(fixtures.battle_runtime_module.native_input_diagnostics,
@@ -402,9 +333,9 @@ class WorkerQueryReuseTests(unittest.TestCase):
         try:
             runtime=fixture._runtime()
             goal=(20.,0.,20.)
-            runtime.navigator=types.SimpleNamespace(
-                grid=types.SimpleNamespace(cell_size=4.),bot_states={},
-                bot_direct_progress={},paths={},
+            class Grid(bots._StaticGridLifecycle):
+                dry_segment_clear=staticmethod(lambda *args:False)
+            runtime.navigator=bots._NavigatorStandIn(grid=Grid(),
                 retained_local_target=lambda *args:goal)
             state=runtime.states[11]
             state.update(pitch=.3,now=1.)

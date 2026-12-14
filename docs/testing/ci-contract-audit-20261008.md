@@ -37,7 +37,7 @@ navigation reference on Windows; resource contents are not changed.
 | --- | --- |
 | Recovery uses 45% throttle | Signed full throttle; checked distances/deadlines and collision vetoes remain |
 | Fixed, balanced route buckets | Random highest-priority allocation, three places per class, empty assignment permits automatic navigation |
-| Vehicle mass/gear scopes planning | One shared static policy; kinetic inputs still belong to actual motion, deferral and revision invalidation are checked |
+| Vehicle mass/gear scopes planning | One shared static policy; kinetic inputs still belong to actual motion, deferral and revision invalidation are checked (revision invalidation has since been deleted, December 2026) |
 | Runtime repairs every missing baked height | Cold graph remains immutable; local native proof has a separate owner |
 | Navigation rejection means a physical wall | Flat traffic fixtures supply current native interfaces; the coarse bake is not a physical receipt |
 | Contact immediately penalizes the shared grid | Completed native review and timed per-Bot contact evidence are separate; one vehicle cannot poison others' routes |

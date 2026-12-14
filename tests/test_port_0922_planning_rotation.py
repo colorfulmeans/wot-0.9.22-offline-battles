@@ -49,31 +49,27 @@ class PlanningRotationTests(unittest.TestCase):
         self.runtime.states[2]['x'] = 5.
         self.assertEqual(before, (self.runtime.states, self.supplied))
 
-    def test_reference_and_native_refusal_keep_exact_original_projection(self):
+    def test_native_refusal_blocks_the_sample_without_a_python_sweep(self):
         from gui.mods.offline_lan_0922 import native_math as module
-        for native_refusal in (False, True):
-            with self.subTest(native_refusal=native_refusal):
-                backend = mock.Mock(rotation_current=mock.Mock()) if native_refusal else None
-                with mock.patch.object(module, '_load', return_value=backend), mock.patch.object(
-                        module, 'call', return_value=None):
-                    for push in (False, True):
-                        peers = [p for p in self.runtime._neighbours_for(self.source, self.supplied)
-                                 if (not p.get('alive', True) and not push) or
-                                 (p.get('alive', True) and p.get('team') == 1)]
-                        expected = self.fixture.module.tank_collision.rotation_fraction(
-                            (0., 0., 0.), 0., .4, self.source['collision_shape'], peers)
-                        actual = self.runtime._planning_rotation_fraction_for(
-                            self.source, (0., 0., 0.), 0., .4, self.supplied, push)
-                        self.assertEqual(expected, actual)
+        sweep = self.fixture.module.tank_collision
+        with mock.patch.object(module, 'call', return_value=None) as call, \
+                mock.patch.object(sweep, 'rotation_fraction',
+                                  side_effect=AssertionError('Python sweep')):
+            for push in (False, True):
+                self.assertEqual(0.0, self.runtime._planning_rotation_fraction_for(
+                    self.source, (0., 0., 0.), 0., .4, self.supplied, push))
+        self.assertEqual(['rotation_current'] * 2,
+                         [args[0][0] for args in call.call_args_list])
 
-    def test_missing_shape_retains_original_half_dimensions(self):
+    def test_missing_shape_is_projected_by_the_native_roster(self):
         self.runtime.states[2].update(collision_shape=None, half_width=3., half_length=6.)
         from gui.mods.offline_lan_0922 import native_math as module
-        with mock.patch.object(module, '_load', return_value=mock.Mock()), mock.patch.object(
-                module, 'call', return_value=None) as call:
-            self.runtime._planning_rotation_fraction_for(
-                self.source, (0., 0., 0.), 0., .4, self.supplied)
-            self.assertNotIn('rotation_current', [args[0][0] for args in call.call_args_list])
+        with mock.patch.object(module, 'call', return_value=.5) as call:
+            self.assertEqual(.5, self.runtime._planning_rotation_fraction_for(
+                self.source, (0., 0., 0.), 0., .4, self.supplied))
+        args = call.call_args[0]
+        self.assertEqual('rotation_current', args[0])
+        self.assertIs(self.runtime.states[2], args[6][0][1])
 
     def test_decision_roster_reuse_keeps_live_poses_and_distinct_push_policy(self):
         from gui.mods.offline_lan_0922 import native_math as module

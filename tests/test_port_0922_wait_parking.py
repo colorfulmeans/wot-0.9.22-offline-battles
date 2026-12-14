@@ -5,6 +5,12 @@ import test_port_0922_authored_route_waits as authored_waits
 from test_port_0922_server_bot_ai import _bot, _state, _route
 from test_port_0922_bot_tactics_editor import cfg
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WaitParkingTests(unittest.TestCase):
@@ -89,7 +95,8 @@ class WaitParkingTests(unittest.TestCase):
     def test_idle_heading_never_overrides_live_target_facing(self):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         adapter=BotAdapter('08_ruinberg',1)
-        state=dict(id=11,slot=0,team=1,yaw=0,speed=0,dt=.1)
+        state=dict(id=11,slot=0,team=1,yaw=0,speed=0,dt=.1,half_length=3.5,
+                   half_width=1.7,collision_shape=bot_descriptor_resolvers.SHAPE)
         order=dict(parking_phase='waiting',parking_heading=90,combat_mode='hold',
                    move_position=(0,0,0),throttle_override=0)
         idle=adapter._drive_order(11,state,(0,0,0),order,lambda *args:True)
@@ -164,7 +171,8 @@ class WaitParkingTests(unittest.TestCase):
         p,m=self.setup_parking([[0,0,10]])
         states=[_state(11,1,-40,0)]
         states[0].update(world_pose=True,route_wreck_blocked=True)
-        player=dict(_state(1,1,0,0),alive=False,health=0,world_pose=True)
+        player=dict(_state(1,1,0,0),alive=False,health=0,world_pose=True,
+                    collision_shape=bot_descriptor_resolvers.SHAPE)
         def order(now):
             return p.build_orders(m[:1],states,[player],now)['orders'][0]
         first=order(0)
@@ -175,6 +183,25 @@ class WaitParkingTests(unittest.TestCase):
         self.assertEqual(1,skipped['route_index'])
         self.assertEqual('blocked_timeout',skipped['route_point_skip_reason'])
         self.assertEqual(-40,skipped['route_anchor']['x'])
+
+    def test_a_human_without_a_collision_shape_occupies_no_wait_place(self):
+        # The server passes no shape for a human without a collision profile
+        # this round; the worker's parking leaves that human out as well.
+        p,m=self.setup_parking([[0,0,10]])
+        states=[_state(11,1,-40,0)]
+        player=dict(_state(1,1,0,0),world_pose=True,collision_shape=None)
+        order=p.build_orders(m[:1],states,[player],0)['orders'][0]
+        self.assertEqual('approach',order['parking_phase'])
+        self.assertEqual(0,order['move_position']['x'])
+
+    def test_a_human_with_a_collision_shape_still_occupies_its_wait_place(self):
+        p,m=self.setup_parking([[0,0,10]])
+        states=[_state(11,1,-40,0)]
+        player=dict(_state(1,1,0,0),world_pose=True,
+                    collision_shape=bot_descriptor_resolvers.SHAPE)
+        order=p.build_orders(m[:1],states,[player],0)['orders'][0]
+        self.assertIsNone(order.get('parking_phase'))
+        self.assertFalse(any(c['bot_id']==11 for c in p._wait_claims.values()))
 
     def test_blocked_parking_approach_declines_slot_then_bounds_parent_gate(self):
         p,m=self.setup_parking([[0,20,120]])

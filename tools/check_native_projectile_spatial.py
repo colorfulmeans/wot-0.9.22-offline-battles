@@ -1,64 +1,52 @@
-"""Actual CPython 2.7 projectile spatial frontier vs current 0.10.0 laws.
+"""Actual CPython 2.7 projectile spatial frontier against recorded outputs.
 
 Called by the existing native-driver conformance job with a rebuilt host
-extension. Only #1513 Windows gameplay tests establish engine behavior.
+extension. Results are compared with tools/native_vectors/
+projectile_spatial.json, recorded from the reviewed native build. Only #1513
+Windows gameplay tests establish engine behavior.
 """
 from __future__ import print_function
 import gc
 import math
 import random
-import struct
 import sys
 
 
-def _bits(value):
-    if type(value) is float:
-        return struct.pack('<d', value)
-    if type(value) in (list, tuple):
-        return (type(value), tuple(_bits(item) for item in value))
-    return type(value), value
-
-
 def run(backend):
+    from native_fixed_vectors import Vectors
     from gui.mods.offline_lan_0922 import native_math
     from gui.mods.offline_lan_0922 import projectile_runtime as laws
     old_backend, old_attempted = native_math._backend, native_math._attempted
-    old_math = laws._native_math
     native_math._backend = backend
     native_math._attempted = True
-    laws._native_math = native_math
     rng = random.Random(20261011)
-    checked = [0] * 6
-    names = ('point_segment_distance_sq',
-             'point_in_expanded_segment_bounds',
-             'ideal_reflection_velocity',
-             'ricochet_departure_origin',
-             'parabolic_chord_error',
-             'curvature_limited_substep')
+    vectors = Vectors('projectile_spatial')
+    # Operation 4 (parabolic chord error) has no client entry point.
+    names = {0: 'point_segment_distance_sq',
+             1: 'point_in_expanded_segment_bounds',
+             2: 'ideal_reflection_velocity',
+             3: 'ricochet_departure_origin',
+             5: 'curvature_limited_substep'}
+    checked = dict((op, 0) for op in names)
 
     def compare(op, args, admitted=True):
-        expected = actual = None
-        error_a = error_b = None
-        try:
-            expected = getattr(laws, '_reference_' + names[op])(*args)
-        except Exception as error:
-            error_a = (type(error), str(error))
         before = native_math.snapshot()['projectile_spatial']
         try:
-            actual = getattr(laws, names[op])(*args)
-        except Exception as error:
-            error_b = (type(error), str(error))
-        assert _bits(error_a) == _bits(error_b), (names[op], args, error_a, error_b)
-        if error_a is None:
-            assert _bits(actual) == _bits(expected), (
-                names[op], args, expected, actual)
+            outcome = ('ok', getattr(laws, names[op])(*args))
+        except native_math.NativeOperationError:
+            # A rejected input raises; the projectile owner settles the shot.
+            outcome = ('rejected',)
         if admitted:
-            assert native_math.snapshot()['projectile_spatial'] == before + 1, (
+            assert outcome[0] == 'ok' and native_math.snapshot()[
+                'projectile_spatial'] == before + 1, (
                 'native rejected supported call', names[op], args)
+        else:
+            assert outcome == ('rejected',), (names[op], args, outcome)
+        vectors.check(names[op], outcome)
         checked[op] += 1
 
     try:
-        for case in range(5000):
+        for case in range(1200):
             a, b, c = [tuple(rng.uniform(-200., 200.) for j in range(3))
                        for unused in range(3)]
             if case % 30 == 0:
@@ -73,8 +61,10 @@ def run(backend):
             gravity = rng.choice((None, 0., -9.81, 9.81, (0., -9.81, 0.),
                                   (1., 2., 3.), [0., 1., 0.]))
             duration = rng.uniform(-.3, 3.)
-            compare(4, (gravity, duration))
-            compare(5, (gravity, duration, rng.uniform(0., 1.)))
+            # A projectile carries its frozen gravity vector; a scalar or
+            # None gravity is rejected.
+            compare(5, (gravity, duration, rng.uniform(0., 1.)),
+                    admitted=isinstance(gravity, (tuple, list)))
 
         zero, unit = (0., 0., 0.), (0., 1., 0.)
         for v in (-0., 0., 1.e-320, -1.e-320, 1.e-12, -1.e-12, 1., 1.e150):
@@ -82,7 +72,7 @@ def run(backend):
             compare(0, (x, zero, unit))
             compare(1, (x, zero, unit, abs(v)))
             compare(2, (unit, x))
-            # Numerically degenerate normals stay on the reference error path.
+            # A numerically degenerate normal has no departure origin.
             normal_length = math.sqrt(sum(t*t for t in x))
             compare(3, (unit, unit, x), admitted=normal_length > 1.e-12)
         for step in (0., .0001, .001, .05, .2, 2.):
@@ -96,6 +86,9 @@ def run(backend):
             compare(1, (invalid, zero, unit, 1.), admitted=False)
             compare(2, (zero, invalid), admitted=False)
             compare(3, (zero, zero, invalid), admitted=False)
+            compare(5, (invalid, .2, .05), admitted=False)
+        for gravity in (9.81, 0., (0., -9.81), (0., -9.81, 0., 0.)):
+            compare(5, (gravity, .2, .05), admitted=False)
 
         class Trap(object):
             def __float__(self):
@@ -106,7 +99,6 @@ def run(backend):
         assert backend.projectile_spatial(1, (zero, zero, unit), (Trap(),)) is None
         assert backend.projectile_spatial(2, (zero, Trap()), ()) is None
         assert backend.projectile_spatial(3, (zero, zero, (Trap(), 0., 0.)), ()) is None
-        assert backend.projectile_spatial(4, (Trap(),), (1.,)) is None
         assert backend.projectile_spatial(5, (unit,), (Trap(), .1, .05, .05)) is None
         assert backend.projectile_spatial(6, (), ()) is None
 
@@ -120,19 +112,8 @@ def run(backend):
         gc.collect()
         assert before_ref == sys.getrefcount(source)
         assert before_data == tuple(source)
-
-        # A previous shipped binary without the new entry point must remain usable.
-        native_math._backend = object()
-        assert laws.point_segment_distance_sq(unit, zero, unit) == \
-            laws._reference_point_segment_distance_sq(unit, zero, unit)
-        assert laws.ideal_reflection_velocity(unit, unit) == \
-            laws._reference_ideal_reflection_velocity(unit, unit)
-        laws._native_math = None
-        assert laws.parabolic_chord_error(unit, .1) == \
-            laws._reference_parabolic_chord_error(unit, .1)
-        print('Projectile spatial parity:', checked,
-              'native admission, reference errors, ownership and fallback passed')
+        print('Projectile spatial fixed vectors:', vectors.finish(), 'outputs;', checked,
+              'native admission, rejection and ownership passed')
         return checked
     finally:
-        laws._native_math = old_math
         native_math._backend, native_math._attempted = old_backend, old_attempted

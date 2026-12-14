@@ -8,7 +8,6 @@ The original navigator, movement collision and exact shot proof stay in charge.
 No enemy coordinates, ammunition changes, new native methods or wall bypasses.
 """
 
-import heapq
 import math
 from gui.mods.offline_lan_0922 import initial_allocation
 from gui.mods.offline_lan_0922 import native_math
@@ -271,45 +270,24 @@ class _Graph(object):
 
     @observed('parking.distances')
     def distances(self, position):
+        """Directed parking-grid distances from the actor's own grid square.
+
+        A rejected native query makes no parking place reachable for this
+        query; it never invents a distance.
+        """
         start = self.closest(position)
         if start is None:
             return {}
-        backend = native_math._load()
-        operation = getattr(backend, 'parking_distances', None)
-        if callable(operation):
-            result = operation(self.width, self.height, self.cell,
-                               self.origin, self.bounds, self.directions,
-                               self.heights, tuple(self.links), tuple(self.hazards), start)
-            if result is not None:
-                count('parking_native_accepted')
-                return dict((index, value) for index, value in enumerate(result)
-                            if value is not None)
+        result = native_math.call(
+            'parking_distances', self.width, self.height, self.cell,
+            self.origin, self.bounds, self.directions,
+            self.heights, tuple(self.links), tuple(self.hazards), start)
+        if result is None:
             count('parking_native_rejected')
-        return self._reference_distances(start)
-
-    def _reference_distances(self, start):
-        """Retained law for engine-free parity and unsupported native input."""
-        distance = {start: 0.0}
-        todo = [(0.0, start)]
-        while todo:
-            length, index = heapq.heappop(todo)
-            if length != distance.get(index):
-                continue
-            row, col = divmod(index, self.width)
-            for bit, (dx, dz) in enumerate(self.directions):
-                if not int(self.links[index]) & (1 << bit):
-                    continue
-                nx, nz = col + dx, row + dz
-                if not (0 <= nx < self.width and 0 <= nz < self.height):
-                    continue
-                following = nz * self.width + nx
-                if not self.usable(following):
-                    continue
-                cost = length + self.cell * math.hypot(dx, dz)
-                if cost < distance.get(following, float('inf')):
-                    distance[following] = cost
-                    heapq.heappush(todo, (cost, following))
-        return distance
+            return {}
+        count('parking_native_accepted')
+        return dict((index, value) for index, value in enumerate(result)
+                    if value is not None)
 
     def parking_clear(self, index, radius):
         key = (index, round(radius, 5))
@@ -427,7 +405,7 @@ def parking_point_available(point, clearance, team, excluded, occupied):
 
 
 @observed('parking.assign_catalog')
-def assign_initial_positions(map_name, graph, states, mode='regular', catalog=None,
+def assign_initial_positions(map_name, graph, states, catalog=None,
                              actor_ids=None, excluded=(), occupied=(), preferred_zone=None,
                              allocation_seed=None, deleted_positions=(), excluded_zones=()):
     """Return bot-id -> plan and typed per-SPG outcomes without mutating input.
@@ -445,9 +423,8 @@ def assign_initial_positions(map_name, graph, states, mode='regular', catalog=No
     if not artillery:
         return plans, outcomes
     entry = data['maps'].get(map_name)
-    if mode != 'regular' or entry is None:
-        reason = 'unsupported_mode' if mode != 'regular' else 'source_not_catalogued'
-        return plans, dict((state['id'], reason) for state in artillery)
+    if entry is None:
+        return plans, dict((state['id'], 'source_not_catalogued') for state in artillery)
     try:
         validate_catalog(data)
         if not isinstance(graph, dict) or graph.get('map') != map_name:

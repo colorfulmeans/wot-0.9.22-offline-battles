@@ -18,7 +18,7 @@ def _observe(runtime, state, command, throttle, turn, path_clear, probe, now,
     if not diagnostics.detailed_enabled() or (state.get('profile') or {}).get('class_tag') != 'SPG':
         return
     episode = state.get('_spg_control_observation')
-    token = getattr(runtime, 'round_id', None)
+    token = runtime.round_id
     if episode is None or episode['round'] != token or now < episode['sample']:
         episode = dict(round=token, sample=-1e9, emitted=-1e9, rows=[], turn_sign=0, turn_flips=0)
         state['_spg_control_observation'] = episode
@@ -44,7 +44,7 @@ def _observe(runtime, state, command, throttle, turn, path_clear, probe, now,
         return
     episode['emitted'] = now
     probe = probe if isinstance(probe, dict) else {}
-    nav = getattr(getattr(runtime, 'navigator', None), 'bot_states', {}).get(state['id'], {})
+    nav = runtime.navigator.bot_states.get(state['id'], {})
     task = state.get('_authored_spg_travel') or {}
     target = command.get('target_id')
     diagnostics.write_json_record('SPG CONTROL', dict(round=token, bot=state['id'],
@@ -76,5 +76,5 @@ def _observe(runtime, state, command, throttle, turn, path_clear, probe, now,
         path_clear=path_clear, probe={k:(probe or {}).get(k) for k in
             ('clear','reason','collision','deferred','fraction','slope','water')},
         gates=list(state.get('_motion_control_gates') or ())[-8:],
-        proof=state['id'] in getattr(runtime,'_artillery_reproofs',{}),
-        intent=state['id'] in getattr(runtime,'_artillery_intents',{})))
+        proof=state['id'] in runtime._artillery_reproofs,
+        intent=state['id'] in runtime._artillery_intents))

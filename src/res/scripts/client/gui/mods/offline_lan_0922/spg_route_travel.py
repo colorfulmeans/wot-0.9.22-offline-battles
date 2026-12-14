@@ -42,7 +42,7 @@ def _task(runtime,state,kind,points,identity,index=None):
     if index is None:index=_join(runtime,state,points)
     # An authored connection still exists when its join query cannot prove a
     # shortcut. Keep its first node and the normal physical/retry machinery;
-    # do not silently substitute the unrelated automatic destination.
+    # do not silently substitute another destination.
     if index is None:index=0
     return dict(kind=kind,points=copy.deepcopy(points),identity=identity,index=index)
 
@@ -75,8 +75,6 @@ def apply(runtime,state,order,now):
     empty=state.get('_spg_mode') == 'empty'
     if empty:order=dict(order,empty_ammo=True,movement_priority='empty_ammo_capture')
     order=dict(order,spg_mode=state['_spg_mode'])
-    if active and active.get('kind') in ('deploy','relocate','link','travel'):
-        state.pop('_authored_spg_travel',None);active=None
     defense=not empty and (bool(order.get('defense_base_id')) or mode in ('base_defense','team_back_to_base','team_guard'))
     if defense:
         if not state.get('_authored_spg_defending'):
@@ -121,26 +119,23 @@ def apply(runtime,state,order,now):
                         state['_authored_spg_used_initial']=copy.deepcopy(state.get('_spg_initial'))
                 return order
             state.pop('_authored_spg_travel', None)
-            if state.get('_spg_deployment') == 'waiting':
-                return dict(order,combat_mode='artillery_hold',move_position=(state['x'],state['y'],state['z']),
-                    throttle_override=0.,spg_deployment='waiting',route_join=False)
-            return automatic(runtime,state,order)
+            # Without a parking position an SPG holds where it is and fires when it can.
+            return dict(order,combat_mode='artillery_hold',move_position=(state['x'],state['y'],state['z']),
+                throttle_override=0.,spg_deployment='waiting',route_join=False)
         attack=state.get('_authored_spg_attack')
-        if attack is None and not state.get('_spg_automatic_attack'):
-            attack=spg_route_recovery.select_route(runtime,state,None,prefer_spg=True)
-            if attack is not None:state['_authored_spg_attack']=attack
-            else:state['_spg_automatic_attack']=True
         if attack is None:
-            base=runtime.baked_graph['objective_bases'][state['team']-1]
-            radius=runtime.baked_graph.get('objective_base_radii',(30.,30.))[state['team']-1]
-            if not state.get('_empty_spg_home_reached'):
-                if separation(pose,base)<=radius:state['_empty_spg_home_reached']=True
-                else:
-                    return dict(order,move_position=(base[0],state['y'],base[1]),
-                        face_position=(base[0],state['y'],base[1]),throttle_override=None,
-                        combat_mode='spg_route_travel',route_join=True,
-                        route_anchor=(pose[0],state['y'],pose[1]),authored_spg_connection='sortie_return')
-            return automatic(runtime,state,order)
+            # Selection validates every candidate road. False records a search
+            # that found none, so it is not repeated on every update.
+            attack=spg_route_recovery.select_route(runtime,state,None,prefer_spg=True)
+            state['_authored_spg_attack']=attack if attack is not None else False
+        if not attack:
+            if empty:
+                # Out of ammunition it follows the server's empty-ammunition
+                # capture order.
+                return order
+            # Without a valid attack route an SPG holds where it is and fires when it can.
+            return dict(order,combat_mode='artillery_hold',move_position=(state['x'],state['y'],state['z']),
+                throttle_override=0.,route_join=False)
         if not active or active['kind'] not in ('sortie_return','attack'):
             base=runtime.baked_graph['objective_bases'][state['team']-1]
             active=_task(runtime,state,'sortie_return',[list(base)+[0]],('sortie_return',attack['id']),0)
@@ -197,7 +192,6 @@ def apply(runtime,state,order,now):
                      0 if attack.get('borrowed') else min(1,len(attack['points'])-1))
         state['_authored_spg_travel']=active
         destination=xy(active['points'][active['index']]);arrived=False
-        state['_empty_spg_home_reached']=True
     if arrived and active['kind']=='defense':return order
     if active['kind']=='attack':
         graph=runtime.baked_graph
@@ -218,15 +212,3 @@ def apply(runtime,state,order,now):
         result['authored_spg_recovery']=dict(phase=active.get('recovery_phase','forward'),
             route_id=active['identity'][1],index=active['index'],failed_index=active.get('failed_index'))
     return result
-
-
-def automatic(runtime,state,order):
-    """Unassigned deployment drives automatically; sortie fallback keeps its mode."""
-    pose=(state['x'],state['y'],state['z'])
-    if not order.get('empty_ammo') and order.get('target_id') is not None and order.get('fire_allowed'):
-        return dict(order,combat_mode='engage',move_position=pose,throttle_override=0.,route_join=False)
-    base=runtime.baked_graph['objective_bases'][2-state['team']]
-    radius=runtime.baked_graph.get('objective_base_radii',(30.,30.))[2-state['team']]
-    inside=separation((pose[0],pose[2]),base)<=radius
-    return dict(order,combat_mode='base_capture',move_position=pose if inside else (base[0],pose[1],base[1]),
-        face_position=(base[0],pose[1],base[1]),throttle_override=0. if inside else None,route_join=False)

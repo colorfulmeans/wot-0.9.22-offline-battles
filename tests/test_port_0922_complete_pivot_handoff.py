@@ -9,6 +9,7 @@ from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
 import test_port_0922_bot_combat_manoeuvre as feedback_fixture
+import bot_descriptor_resolvers
 
 
 class CompletePivotHandoffTests(unittest.TestCase):
@@ -134,7 +135,9 @@ class CompletePivotHandoffTests(unittest.TestCase):
         adapter = BotAdapter('100_thepit', 1)
         local = dict(throttle=0., turn=0., target_yaw=self.capture['yaw'],
                      recovery_mode='blocked', partial_pivot_search=proof)
-        state = dict(self.state, slot=0, team=2, speed=0., dt=0.1)
+        state = dict(self.state, slot=0, team=2, speed=0., dt=0.1,
+                     half_length=3.5, half_width=1.7,
+                     collision_shape=bot_descriptor_resolvers.SHAPE)
         with mock.patch.object(adapter.driver, 'drive', return_value=local):
             command = adapter._drive_order_controls(19, state,
                 self.position, dict(combat_mode='route', move_position=self.goal),

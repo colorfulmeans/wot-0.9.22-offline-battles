@@ -1,4 +1,5 @@
 from __future__ import print_function
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 _STATUS_OPERATIONS = {
@@ -38,7 +39,7 @@ def _native_status(bridge, method_name):
     except (TypeError, ValueError) as error:
         raise NativeMappingMaskError(
             '#1513 native mapping-mask bridge returned an invalid status: '
-            '%s' % error)
+            '%s' % _error_text(error))
 
 
 def _raise_status(status):

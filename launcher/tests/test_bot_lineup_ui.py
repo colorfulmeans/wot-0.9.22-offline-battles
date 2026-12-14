@@ -2,7 +2,6 @@
 import copy
 import json
 import os
-import types
 import unittest
 from unittest import mock
 import bot_lineup_profiles as profiles
@@ -37,7 +36,7 @@ def editor():
 class DraftTests(unittest.TestCase):
     def test_legacy_unpinned_slots_remain_random_instead_of_disappearing(self):
         store,name = profiles.create(profiles.empty_store(),'Old')
-        store = profiles.set_assignment(store,name,1,14,None,'elite')
+        store = profiles.replace_assignments(store,name,[dict(team=1,slot=14,skill='elite')])
         rows = profiles.runtime_assignments(store,name)
         self.assertEqual(30,len(rows))
         self.assertTrue(all(r['enabled'] for r in rows))

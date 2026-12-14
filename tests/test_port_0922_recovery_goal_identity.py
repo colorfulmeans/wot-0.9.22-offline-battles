@@ -3,6 +3,12 @@ import math
 import unittest
 from unittest import mock
 from test_port_0922_driver_arrival import BotAdapter, LocalDriver
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RecoveryGoalIdentityTests(unittest.TestCase):
@@ -19,7 +25,8 @@ class RecoveryGoalIdentityTests(unittest.TestCase):
     def test_route_progress_identity_survives_aim_target_change_and_loss(self):
         adapter = BotAdapter('test', 1)
         state = dict(id=20, slot=4, team=2, position=self.position,
-                     yaw=0., speed=0., dt=.1)
+                     yaw=0., speed=0., dt=.1, half_length=3.5, half_width=1.7,
+                     collision_shape=bot_descriptor_resolvers.SHAPE)
         identities = []
         progress = None
         for target in (None, 26, 27, None):
@@ -37,7 +44,9 @@ class RecoveryGoalIdentityTests(unittest.TestCase):
 
     def test_real_combat_retains_target_progress_identity(self):
         adapter = BotAdapter('test', 1)
-        state = dict(id=20, slot=4, team=2, position=self.position, yaw=0., speed=0., dt=.1)
+        state = dict(id=20, slot=4, team=2, position=self.position, yaw=0., speed=0., dt=.1,
+                     half_length=3.5, half_width=1.7,
+                     collision_shape=bot_descriptor_resolvers.SHAPE)
         with mock.patch.object(adapter.driver, 'drive', wraps=adapter.driver.drive) as drive:
             adapter._drive_order_controls(20, state, self.position,
                 dict(combat_mode='flank', route_id='banana', route_index=3,
@@ -64,7 +73,7 @@ class RecoveryGoalIdentityTests(unittest.TestCase):
 
     def test_nearby_waypoint_and_changing_goals_do_not_erase_native_stall(self):
         driver, commands = self.stationary_native_refusal(
-            lambda yaw, maximum_distance=None: maximum_distance is not None
+            lambda yaw, maximum_distance=None, *unused: maximum_distance is not None
                 and maximum_distance <= .5 and math.cos(yaw + 2.785773322) < 0)
         self.assertTrue(any(c['recovery_mode'] == 'short_reverse_escape'
                             for c in commands[85:]))
@@ -89,7 +98,8 @@ class RecoveryGoalIdentityTests(unittest.TestCase):
         adapter = BotAdapter('test', 1)
         state = dict(id=20, slot=4, team=2, position=(77.835, 65.126, 179.135),
                      yaw=-2.78577, speed=0., dt=.1, neighbours=[],
-                     native_rotation_refused=True)
+                     native_rotation_refused=True, half_length=3.5, half_width=1.7,
+                     collision_shape=bot_descriptor_resolvers.SHAPE)
         order = dict(throttle=0., turn=0., target_yaw=-2.78577,
                      recovery_mode='blocked', brake=True)
         with mock.patch.object(adapter.driver, 'drive', return_value=order), \
@@ -112,7 +122,7 @@ class RecoveryGoalIdentityTests(unittest.TestCase):
         # A complete reverse sweep is blocked; an actual short rear connector
         # is proved. These replies isolate ownership, not the native map BSP.
         return driver.drive(21,0,self.position,0.,0.,.1,local,(),
-            lambda yaw,maximum_distance=None: math.cos(yaw)<0 and
+            lambda yaw,maximum_distance=None, *unused: math.cos(yaw)<0 and
                 maximum_distance is not None and maximum_distance<=.5,
             progress_target=local,pose_clear=lambda yaw: True,
             recovery_goal=recovery_goal)
@@ -142,7 +152,9 @@ class RecoveryGoalIdentityTests(unittest.TestCase):
     def test_adapter_passes_strategic_order_separately_from_proved_local_leg(self):
         local=(-158.,.26,-2.)
         adapter=BotAdapter('airfield',11,navigation_target=lambda *args: local)
-        state=dict(id=21,team=2,slot=0,position=self.position,yaw=0.,speed=0.,dt=.1)
+        state=dict(id=21,team=2,slot=0,position=self.position,yaw=0.,speed=0.,dt=.1,
+                   half_length=3.5,half_width=1.7,
+                   collision_shape=bot_descriptor_resolvers.SHAPE)
         with mock.patch.object(adapter.driver,'drive',wraps=adapter.driver.drive) as drive:
             adapter.decide_with_order(state,dict(combat_mode='route',move_position=self.goal),lambda *args: True)
         self.assertEqual(self.goal,drive.call_args.kwargs['recovery_goal'])

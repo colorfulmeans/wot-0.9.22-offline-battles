@@ -399,8 +399,7 @@ class LauncherFetchIntegrationTest(unittest.TestCase):
         room = self._room(store)
         host, port = room.server_address
 
-        self.assertTrue(launcher_core.probe_server_protocol(
-            launcher_core.PORT_0_9_22, host, port))
+        self.assertTrue(launcher_core.probe_server_protocol(host, port))
         # The probe connection closes cleanly; a later fetch still works.
         result = launcher_core.fetch_vehicle_overlay(host, port)
         self.assertTrue(result["present"])

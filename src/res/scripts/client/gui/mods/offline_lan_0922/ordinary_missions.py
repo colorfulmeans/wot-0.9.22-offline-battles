@@ -8,6 +8,7 @@ The catalogue is offline product policy, not a recovered historical server list.
 import copy
 import hashlib
 import time
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 SCHEMA = 3
 DAY = 86400
@@ -263,7 +264,7 @@ def advance(state_owner, receipt, now):
                 daily['rewards'][key] = rewards
         except Exception as error:
             print('[Offline LAN 0.9.22] MISSION REWARD pending quest=%s receipt=%s error=%s' %
-                  (key, receipt['receipt_id'], error))
+                  (key, receipt['receipt_id'], _error_text(error)))
             daily = state_owner.snapshot()['dailyMissions']
             snapshot = state_owner.snapshot()
             continue

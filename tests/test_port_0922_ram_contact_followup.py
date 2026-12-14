@@ -10,13 +10,14 @@ sys.path.insert(0, str(CLIENT))
 
 from gui.mods.offline_lan_0922 import tank_collision
 from test_port_0922_battle_runtime import BattleRuntime, _runtime, _Vector
+from runtime_bundle_fixture import with_runtime
 
 
 class RamCornerContactTests(unittest.TestCase):
     """Exercise actual finite ray/plate intersections, not an always-hit fake."""
 
     def setUp(self):
-        self.battle = BattleRuntime(_runtime())
+        self.battle = with_runtime(BattleRuntime(), _runtime())
         self.battle._collision_shape = lambda descriptor: (1.5, 3.5, 0, 2)
         self.player = self.vehicle()
         self.bot = self.vehicle()
@@ -94,7 +95,7 @@ class RamCornerContactTests(unittest.TestCase):
                 own_pose=(0, 0, 0, 0, 0, 0), bot_pose=(2.9, 0, 6.8, 0, 0, 0),
                 player_ram_profile=dict(spall_coefficient=1, ramming_bonus=0),
                 contact_normal=(0, -1), contact_y_span=(0, 2)))
-        receipt = self.battle.local_ram_contact()
+        receipt = list(self.battle._local_ram_receipts.values())[-1]
         self.assertEqual(11.1082, receipt['vz'])
         self.assertEqual((0, -1), (receipt['contact_normal_x'], receipt['contact_normal_z']))
         self.assertEqual((123000, 37), (receipt['presentation_time_us'], receipt['bot_state_revision']))
@@ -142,6 +143,10 @@ class RamContactFollowupTests(unittest.TestCase):
     def test_narrow_shared_hull_band_is_sampled_between_old_chassis_rays(self):
         runtime = object.__new__(BattleRuntime)
         runtime._vector = lambda value: tuple(value)
+        runtime.client = None
+        runtime._ram_geometry_log_budget = (None, 0)
+        runtime._ram_contact_ray_trace = None
+        runtime._ram_surface_context = None
         def vehicle(bottom, top):
             return types.SimpleNamespace(typeDescriptor=types.SimpleNamespace(
                 hull=types.SimpleNamespace(hitTester=types.SimpleNamespace(
@@ -164,7 +169,7 @@ class RamContactFollowupTests(unittest.TestCase):
         self.assertTrue(1.01 < matched[2] < 1.16)
 
     def test_failed_native_probe_does_not_consume_the_contact_episode(self):
-        runtime = BattleRuntime(_runtime())
+        runtime = with_runtime(BattleRuntime(), _runtime())
         runtime._local_ram_episode_contacts = frozenset((11, 12))
         runtime._ram_bot_revision_at = lambda *args: 37
         runtime._native_ram_contact_plate_pair = lambda proof: (None, None, None)
@@ -177,7 +182,7 @@ class RamContactFollowupTests(unittest.TestCase):
         self.assertEqual({}, runtime._local_ram_receipts)
 
     def test_deferred_probe_keeps_the_time_of_its_frozen_geometry(self):
-        runtime = BattleRuntime(_runtime())
+        runtime = with_runtime(BattleRuntime(), _runtime())
         times = []
         runtime._ram_bot_revision_at = lambda bot, stamp: times.append(stamp)
         runtime._native_ram_contact_plate_pair = lambda proof: (None, None, None)
@@ -191,6 +196,10 @@ class RamContactFollowupTests(unittest.TestCase):
     def test_shared_contact_width_recovers_a_native_plate_beside_a_track_gap(self):
         runtime = object.__new__(BattleRuntime)
         runtime._vector = lambda value: tuple(value)
+        runtime.client = None
+        runtime._ram_geometry_log_budget = (None, 0)
+        runtime._ram_contact_ray_trace = None
+        runtime._ram_surface_context = None
         first = {'x': 0.0, 'z': 0.0, 'yaw': 0.0,
                  'shape': (1.5, 3.5, -0.8, 2.0)}
         second = {'x': 0.0, 'z': 6.5, 'yaw': 0.0,
@@ -232,6 +241,10 @@ class RamContactFollowupTests(unittest.TestCase):
     def test_native_pair_can_recover_structural_plates_away_from_chassis_midpoint(self):
         runtime = object.__new__(BattleRuntime)
         runtime._vector = lambda value: tuple(value)
+        runtime.client = None
+        runtime._ram_geometry_log_budget = (None, 0)
+        runtime._ram_contact_ray_trace = None
+        runtime._ram_surface_context = None
         calls = []
 
         def armor(self, vehicle, matrix, hit, normal, chassis_matrix=None):
@@ -268,6 +281,10 @@ class RamContactFollowupTests(unittest.TestCase):
     def test_native_pair_never_mixes_plates_from_different_heights(self):
         runtime = object.__new__(BattleRuntime)
         runtime._vector = lambda value: tuple(value)
+        runtime.client = None
+        runtime._ram_geometry_log_budget = (None, 0)
+        runtime._ram_contact_ray_trace = None
+        runtime._ram_surface_context = None
 
         def armor(self, vehicle, matrix, hit, normal, chassis_matrix=None):
             y = float(hit[1])

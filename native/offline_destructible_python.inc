@@ -51,12 +51,12 @@ std::shared_ptr<d::Store> store(PyObject *object) {auto value=d::find(wide(objec
 PyObject *WOT_CDECL destr_open(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(destr_open);
     try {require_sequence(args,0,true);return integer_result(profile.run(offline_destructible::open));}
-    catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL destr_close(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(destr_close);
     try {require_sequence(args,1,true);profile.run(offline_destructible::close,destructible_bridge::wide(items(args)[0]));return int_new(1);}
-    catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL destr_update(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(destr_update);
@@ -86,7 +86,7 @@ PyObject *WOT_CDECL destr_update(PyObject *,PyObject *args) {
             profile.run(&d::Store::baked,store.get(),std::move(bins));
         }else throw Unsupported();
         return int_new(1);
-    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL destr_query(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(destr_query);
@@ -120,7 +120,7 @@ PyObject *WOT_CDECL destr_query(PyObject *,PyObject *args) {
         }else if(op==4){return b::box_result(profile.run(d::vehicle_box,b::pose(v[2])));
         }else if(op==5){require_sequence(v[2],7,true);auto **row=items(v[2]);
             const auto value=profile.run(d::tree_sweep,b::point(row[0]),finite_number(row[1]),b::point(row[2]),finite_number(row[3]),b::point(row[4]),b::point(row[5]),finite_number(row[6]));
-            if(value.empty())return fallback();
+            if(value.empty())return rejected();
             OwnedTuple result(value.size());
             for(std::size_t i=0;i<value.size();++i)result.set(i,b::box_result(value[i]));
             return result.release();
@@ -155,7 +155,7 @@ PyObject *WOT_CDECL destr_query(PyObject *,PyObject *args) {
             result.set(2,offsets.release());return result.release();
         }
         throw Unsupported();
-    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }
 #include "offline_destructible_chunks_python.inc"
 
@@ -200,14 +200,14 @@ PyObject *WOT_CDECL destr_box_geometry(PyObject *,PyObject *args) {
         }
         if(op==1){const auto boxes=b::boxes(v[1]);d::Box envelope;
             const bool ready=profile.run(d::motion_envelope,boxes,envelope);
-            OwnedTuple result(1);result.set(0,ready?b::box_result(envelope):fallback());return result.release();
+            OwnedTuple result(1);result.set(0,ready?b::box_result(envelope):rejected());return result.release();
         }
         if(op==2){require_sequence(v[1],6,true);auto **row=items(v[1]);
             const auto boxes=b::boxes(row[0]);const auto point=b::point(row[1]),start=b::point(row[2]),end=b::point(row[3]);
             d::Point normal{};const bool has_normal=!absent(row[5]);if(has_normal)normal=b::point(row[5]);
             const auto values=profile.run(d::motion_witnesses,boxes,point,start,end,finite_number(row[4]),has_normal?&normal:nullptr);
             auto interval=[](const d::Interval &value)->PyObject *{
-                if(!value.valid)return fallback();
+                if(!value.valid)return rejected();
                 OwnedTuple pair(2);pair.set(0,float_new(value.entry));pair.set(1,float_new(value.leave));return pair.release();
             };
             OwnedTuple result(values.size());
@@ -224,14 +224,14 @@ PyObject *WOT_CDECL destr_box_geometry(PyObject *,PyObject *args) {
         if(flags&6){start=b::point(row[2]);end=b::point(row[3]);}
         const auto values=profile.run(d::probe_boxes,boxes,point,start,end,finite_number(row[4]),static_cast<unsigned>(flags));
         auto interval=[](const d::Interval &value)->PyObject *{
-            if(!value.valid)return fallback();
+            if(!value.valid)return rejected();
             OwnedTuple pair(2);pair.set(0,float_new(value.entry));pair.set(1,float_new(value.leave));return pair.release();
         };
         OwnedTuple result(values.size());
         for(std::size_t i=0;i<values.size();++i){OwnedTuple out(3);out.set(0,int_new(values[i].inside));
             out.set(1,interval(values[i].segment));out.set(2,interval(values[i].projected));result.set(i,out.release());}
         return result.release();
-    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return fallback();}
+    }catch(const PythonAllocationFailed &){profile.fail();return 0;}catch(...){profile.fail();return rejected();}
 }
 
 #define WOT_DESTRUCTIBLE_METHODS \

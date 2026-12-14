@@ -169,18 +169,6 @@ class PlanningDestructibleOverlapTests(unittest.TestCase):
                 1, start, end, hit, 0.0, scene.descriptor,
                 ignore_destructibles=True))
 
-    def test_planning_ground_removes_even_low_destructible_roofs(self):
-        approach = approach_fixture.BotDestructibleApproachTests()
-        approach.setUp()
-        self.addCleanup(approach.doCleanups)
-        with approach.scene(registered=True, health=1000000.0) as scene:
-            start, end = _Vector(0, 10, 4), _Vector(0, -2, 4)
-            hit = scene.bigworld.wg_collideSegment(1, start, end, 0)
-            support = sensor.planning_support_below_soft_roof(
-                1, start, end, hit, 10.0, 0.0, None,
-                recast_budget=[24], ignore_destructibles=True)
-            self.assertAlmostEqual(0.0, support[0].y)
-
     def test_planning_ground_recast_keeps_the_felled_tree_filter(self):
         approach = approach_fixture.BotDestructibleApproachTests()
         approach.setUp()

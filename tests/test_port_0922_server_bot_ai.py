@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -18,6 +17,7 @@ from server_bot_ai import (  # noqa: E402
     _order_signature,
 )
 from lan_battle_server import (  # noqa: E402
+    BOT_ORDER_REFRESH_TICKS,
     BOT_PLANNER_INTERVAL_TICKS,
     CLIENT_BUILD_0922,
     PREBATTLE_SECONDS,
@@ -31,6 +31,7 @@ from gui.mods.offline_lan_0922 import bot_gunnery  # noqa: E402
 from gui.mods.offline_lan_0922.bot_runtime import (  # noqa: E402
     _overlay_live_target_pose,
 )
+import bot_tactics_fixture
 
 
 def _profile(class_tag='SPG', roles=None):
@@ -45,8 +46,7 @@ def _profile(class_tag='SPG', roles=None):
     }
 
 
-def _route(route_id, points, capacity=None, class_weights=None,
-           role_weights=None):
+def _route(route_id, points, class_weights=None):
     result = {
         'id': route_id,
         'waypoints': [
@@ -54,12 +54,8 @@ def _route(route_id, points, capacity=None, class_weights=None,
             for x, z, hold in points
         ],
     }
-    if capacity is not None:
-        result['capacity'] = int(capacity)
     if class_weights is not None:
         result['class_weights'] = dict(class_weights)
-    if role_weights is not None:
-        result['role_weights'] = dict(role_weights)
     return result
 
 
@@ -71,6 +67,7 @@ def _bot(bot_id, team, slot, route, class_tag='SPG', roles=None):
         'health': 1000,
         'profile': _profile(class_tag, roles),
         'route': route,
+        'skill_rating': 1.0,
     }
 
 
@@ -118,6 +115,16 @@ def _weapon_state(raw, reload_time=0.0, clip=1, clip_size=1,
     return raw
 
 
+# A contact is known only to the Bots its radio report names. These fixtures
+# model a radio range that reaches every Bot id they use.
+FIXTURE_BOT_IDS = tuple(range(1, 1000))
+
+
+def _radio_recipients(bot_ids=FIXTURE_BOT_IDS, time_left=10.0):
+    return [{'kind': 'bot', 'id': bot_id, 'time_left': time_left}
+            for bot_id in bot_ids]
+
+
 def _contact(target_id, x, z, observers, class_tag='mediumTank'):
     return {
         'observing_team': 1,
@@ -132,6 +139,7 @@ def _contact(target_id, x, z, observers, class_tag='mediumTank'):
         'health': 1000,
         'max_health': 1000,
         'class_tag': class_tag,
+        'radio_recipients': _radio_recipients(),
     }
 
 
@@ -173,6 +181,67 @@ def _capture_defense():
             '2': [{'id': '2:0', 'x': 123.5, 'y': 0.0, 'z': 456.25}],
         },
     }
+
+
+def _worker_room(test, **bot_changes):
+    """Return a battle room whose Bot 16 came in through the worker handlers.
+
+    The worker reports Bot 16's enemy, player 1, visible and shootable.
+    """
+    import bot_descriptor_resolvers
+    import test_port_0922_server_projectiles as ledger
+    room = ledger._state()
+    room.bot_roster = [dict(id=16, team=2, slot=1, name='Bot-16')]
+    bot = dict(room.bot_roster[0], vehicle='ussr:R11_MS-1', health=1000,
+               max_health=1000, x=0., y=0., z=100., yaw=0., shell_index=0,
+               next_shell_index=0, ammo_remaining=[10],
+               ammo_reload_pending=False, reload_time=0., reload_duration=5.,
+               skill='elite', skill_rating=1.,
+               fitting=bot_descriptor_resolvers.wire('ussr:R11_MS-1', 'elite'),
+               profile=dict(class_tag='mediumTank', shells=[dict(
+                   index=0, kind='ARMOR_PIERCING', penetration=100.,
+                   damage=100., speed=500.)]))
+    bot.update(bot_changes)
+    test.assertTrue(room.update_bot_manifest(
+        SIMULATION_WORKER_AUTHORITY_ID, dict(
+            round_id=room.round_id, bots=[bot], player_collision_profiles=[
+                dict(id=player.player_id, vehicle=player.vehicle,
+                     mass=5730., shape=[1.5, 3.5, -0.8, 1.6],
+                     ram_profile=dict(spall_coefficient=1.,
+                                      ramming_bonus=0.))
+                for player in room.players.values()])))
+    test.assertTrue(room.update_bot_observation(
+        SIMULATION_WORKER_AUTHORITY_ID, dict(
+            type='bot_observation', round_id=room.round_id, affordances=[],
+            contacts=[dict(
+                observing_team=2, target_kind='human', target_id=1,
+                target_team=1, visible=True, fresh=True, time_left=10.,
+                visible_by_bot_ids=[16], visible_by_player_ids=[],
+                shootable_by_bot_ids=[16], x=0., y=0., z=0., health=1000,
+                max_health=1000, radio_recipients=[
+                    dict(kind='bot', id=16, time_left=10.)])])))
+    return room
+
+
+def _publish_bot_row(room, sample_time_us=None, **changes):
+    """Publish Bot 16's current state, with changes, as a worker row."""
+    import bot_state_rows
+    row = dict(room.bot_states[16], **changes)
+    row['combat_seq'] = row['combat_ack_seq']
+    message = dict(round_id=room.round_id, bots=[row])
+    if sample_time_us is not None:
+        message.update(sample_time_us=sample_time_us,
+                       source_batch_horizon_us=sample_time_us)
+    return room.update_bot_states(
+        SIMULATION_WORKER_AUTHORITY_ID, bot_state_rows.publication(message))
+
+
+def _publish_bot_shot(room, reload_time):
+    """Publish Bot 16's first shot with ``reload_time`` of its reload left."""
+    return _publish_bot_row(
+        room, sample_time_us=1000, fire_seq=1, ammo_remaining=[9], clip=0,
+        ammo_reload_pending=True, reload_time=reload_time,
+        **BattleState._ordinary_bot_burst(1, 0))
 
 
 class _CountingPlanner(BotPlanner):
@@ -262,7 +331,7 @@ class ServerBotTacticsTests(unittest.TestCase):
             self.manifest, self.states, players, 1.1)['orders'][0]
 
         self.assertEqual(2, reaction['target_id'])
-        self.assertNotEqual('under_fire_withdraw', reaction['combat_mode'])
+        self.assertNotEqual('magazine_reload_retreat', reaction['combat_mode'])
         self.assertTrue(reaction['fire_allowed'])
 
     def test_proved_cover_completes_without_a_hit_retreat(self):
@@ -314,22 +383,11 @@ class ServerBotTacticsTests(unittest.TestCase):
             self.states[0]['health']=health
             players=self._report(planner,[_contact(2,0,150,[11])])
             order=planner.build_orders(self.manifest,self.states,players,1.)['orders'][0]
-            self.assertNotIn(order['combat_mode'],('low_health_retreat','low_health_defend'))
+            self.assertNotIn(order['combat_mode'],('magazine_reload_retreat','magazine_reload_hold'))
             self.assertTrue(order['fire_allowed'])
             orders.append({k:order[k]for k in ('combat_mode','move_position','target_id','face_position')})
         self.assertEqual(orders[0],orders[1])
         self.assertEqual(orders[0],orders[2])
-
-    def test_legacy_low_health_retreat_state_releases_to_combat(self):
-        planner=BotPlanner()
-        players=self._report(planner,[_contact(2,0,150,[11])])
-        self.states[0]['health']=200
-        planner._retreat_states[11]=dict(moving_mode='low_health_retreat',phase='withdraw',
-            target_point=dict(x=0.,y=0.,z=-100.),face=dict(x=0.,y=0.,z=150.))
-        order=planner.build_orders(self.manifest,self.states,players,1.)['orders'][0]
-        self.assertNotIn(order['combat_mode'],('low_health_retreat','low_health_defend'))
-        self.assertNotIn(11,planner._retreat_states)
-        self.assertTrue(order['fire_allowed'])
 
     def test_blocked_shooter_releases_stationary_hold_but_keeps_target(self):
         planner = BotPlanner()
@@ -500,6 +558,159 @@ class ServerBotTacticsTests(unittest.TestCase):
                         orders[11]['move_position'])
                 self.assertEqual(2, orders[12]['target_id'])
                 self.assertTrue(orders[12]['fire_allowed'])
+
+    def test_weapon_ready_by_counts_a_reload_that_ends_within_the_horizon(self):
+        def reloading(reload_time=1.5, **changes):
+            # A single-shot gun after its shot: an empty clip whose full
+            # reload loads the next shell.
+            state = _weapon_state(_state(11, 1, 0, 0), reload_time=reload_time,
+                                  clip=0, reload_pending=True)
+            state['ammo_magazine_started'] = False
+            state.update(changes)
+            return {'state': state}
+
+        ready_by = BotPlanner._weapon_ready_by
+        step = 2.0 ** -20
+        self.assertTrue(ready_by(reloading(), 1.0, 0.5))
+        self.assertFalse(ready_by(reloading(1.5 + step), 1.0, 0.5))
+        self.assertTrue(ready_by(reloading(1.5 - step), 1.0, 0.5))
+        self.assertFalse(ready_by(reloading(), 1.0, 0.0))
+        # A full reload loads the next shell, so that shell's stock decides.
+        changing = reloading(0.5, ammo_remaining=[0, 5], next_shell_index=1)
+        self.assertFalse(BotPlanner._weapon_ready(changing))
+        self.assertTrue(ready_by(changing, 1.0, 0.0))
+        # An empty magazine refills from stock; a reload between two rounds
+        # keeps the loaded shell.
+        self.assertTrue(ready_by(reloading(0.5, clip_size=3), 1.0, 0.0))
+        self.assertFalse(ready_by(reloading(20.0, clip_size=3), 1.0, 0.0))
+        self.assertTrue(ready_by(reloading(
+            0.5, clip=2, clip_size=3, ammo_magazine_started=True), 1.0, 0.0))
+        # A destroyed gun is not predicted to recover, and nothing loads
+        # without ammunition.
+        self.assertFalse(ready_by(reloading(
+            0.5, critical={'destroyed': ['gunHealth']}), 1.0, 0.0))
+        self.assertFalse(ready_by(
+            reloading(0.5, ammo_remaining=[0]), 1.0, 0.0))
+        # A burst in flight and a loaded gun are ready now.
+        self.assertTrue(ready_by(reloading(5.0, burst_active=True), 0.0, 0.0))
+        self.assertTrue(ready_by(
+            {'state': _weapon_state(_state(11, 1, 0, 0))}, 0.0, 0.0))
+
+    def test_a_reload_ending_before_the_next_planning_is_cleared_to_fire(self):
+        # The row was received ``age`` seconds before this planning, so that
+        # much of its reload has already elapsed.
+        for reload_time, age, cleared in (
+                (0.6, 0.0, True), (1.6, 0.0, False), (1.6, 0.7, True)):
+            with self.subTest(reload_time=reload_time, age=age):
+                planner = BotPlanner()
+                _weapon_state(self.states[0], reload_time=reload_time,
+                              clip=0, reload_pending=True, fire_seq=1)
+                players = self._report(planner, [_contact(2, 0, 150, [11])])
+                order = planner.build_orders(
+                    self.manifest, self.states, players, 1.0,
+                    state_ages={11: age}, planning_interval=1.0)['orders'][0]
+                self.assertEqual(2, order['target_id'])
+                self.assertIs(cleared, order['fire_allowed'])
+
+    def test_predicted_readiness_takes_only_focus_capacity_left_by_ready_shooters(self):
+        # Without a shell damage, a full-health tank takes two shooters.
+        for ready_ids, cleared in (((12,), True), ((12, 13), False)):
+            with self.subTest(ready=ready_ids):
+                planner = BotPlanner()
+                manifest = [_bot(bot_id, 1, slot, self.route, 'mediumTank')
+                            for slot, bot_id in enumerate((11,) + ready_ids)]
+                states = [_weapon_state(
+                    _state(11, 1, 0, 0), reload_time=0.6, clip=0,
+                    reload_pending=True, fire_seq=1)] + [
+                    _weapon_state(_state(bot_id, 1, 20 * slot, 0))
+                    for slot, bot_id in enumerate(ready_ids, 1)]
+                players = self._report(
+                    planner, [_contact(2, 0, 240, (11,) + ready_ids)])
+                orders = dict((order['id'], order) for order in
+                              planner.build_orders(
+                                  manifest, states, players, 1.0,
+                                  planning_interval=1.0)['orders'])
+                for bot_id in ready_ids:
+                    self.assertEqual(
+                        (2, True), (orders[bot_id]['target_id'],
+                                    orders[bot_id]['fire_allowed']))
+                # A full focus leaves the reloading Bot its movement lease.
+                self.assertEqual((2, cleared), (orders[11]['target_id'],
+                                                orders[11]['fire_allowed']))
+                self.assertEqual(
+                    [] if cleared else ['predicted_ready'],
+                    [row['stage'] for row in orders[11]['tactical_evidence'][
+                        'selection']['focus_refusals']])
+
+    def test_assignment_evidence_stays_with_its_own_bot(self):
+        # Bot 11 loses its lane but keeps tracking its leased, still visible
+        # target; Bot 12 keeps its ready lane and its aim.
+        planner = BotPlanner()
+        manifest = [_bot(bot_id, 1, slot, self.route, 'mediumTank')
+                    for slot, bot_id in enumerate((11, 12))]
+        states = [_weapon_state(_state(bot_id, 1, 20 * slot, 0))
+                  for slot, bot_id in enumerate((11, 12))]
+        players = self._report(planner, [_contact(2, 0, 150, [11, 12])])
+        planner.build_orders(manifest, states, players, 1.0)
+        planner.report_contacts([_contact(2, 0, 150, [12])],
+                                planner.known_targets(states, players), 1.5)
+        orders = dict((order['id'], order) for order in planner.build_orders(
+            manifest, states, players, 1.5)['orders'])
+        tracking = orders[11]['tactical_evidence']['selection']
+        aiming = orders[12]['tactical_evidence']['selection']
+        self.assertEqual('current_visible_contact_blocked',
+                         tracking.get('tracking_reason'))
+        self.assertNotIn('aim_retention', tracking)
+        self.assertIn('aim_retention', aiming)
+        self.assertNotIn('tracking_reason', aiming)
+
+    def test_a_pending_lane_withholds_fire_from_a_predicted_reload(self):
+        planner = BotPlanner()
+        players = self._report(planner, [_contact(2, 0, 150, [11])])
+        first = planner.build_orders(
+            self.manifest, self.states, players, 1.0,
+            planning_interval=1.0)['orders'][0]
+        self.assertEqual(('engage', 0.0, True), (
+            first['combat_mode'], first['throttle_override'],
+            first['fire_allowed']))
+        _weapon_state(self.states[0], reload_time=0.6, clip=0,
+                      reload_pending=True, fire_seq=1)
+        pending = dict(_contact(2, 0, 150, []), pending_lane_by_bot_ids=[11])
+        planner.report_contacts(
+            [pending], planner.known_targets(self.states, players), 1.5)
+        held = planner.build_orders(
+            self.manifest, self.states, players, 1.5,
+            planning_interval=1.0)['orders'][0]
+        self.assertEqual((2, False), (held['target_id'], held['fire_allowed']))
+        self.assertEqual('lane_refresh_pending', held['tactical_evidence'][
+            'blocked_hold_handoff']['reason'])
+        planner.report_contacts([_contact(2, 0, 150, [11])],
+                                planner.known_targets(self.states, players),
+                                2.0)
+        restored = planner.build_orders(
+            self.manifest, self.states, players, 2.0,
+            planning_interval=1.0)['orders'][0]
+        self.assertTrue(restored['fire_allowed'])
+
+    def test_a_predicted_reload_does_not_start_the_idle_ready_gun_timer(self):
+        planner = BotPlanner()
+        players = self._report(planner, [_contact(2, 0, 150, [11])])
+        _weapon_state(self.states[0], reload_time=0.6, clip=0,
+                      reload_pending=True, fire_seq=1)
+        reloading = planner.build_orders(
+            self.manifest, self.states, players, 1.0,
+            planning_interval=1.0)['orders'][0]
+        self.assertEqual(('engage', 0.0, True), (
+            reloading['combat_mode'], reloading['throttle_override'],
+            reloading['fire_allowed']))
+        self.assertNotIn('ready_since',
+                         reloading['tactical_evidence']['firing_hold'])
+        _weapon_state(self.states[0], fire_seq=1)
+        ready = planner.build_orders(
+            self.manifest, self.states, players, 2.0,
+            planning_interval=1.0)['orders'][0]
+        self.assertEqual(
+            2.0, ready['tactical_evidence']['firing_hold']['ready_since'])
 
     def test_reloading_vehicle_uses_a_new_close_threat_without_distance_retreat(self):
         planner = BotPlanner()
@@ -677,7 +888,7 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual(2, order['target_id'])
         self.assertTrue(order['fire_allowed'])
         self.assertNotIn(order['combat_mode'], (
-            'under_fire_withdraw', 'under_fire_hold'))
+            'magazine_reload_retreat', 'magazine_reload_hold'))
 
     def test_minor_unanswerable_hit_does_not_order_a_retreat(self):
         contact = _contact(2, 0, 50, [12])
@@ -691,7 +902,7 @@ class ServerBotTacticsTests(unittest.TestCase):
             11, 'player', 2, 1, 1.1))
         solo = unsupported.build_orders(
             self.manifest, solo_states, players, 1.1)['orders'][0]
-        self.assertNotEqual('under_fire_withdraw', solo['combat_mode'])
+        self.assertNotEqual('magazine_reload_retreat', solo['combat_mode'])
 
         supported = BotPlanner()
         manifest = [
@@ -743,7 +954,7 @@ class ServerBotTacticsTests(unittest.TestCase):
                                    1.1)['orders'])
 
                 self.assertNotEqual(
-                    'under_fire_withdraw', blocked[11]['combat_mode'])
+                    'magazine_reload_retreat', blocked[11]['combat_mode'])
 
     def test_dead_recent_attacker_is_cleared_before_ordering(self):
         planner = BotPlanner()
@@ -965,16 +1176,24 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual(4, staged[404]['route_index'])
         self.assertIsNone(staged[404]['throttle_override'])
 
+    # Lanes recorded from the former baked Malinovka routes.
+    MALINOVKA_CENTRAL_FIELD_TEAM_2 = (
+        (-374.0, 110.0, False), (-374.0, 106.0, False), (-362.0, 106.0, False),
+        (-282.0, 174.0, False), (-186.0, 226.0, False), (-50.0, 218.0, False),
+        (46.0, 218.0, False), (114.0, 158.0, False), (150.0, 138.0, True),
+        (186.0, 34.0, False), (190.0, -18.0, False), (218.0, -122.0, False),
+        (230.0, -146.0, False), (230.0, -214.0, False), (138.0, -314.0, False),
+        (74.0, -390.0, False))
+    MALINOVKA_EAST_HILL_LOOP_TEAM_1 = (
+        (74.0, -390.0, False), (234.0, -282.0, False), (290.0, -266.0, False),
+        (430.0, -98.0, False), (470.0, 46.0, False), (462.0, 114.0, False),
+        (470.0, 134.0, False), (470.0, 294.0, False), (470.0, 458.0, True),
+        (278.0, 478.0, False), (162.0, 478.0, False), (10.0, 430.0, False),
+        (-194.0, 302.0, False), (-362.0, 126.0, False), (-378.0, 122.0, False),
+        (-374.0, 110.0, False))
+
     def test_malinovka_shared_connector_advances_through_forward_corridor(self):
-        graph = json.loads(
-            (PORT_ROOT / 'navgraphs' / '02_malinovka.json').read_text())
-        baked = next(
-            route for route in graph['routes']['2']
-            if route['id'] == 'central_field')
-        route = _route(
-            baked['id'],
-            [(point[0], point[1], point[2])
-             for point in baked['waypoints']])
+        route = _route('central_field', list(self.MALINOVKA_CENTRAL_FIELD_TEAM_2))
         bot = _bot(24, 2, 0, route, 'AT-SPG')
         bot['state'] = _state(24, 2, -360.68, 104.85)
         planner = BotPlanner()
@@ -994,22 +1213,14 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertFalse(route_join)
 
     def _malinovka_east_hill_bot(self, speed):
-        """The shipped 02_malinovka team-1 slot 2 line-up and its lane.
+        """The recorded 02_malinovka team-1 slot 2 line-up and its lane.
 
         That slot parks at (70, -366) facing -0.73 rad while its authored first
-        connector lies 184 m away at 1.83 rad off the hull - one of 246 shipped
+        connector lies 184 m away at 1.83 rad off the hull - one of 246
         spawn slots, across 33 of the 41 baked maps, where the rear-facing
         filter discarded the reviewed egress.
         """
-        graph = json.loads(
-            (PORT_ROOT / 'navgraphs' / '02_malinovka.json').read_text())
-        baked = next(
-            route for route in graph['routes']['1']
-            if route['id'] == 'east_hill_loop')
-        route = _route(
-            baked['id'],
-            [(point[0], point[1], point[2])
-             for point in baked['waypoints']])
+        route = _route('east_hill_loop', list(self.MALINOVKA_EAST_HILL_LOOP_TEAM_1))
         bot = _bot(24, 1, 2, route, 'mediumTank')
         bot['state'] = _state(24, 1, 70.0, -366.0)
         bot['state']['yaw'] = -0.7306
@@ -1098,42 +1309,6 @@ class ServerBotTacticsTests(unittest.TestCase):
 
         self.assertEqual('route', order['combat_mode'])
         self.assertNotIn('capture_base_id', order)
-
-    def test_two_wide_enemy_lanes_do_not_trigger_crossfire_withdrawal(self):
-        planner = BotPlanner()
-        contacts = [
-            _contact(2, -130, 130, [11]),
-            _contact(3, 130, 130, [11]),
-        ]
-        for contact in contacts:
-            contact['threatened_bot_ids'] = [11]
-        players = self._report(planner, contacts)
-
-        order = planner.build_orders(
-            self.manifest, self.states, players, 1.0)['orders'][0]
-
-        live_bot = planner._alive_bots(self.manifest, self.states)[0]
-        self.assertGreaterEqual(planner._crossfire_risk(
-            live_bot, list(planner._contacts[1].values())), 0.35)
-        self.assertNotEqual('crossfire_withdraw', order['combat_mode'])
-        self.assertTrue(order['fire_allowed'])
-
-    def test_outgoing_firing_lanes_do_not_claim_incoming_crossfire(self):
-        planner = BotPlanner()
-        contacts = [
-            _contact(2, -130, 130, [11]),
-            _contact(3, 130, 130, [11]),
-        ]
-        players = self._report(planner, contacts)
-
-        order = planner.build_orders(
-            self.manifest, self.states, players, 1.0)['orders'][0]
-        live_bot = planner._alive_bots(self.manifest, self.states)[0]
-
-        self.assertIsNone(planner._crossfire_risk(
-            live_bot, list(planner._contacts[1].values())))
-        self.assertNotIn(order['combat_mode'], (
-            'crossfire_withdraw', 'crossfire_hold'))
 
     def test_support_requires_a_ready_weapon_and_current_firing_lane(self):
         contact = _contact(2, 0, 380, [12], 'heavyTank')
@@ -1419,9 +1594,8 @@ class ServerBotTacticsTests(unittest.TestCase):
         modes = (
             'engage', 'advance_contact', 'support_hold', 'flank',
             'take_cover', 'cover_hold', 'cover_peek', 'cover_return',
-            'withdraw', 'base_defense', 'low_health_retreat',
-            'low_health_defend', 'under_fire_withdraw', 'under_fire_hold',
-            'crossfire_withdraw', 'crossfire_hold',
+            'withdraw', 'base_defense', 'magazine_reload_retreat',
+            'magazine_reload_hold',
         )
         route_point = {'x': 0.0, 'y': 0.0, 'z': 100.0}
         turnback_point = {'x': 0.0, 'y': 0.0, 'z': -100.0}
@@ -1472,9 +1646,7 @@ class ServerBotTacticsTests(unittest.TestCase):
 
     def test_radio_enemy_commands_keep_local_survival_priority(self):
         protected_modes = (
-            'base_defense', 'low_health_retreat', 'low_health_defend',
-            'under_fire_withdraw', 'under_fire_hold',
-            'crossfire_withdraw', 'crossfire_hold',
+            'base_defense', 'magazine_reload_retreat', 'magazine_reload_hold',
         )
         bot = {
             'id': 11, 'team': 1,
@@ -1503,7 +1675,7 @@ class ServerBotTacticsTests(unittest.TestCase):
                     self.assertEqual(0.0, order['throttle_override'])
                     self.assertEqual(command, order['team_command'])
 
-    def test_turnback_uses_route_retreat_point_for_every_vehicle_role(self):
+    def test_turnback_uses_route_retreat_point_and_artillery_position(self):
         route = _route('turnback-lane', [
             (0, -100, False), (0, 100, False),
             (0, 300, False), (0, 500, False),
@@ -1528,13 +1700,74 @@ class ServerBotTacticsTests(unittest.TestCase):
                 order = planner.build_orders(
                     manifest, states, [], 1.0,
                     team_orders=[team_order])['orders'][0]
+                self.assertNotIn('_route_position', order)
+                self.assertNotIn('_turnback_position', order)
+                if class_tag == 'SPG':
+                    # An SPG returns to its artillery position, never along
+                    # a tank lane. Without a plan it holds where it is, so the
+                    # call completes at once and the artillery order resumes.
+                    self.assertTrue(order['player_command_cancelled'])
+                    self.assertEqual('artillery_hold', order['combat_mode'])
+                    self.assertEqual({'x': 0.0, 'y': 0.0, 'z': 400.0}, order['move_position'])
+                    continue
                 self.assertEqual('team_turnback', order['combat_mode'])
                 self.assertEqual(
                     {'x': 0.0, 'y': 0.0, 'z': 300.0},
                     order['move_position'])
                 self.assertIsNone(order['throttle_override'])
-                self.assertNotIn('_route_position', order)
-                self.assertNotIn('_turnback_position', order)
+
+    def test_turnback_returns_a_planned_spg_to_its_parking_position(self):
+        from unittest import mock
+        planner = BotPlanner()
+        bot = _bot(11, 1, 0, {})
+        point = {'x': 30.0, 'y': 0.0, 'z': -120.0}
+        with mock.patch('server_bot_ai.spg_positions.canonical_plan',
+                        return_value=dict(point=point, face=point, radius=12.0)):
+            order = planner.build_orders(
+                [bot], [_state(11, 1, 0, 400)], [], 1.0,
+                team_orders=[{
+                    'command_id': '1:1:1', 'command': 'TURNBACK',
+                    'team': 1, 'issuer_id': 1,
+                    'issued_tick': 100, 'expires_tick': 200,
+                    'recipient_bot_ids': [11],
+                }])['orders'][0]
+        self.assertEqual('team_turnback', order['combat_mode'])
+        self.assertEqual(point, order['move_position'])
+
+    def test_bot_without_waypoints_gets_no_invented_route(self):
+        planner = BotPlanner()
+        bot = planner._alive_bots([_bot(11, 1, 0, {})], [_state(11, 1, 40, -60)])[0]
+        position = {'x': 40.0, 'y': 0.0, 'z': -60.0}
+        self.assertEqual((None, 0, position, position, False), planner._route(bot, 1.0))
+        order = planner.build_orders([_bot(11, 1, 0, {})], [_state(11, 1, 40, -60)], [], 1.0)['orders'][0]
+        self.assertIsNone(order['route_id'])
+        self.assertEqual('artillery_hold', order['combat_mode'])
+        self.assertEqual(position, order['move_position'])
+
+    def test_tank_without_any_route_takes_the_enemy_base(self):
+        defense = {'capture_bases': {'2': [dict(id='2:0', x=0., z=300., radius=50.)]}}
+        target = {'x': 0.0, 'y': 0.0, 'z': 300.0}
+        planner = BotPlanner()
+        bot = planner._alive_bots([_bot(11, 1, 0, {}, 'heavyTank')], [_state(11, 1, 0, -300)])[0]
+        capture = planner._capture_target(defense, 1)
+        for no_known_enemies in (True, False):
+            with self.subTest(no_known_enemies=no_known_enemies):
+                order = planner._order_for(bot, 0, 1, None, [], 1.0, team_bots=[bot],
+                                           capture_target=capture,
+                                           no_known_enemies=no_known_enemies)
+                self.assertEqual('base_capture', order['combat_mode'])
+                self.assertEqual(target, order['move_position'])
+                self.assertIsNone(order['route_id'])
+        attack = planner.build_orders(
+            [_bot(11, 1, 0, {}, 'heavyTank')], [_state(11, 1, 0, -300)], [], 2.0, defense,
+            team_orders=[{
+                'command_id': '1:1:2', 'command': 'ATTACK',
+                'team': 1, 'issuer_id': 1,
+                'issued_tick': 100, 'expires_tick': 200,
+                'recipient_bot_ids': [11],
+            }])['orders'][0]
+        self.assertEqual('team_attack', attack['combat_mode'])
+        self.assertEqual(target, attack['move_position'])
 
     def test_radio_stop_cannot_override_existing_combat(self):
         planner = BotPlanner()
@@ -1732,10 +1965,10 @@ class ServerBotTacticsTests(unittest.TestCase):
 
     def test_server_damage_accounting_forwards_hostile_bot_threat(self):
         clock = lambda: 12.5
-        state = BattleState(clock=clock)
+        state = BattleState(clock=clock, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.players[1] = Player(
-            1, None, ('test', 0), team=2, connected=True)
-        state.bot_states[11] = {'id': 11, 'team': 1}
+            1, None, ('test', 0), vehicle='ussr:R11_MS-1', team=2, connected=True)
+        state.bot_states[11] = {'id': 11, 'team': 1, 'vehicle': 'ussr:R11_MS-1'}
         received = []
         state.bot_planner.report_damage = lambda *values: received.append(
             values) or True
@@ -1746,7 +1979,7 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual([(11, 'player', 1, 175, 12.5)], received)
 
     def test_global_planning_runs_at_one_hz_while_worker_snapshots_stay_30_hz(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
@@ -1770,7 +2003,7 @@ class ServerBotTacticsTests(unittest.TestCase):
             [message['server_tick'] for message in snapshots])
 
     def test_first_live_tick_replans_immediately_after_round_reset(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         planner = _CountingPlanner(state)
@@ -1789,7 +2022,7 @@ class ServerBotTacticsTests(unittest.TestCase):
         self.assertEqual([1, 1], planner.build_ticks)
 
     def test_observation_and_damage_memory_survive_skipped_plan_ticks(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.client_build = CLIENT_BUILD_0922
         state.phase = 'battle'
         prebattle_ticks = int(round(PREBATTLE_SECONDS * TICK_HZ))
@@ -1797,9 +2030,9 @@ class ServerBotTacticsTests(unittest.TestCase):
         state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_manifest_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         state.bot_manifest = list(self.manifest)
-        state.bot_states = {11: dict(self.states[0])}
+        state.bot_states = {11: dict(self.states[0], vehicle='ussr:R11_MS-1')}
         target = Player(
-            2, None, ('test', 0), team=2, connected=True,
+            2, None, ('test', 0), vehicle='ussr:R11_MS-1', team=2, connected=True,
             participating=True)
         target.offer_reliable = lambda unused_message: True
         target.offer_snapshot = lambda unused_message: True
@@ -1825,6 +2058,8 @@ class ServerBotTacticsTests(unittest.TestCase):
                     'shootable_by_bot_ids': [11],
                     'x': 0.0, 'y': 0.0, 'z': 150.0,
                     'health': 1000, 'max_health': 1000,
+                    'radio_recipients': [
+                        {'kind': 'bot', 'id': 11, 'time_left': 10.0}],
                 }],
                 'affordances': [],
             })
@@ -1850,6 +2085,121 @@ class ServerBotTacticsTests(unittest.TestCase):
             order for order in state.bot_orders['orders']
             if order['id'] == 11)
         self.assertEqual(2, order['target_id'])
+
+    def test_server_clears_a_reload_that_ends_before_the_next_planning(self):
+        room = _worker_room(self)
+        self.assertTrue(_publish_bot_shot(room, 0.6))
+        self.assertEqual({(16, 1)}, room.bot_pending_projectile_launches)
+        room.tick_once(1.0 / TICK_HZ)
+        order = room.bot_orders['orders'][0]
+        self.assertEqual((1, True), (order['target_id'], order['fire_allowed']))
+
+    def test_server_ages_a_row_from_the_publication_that_carried_it(self):
+        from unittest import mock
+        clock = [100.0]
+        with mock.patch('lan_battle_server.time.monotonic',
+                        lambda: clock[0]):
+            room = _worker_room(self)
+            self.assertTrue(_publish_bot_shot(room, 1.8))
+            clock[0] = 100.5
+            room.tick_once(1.0 / TICK_HZ)
+            self.assertFalse(room.bot_orders['orders'][0]['fire_allowed'])
+            # A row the worker could not project keeps the previous row and
+            # the time that row was received.
+            clock[0] = 100.8
+            self.assertTrue(room.update_bot_states(
+                SIMULATION_WORKER_AUTHORITY_ID, dict(
+                    round_id=room.round_id, rows=[[16]], sample_time_us=2000,
+                    source_batch_horizon_us=2000)))
+            clock[0] = 100.9
+            for unused in range(BOT_PLANNER_INTERVAL_TICKS):
+                room.tick_once(1.0 / TICK_HZ)
+            self.assertTrue(room.bot_orders['orders'][0]['fire_allowed'])
+
+    def test_server_keeps_the_receipt_time_of_a_contained_row(self):
+        from unittest import mock
+        clock = [100.0]
+        with mock.patch('lan_battle_server.time.monotonic',
+                        lambda: clock[0]):
+            room = _worker_room(self)
+            self.assertTrue(_publish_bot_shot(room, 1.8))
+            # A Bot row never proposes a stun, so this row is contained: it
+            # keeps the reload of the row admitted at 100.0.
+            clock[0] = 100.8
+            self.assertTrue(_publish_bot_row(
+                room, sample_time_us=2000, stun_end_server_time_ms=5000))
+            self.assertEqual(
+                0, room.bot_states[16]['stun_end_server_time_ms'])
+            clock[0] = 100.9
+            room.tick_once(1.0 / TICK_HZ)
+            self.assertTrue(room.bot_orders['orders'][0]['fire_allowed'])
+
+    def test_server_ages_the_manifest_state_from_its_arrival(self):
+        from unittest import mock
+        # A worker's gun starts on a full reload, so the manifest state
+        # carries the whole reload time.
+        for now, cleared in ((100.5, False), (100.9, True)):
+            with self.subTest(now=now):
+                clock = [100.0]
+                with mock.patch('lan_battle_server.time.monotonic',
+                                lambda: clock[0]):
+                    room = _worker_room(
+                        self, reload_time=1.8, reload_duration=1.8)
+                    clock[0] = now
+                    room.tick_once(1.0 / TICK_HZ)
+                    self.assertIs(
+                        cleared, room.bot_orders['orders'][0]['fire_allowed'])
+
+    def test_a_shell_change_reaches_the_worker_with_the_next_planning(self):
+        # The worker publishes a new row every frame, and that row does not
+        # carry the room policy's shell. The planner therefore rebuilds the
+        # default shell and the policy settles the real one afterwards. The
+        # settled shell must decide the order revision; otherwise the worker
+        # keeps the old shell until the periodic order replay.
+        import test_port_0922_server_projectiles as ledger
+        kinds = ('ARMOR_PIERCING', 'ARMOR_PIERCING_CR', 'HIGH_EXPLOSIVE')
+        room = _worker_room(
+            self, ammo_remaining=[10, 10, 10], profile=dict(
+                class_tag='mediumTank', shells=[dict(
+                    index=index, kind=kind, penetration=100. + index * 20.,
+                    damage=100., speed=500.)
+                    for index, kind in enumerate(kinds)]))
+        worker = room.simulation_worker
+        published = []
+
+        def offer(message):
+            # Keep this endpoint's real order-delivery frontier.
+            worker._mark_message_sent(message)
+            if 'bot_orders' in message:
+                published.append((room.tick, message['bot_order_revision'],
+                                  message['bot_orders'][0]['shell_index']))
+            return True
+
+        worker.offer_snapshot = worker.offer_reliable = offer
+        room.tick_once(1.0 / TICK_HZ)
+        next_planning = room._next_bot_planner_tick
+        while not published:
+            room.tick_once(1.0 / TICK_HZ)
+        revision = room.bot_orders['revision']
+        self.assertEqual([(room.tick, revision, 0)], published)
+        for seq in (1, 2):
+            room.bot_pending_projectile_launches.add((16, seq))
+            self.assertTrue(room.launch_projectile(
+                SIMULATION_WORKER_AUTHORITY_ID, ledger._launch(
+                    shooter_id=16, shooter_kind='bot', shot_seq=seq,
+                    origin=[0., 1., 100.], velocity=[0., 0., -100.])))
+            self.assertTrue(room.resolve_projectile(
+                SIMULATION_WORKER_AUTHORITY_ID, ledger._resolve(
+                    room, '1:b:16:%d' % seq, direct=ledger._effect(
+                        target_id=1, damage=0, shot_result=0, x=0.))))
+        self.assertEqual(1, room.bot_ammo_policies[16].desired)
+        del published[:]
+        for unused in range(BOT_ORDER_REFRESH_TICKS):
+            self.assertTrue(_publish_bot_row(room))
+            room.tick_once(1.0 / TICK_HZ)
+            if published:
+                break
+        self.assertEqual([(next_planning, revision + 1, 1)], published)
 
 
 class ServerBotCompetenceTests(unittest.TestCase):
@@ -1898,23 +2248,11 @@ class ServerBotCompetenceTests(unittest.TestCase):
             [_cover_report(11, 2)], known_bots, known_targets, 1.0))
         planner.report_damage(11, 'player', 2, 200, 1.1)
 
-    def test_an_unrated_manifest_entry_keeps_full_competence(self):
-        """A missing rating is a plumbing failure, not a weak Bot."""
-        planner = BotPlanner()
-        self.assertEqual(
-            1.0, planner._alive_bots(self.manifest, self.states)[0]['rating'])
-
     def test_a_published_rating_reaches_the_live_bot_row(self):
         planner = BotPlanner()
         self._rate(0.25)
         self.assertEqual(
             0.25, planner._alive_bots(self.manifest, self.states)[0]['rating'])
-
-    def test_a_tier_name_alone_is_read_at_its_own_anchor(self):
-        planner = BotPlanner()
-        self.manifest[0]['skill'] = 'rookie'
-        self.assertEqual(
-            0.0, planner._alive_bots(self.manifest, self.states)[0]['rating'])
 
     def test_a_complete_bot_still_works_its_way_through_cover(self):
         planner = BotPlanner()
@@ -2102,7 +2440,7 @@ class ServerBotCompetenceTests(unittest.TestCase):
                 'hull_angling'))
         self.assertEqual(set((True, False)), answers)
 
-    def test_a_failover_cannot_make_a_bot_change_its_mind(self):
+    def test_a_fresh_planner_derives_the_same_capability(self):
         """Capability is derived, never stored, so a fresh planner agrees."""
         first = BotPlanner()
         first.reset(9)
@@ -2360,6 +2698,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'z': 1050.0,
             'health': 1000,
             'max_health': 1000,
+            'radio_recipients': _radio_recipients((11,)),
         }], planner.known_targets(states, [enemy]), 1.0))
 
         order = planner.build_orders(
@@ -2370,51 +2709,22 @@ class ServerBotArtilleryTests(unittest.TestCase):
         self.assertEqual('artillery_hold', order['combat_mode'])
         self.assertEqual(1250.0, order['fire_range'])
 
-    def test_mirrored_spgs_choose_stable_rear_non_hold_anchors(self):
+    def test_spg_without_a_plan_holds_the_position_it_started_from(self):
         planner = BotPlanner()
-        manifest = [
-            _bot(11, 1, 0, _route('field', [
-                (0, 0, False), (0, 60, False),
-                (0, 160, True), (0, 600, False),
-            ])),
-            _bot(26, 2, 0, _route('field', [
-                (0, 600, False), (0, 540, False),
-                (0, 440, True), (0, 0, False),
-            ])),
-        ]
-        states = [_state(11, 1, 0, 0), _state(26, 2, 0, 600)]
+        manifest = [_bot(11, 1, 0, _route('field', [
+            (0, 0, False), (0, 60, False), (0, 160, True), (0, 600, False),
+        ]))]
+        states = [_state(11, 1, 0, 0)]
 
-        deploying = dict((order['id'], order) for order in
-                         planner.build_orders(
-                             manifest, states, [], 1.0)['orders'])
+        first = planner.build_orders(manifest, states, [], 1.0)['orders'][0]
+        self.assertEqual('artillery_hold', first['combat_mode'])
+        self.assertEqual(0.0, first['throttle_override'])
+        self.assertEqual(0.0, first['move_position']['z'])
 
-        self.assertEqual('artillery_deploy', deploying[11]['combat_mode'])
-        self.assertEqual('artillery_deploy', deploying[26]['combat_mode'])
-        self.assertEqual(1, deploying[11]['route_index'])
-        self.assertEqual(1, deploying[26]['route_index'])
-        self.assertEqual(60.0, deploying[11]['move_position']['z'])
-        self.assertEqual(540.0, deploying[26]['move_position']['z'])
-        self.assertEqual(
-            600.0,
-            deploying[11]['move_position']['z'] +
-            deploying[26]['move_position']['z'])
-        self.assertFalse(manifest[0]['route']['waypoints'][1]['hold'])
-        self.assertFalse(manifest[1]['route']['waypoints'][1]['hold'])
-
-        states[0]['z'] = 60.0
-        states[1]['z'] = 540.0
-        holding = dict((order['id'], order) for order in
-                       planner.build_orders(
-                           manifest, states, [], 2.0)['orders'])
-
-        self.assertEqual('artillery_hold', holding[11]['combat_mode'])
-        self.assertEqual('artillery_hold', holding[26]['combat_mode'])
-        self.assertEqual(0.0, holding[11]['throttle_override'])
-        self.assertEqual(0.0, holding[26]['throttle_override'])
-        self.assertEqual(deploying[11]['move_position'],
-                         holding[11]['move_position'])
-        self.assertEqual(deploying[26]['move_position'],
-                         holding[26]['move_position'])
+        states[0]['z'] = 5.0
+        later = planner.build_orders(manifest, states, [], 2.0)['orders'][0]
+        self.assertEqual('artillery_hold', later['combat_mode'])
+        self.assertEqual(first['move_position'], later['move_position'])
 
     def test_target_does_not_pull_spg_off_anchor(self):
         planner = BotPlanner()
@@ -2437,6 +2747,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'z': 500.0,
             'health': 1000,
             'max_health': 1000,
+            'radio_recipients': _radio_recipients((11,)),
         }], planner.known_targets(states, [enemy]), 1.0))
 
         order = planner.build_orders(
@@ -2624,6 +2935,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'z': 250.0,
             'health': 1000,
             'max_health': 1000,
+            'radio_recipients': _radio_recipients((11, 12, 13, 14)),
         }], planner.known_targets(states, [enemy]), 1.0))
 
         orders = dict((order['id'], order) for order in
@@ -2710,14 +3022,10 @@ class ServerBotArtilleryTests(unittest.TestCase):
         planner = BotPlanner()
         middle = _route('middle', [
             (0, 0, False), (0, 100, False), (0, 500, False),
-        ], capacity=4,
-            class_weights={'lightTank': 1.0, 'heavyTank': 0.02},
-            role_weights={'scout': 1.0})
+        ], class_weights={'lightTank': 1.0, 'heavyTank': 0.02})
         heavy = _route('heavy', [
             (100, 0, False), (100, 100, False), (100, 500, False),
-        ], capacity=6,
-            class_weights={'lightTank': 0.12, 'heavyTank': 1.0},
-            role_weights={'brawler': 1.0})
+        ], class_weights={'lightTank': 0.12, 'heavyTank': 1.0})
         manifest = [
             _bot(20 + value, 1, value, middle, 'lightTank', {'scout': 1.0})
             for value in range(4)
@@ -2737,6 +3045,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'position': {'x': 100.0, 'y': 0.0, 'z': 250.0},
             'health': 1000.0,
             'max_health': 1000.0,
+            'radio_bot_until': {},
         } for unused in range(4)]
 
         planner._rebalance_routes(1, bots, contacts, 1.0)
@@ -2748,14 +3057,15 @@ class ServerBotArtilleryTests(unittest.TestCase):
     def test_rebalance_reserves_target_lane_without_class_hard_cap(self):
         for target_tag, expected_move in (('heavyTank', True), ('mediumTank', True)):
             planner=BotPlanner()
-            source=_route('source',[(-100,0,False),(-100,100,False),(-100,500,False)],capacity=3)
-            target=_route('target',[(100,0,False),(100,100,False),(100,500,False)],capacity=3)
+            source=_route('source',[(-100,0,False),(-100,100,False),(-100,500,False)])
+            target=_route('target',[(100,0,False),(100,100,False),(100,500,False)])
             manifest=[_bot(41,1,0,source,'mediumTank',{'support':1.0}),
                       _bot(42,1,1,source,'mediumTank',{'support':0.9})]
             manifest.extend(_bot(i,1,i-41,target,target_tag,{'support':1.0}) for i in (43,44,45))
             states=[_state(i,1,-100 if i<43 else 100,0) for i in range(41,46)]
             bots=planner._alive_bots(manifest,states)
-            contacts=[{'position':{'x':100.0,'y':0.0,'z':250.0},'health':1000.0,'max_health':1000.0} for _ in range(4)]
+            contacts=[{'position':{'x':100.0,'y':0.0,'z':250.0},'health':1000.0,'max_health':1000.0,
+                       'radio_bot_until':dict.fromkeys(range(41,46),100.0)} for _ in range(4)]
             planner._rebalance_routes(1,bots,contacts,1.0)
             moved=any((planner._travel_tasks.get(i,{}).get('target_route') or {}).get('id')=='target' for i in (41,42))
             self.assertEqual(expected_move,moved)
@@ -2764,10 +3074,10 @@ class ServerBotArtilleryTests(unittest.TestCase):
         planner = BotPlanner()
         source = _route('source', [
             (-100, 0, False), (-100, 100, False), (-100, 500, False),
-        ], capacity=4)
+        ])
         target = _route('target', [
             (100, 0, False), (100, 100, False), (100, 500, False),
-        ], capacity=1)
+        ])
         manifest = [
             _bot(41, 1, 0, source, 'mediumTank', {'support': 1.0}),
             _bot(42, 1, 1, source, 'mediumTank', {'support': 0.9}),
@@ -2783,6 +3093,7 @@ class ServerBotArtilleryTests(unittest.TestCase):
             'position': {'x': 100.0, 'y': 0.0, 'z': 250.0},
             'health': 1000.0,
             'max_health': 1000.0,
+            'radio_bot_until': dict.fromkeys((41, 42, 43), 100.0),
         }]
 
         planner._rebalance_routes(1, bots, contacts, 1.0)
@@ -2817,7 +3128,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         }
 
     def test_worker_probe_freezes_first_impact_normal(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         request = state._queue_human_ram_probe(
             (1, 2), self._body(1, 0.0), self._body(2, 0.5),
@@ -2829,7 +3140,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                              'contact_normal'])
 
     def test_worker_probe_rejects_a_normal_facing_away_from_first_body(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         request = state._queue_human_ram_probe(
             (1, 2), self._body(1, 0.0), self._body(2, 0.5),
@@ -2838,7 +3149,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         self.assertIsNone(request)
 
     def test_player_receipt_preserves_frozen_first_impact_normal(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2848,7 +3159,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                 'spall_coefficient': 1.0, 'ramming_bonus': 0.0},
         }
         player = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         raw = {
             'seq': 1, 'bot_id': 11, 'bot_state_revision': 1,
             'presentation_time_us': 123000,
@@ -2873,7 +3184,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
             normalized['contact_normal_z']))
 
     def test_player_receipt_allows_one_frame_contact_point_pose_skew(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2883,7 +3194,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                 'spall_coefficient': 1.0, 'ramming_bonus': 0.0},
         }
         player = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         raw = {
             'seq': 1, 'bot_id': 11, 'bot_state_revision': 1,
             'presentation_time_us': 123000,
@@ -2910,7 +3221,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
         self.assertEqual('contact_outside_player_body', reason)
 
     def test_player_receipt_rejects_flipped_or_perpendicular_normal(self):
-        state = BattleState()
+        state = BattleState(team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         state.bot_states[11] = {'id': 11}
         state.bot_state_revision = 1
         state.bot_state_time_us = 123000
@@ -2920,7 +3231,7 @@ class ServerHumanRamNormalTests(unittest.TestCase):
                 'spall_coefficient': 1.0, 'ramming_bonus': 0.0},
         }
         player = Player(
-            1, object(), ('127.0.0.1', 1), team=1, slot=0)
+            1, object(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1, slot=0)
         raw = {
             'seq': 1, 'bot_id': 11, 'bot_state_revision': 1,
             'presentation_time_us': 123000,

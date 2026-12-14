@@ -74,30 +74,6 @@ bool GunState::adopt(const GunConfig &value) {
     dispersion=config.fully_aimed_dispersion*current_dispersion_factor;
     return changed;
 }
-void GunState::restore(std::int64_t fire_seq,double factor,bool has_reload,
-    double time,double restored_duration,double restored_factor,bool has_clip,
-    int restored_clip,int restored_size) {
-    GunState result=*this; fire_seq=std::max<std::int64_t>(0,fire_seq);
-    if (has_clip) {
-        demand(restored_size==config.clip_size && restored_clip>=0 && restored_clip<=restored_size);
-        result.clip=restored_clip; result.intra=restored_clip>0 && restored_clip<restored_size;
-    } else if (config.clip_size>1) {
-        const int used=static_cast<int>(fire_seq%config.clip_size);
-        result.clip=used?config.clip_size-used:config.clip_size; result.intra=used!=0;
-    } else {result.clip=1; result.intra=false;}
-    result.reload_duration=result.intra?config.reload_intra:config.reload_full;
-    if (has_reload) {
-        demand(std::isfinite(time) && std::isfinite(restored_duration) && std::isfinite(restored_factor));
-        demand(restored_factor>0. && restored_duration>0. && time>=0. && time<=restored_duration);
-        const double expected=result.duration(restored_factor);
-        const double tolerance=std::max(std::max(1.,expected)*1.e-9,2.e-6);
-        demand(std::abs(restored_duration-expected)<=tolerance);
-        result.elapsed=restored_duration-time; result.reload_factor=restored_factor;
-    } else {result.elapsed=0.; result.reload_factor=1.;}
-    result.burst_remaining=0;
-    if (fire_seq>0) { result.motion_dispersion_squared=0.; result.bloom(factor,true); }
-    *this=result;
-}
 void GunState::tick(double dt) {elapsed+=positive(dt);}
 void GunState::tick_dispersion(double dt,double move,double rotation,double turret,double factor,double aim_factor) {
     dt=positive(dt); factor=positive(factor); aim_factor=positive(aim_factor);
@@ -165,7 +141,7 @@ void AmmoState::validate(int count) const {
         demand(remaining[next]>0); demand(reload_pending || remaining[loaded]>0);
     }
 }
-int AmmoState::fallback() const {
+int AmmoState::rejected() const {
     int first=-1;
     for (size_t i=0;i<remaining.size();++i) if (remaining[i]>0) {
         if (first<0) first=int(i);
@@ -174,7 +150,7 @@ int AmmoState::fallback() const {
     return first<0?0:first;
 }
 int AmmoState::available(int requested) const {
-    return requested>=0 && requested<int(remaining.size()) && remaining[requested]>0?requested:fallback();
+    return requested>=0 && requested<int(remaining.size()) && remaining[requested]>0?requested:rejected();
 }
 bool AmmoState::stage(int requested,bool ready,bool full) {
     const int selected=available(requested);
@@ -268,9 +244,12 @@ void advance_aim(AimState &state,const AimConfig &config,const AimInput &input) 
     demand(std::isfinite(input.raw_pitch));
     const double desired=input.limited_yaw?bound(input.raw_yaw,input.minimum_yaw,input.maximum_yaw):input.raw_yaw;
     const double speed=config.turret_speed*positive(input.crew_factor)*positive(input.turret_factor);
-    const double step=speed*positive(input.dt),difference=wrap(desired-state.turret_yaw);
-    double current=wrap(state.turret_yaw+bound(difference,-step,step));
-    if (input.limited_yaw) current=bound(current,input.minimum_yaw,input.maximum_yaw);
+    // A limited turret travels inside its legal interval. Wrapping from +170
+    // to -170 degrees would choose the forbidden rear gap and stop at a limit.
+    const double step=speed*positive(input.dt),difference=input.limited_yaw?
+        desired-state.turret_yaw:wrap(desired-state.turret_yaw);
+    double current=state.turret_yaw+bound(difference,-step,step);
+    current=input.limited_yaw?bound(current,input.minimum_yaw,input.maximum_yaw):wrap(current);
     const double rotation_time=speed>0.?std::abs(current-input.raw_yaw)/speed:0.;
     double wanted=state.gun_pitch,pitch=state.gun_pitch;
     state.limits_valid=input.valid_pitch;
@@ -351,10 +330,9 @@ bool LaunchRecord::operator==(const LaunchRecord &v) const {
         v.launch_time_us,v.pose.position,v.pose.yaw,v.pose.pitch,v.pose.roll,v.yaw,v.pitch,v.has_origin,v.artillery,
         v.has_shells_before,v.origin,v.velocity,v.gravity,v.maximum_distance,v.maximum_time_ms,v.shells_before,v.class_tag,v.proof);
 }
-void Store::install(ActorKey key,const GunConfig &config,const AmmoState &ammo,std::int64_t seq,double factor) {
+void Store::install(ActorKey key,const GunConfig &config,const AmmoState &ammo,std::int64_t seq) {
     demand(key.id>0 && actors_.count(key)==0); ammo.validate(config.shell_count);
     ActorState state(config);state.ammo=ammo;state.fire_seq=std::max<std::int64_t>(0,seq);
-    state.gun.restore(seq,factor,false,0.,0.,1.,false,0,0);
     actors_.emplace(key,std::move(state));
 }
 bool Store::remove(ActorKey key) {

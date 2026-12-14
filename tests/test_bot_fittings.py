@@ -1,6 +1,5 @@
 """Four-tier fitting identity, native install guards and immutable wire contracts."""
 import base64
-import copy
 import json
 from pathlib import Path
 import sys

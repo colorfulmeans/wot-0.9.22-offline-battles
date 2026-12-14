@@ -120,5 +120,5 @@ PyObject *WOT_CDECL release_drive(PyObject *,PyObject *args) {
             }return std::numeric_limits<double>::infinity();
         });return float_new(r);
     }catch(const PythonAllocationFailed &){profile.fail();return 0;}
-     catch(...){profile.fail();return fallback();}
+     catch(...){profile.fail();return rejected();}
 }

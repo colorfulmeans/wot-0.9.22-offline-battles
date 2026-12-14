@@ -56,7 +56,7 @@ PyObject *world_request(unsigned opcode, const WorldRequest &request) {
         throw Unsupported();
       row.set(3, int_new(static_cast<long>(request.reason)));
       row.set(4, (request.flags & 2) ? float_new(request.auxiliary[0])
-                                     : fallback());
+                                     : rejected());
       row.set(
           5, world_numbers(request.auxiliary + 2, static_cast<size_t>(length)));
     }
@@ -162,6 +162,6 @@ PyObject *WOT_CDECL world_run(PyObject *, PyObject *args) {
   } catch (...) { profile.fail();
     // Returning None authorizes Python replay, which is safe only before
     // the reducer can have invoked a callback with engine side effects.
-    return entered ? int_new(-2) : fallback();
+    return entered ? int_new(-2) : rejected();
   }
 }

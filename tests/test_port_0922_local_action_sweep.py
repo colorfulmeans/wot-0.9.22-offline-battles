@@ -5,6 +5,12 @@ import unittest
 from unittest import mock
 from test_port_0922_battle_runtime import _runtime, BattleRuntime
 from test_port_0922_bot_runtime import _combat_descriptor
+from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class LocalActionSweepTests(unittest.TestCase):
@@ -74,13 +80,19 @@ class LocalActionSweepTests(unittest.TestCase):
         finally:fixture.tearDown()
 
     def scene(self):
-        battle=BattleRuntime(_runtime())
+        from gui.mods.offline_lan_0922 import tank_collision, vehicle_physics
+        battle=with_runtime(BattleRuntime(), _runtime())
+        descriptor=_combat_descriptor()
+        # Production installs the Bot's sizes from its descriptor.
+        shape=tank_collision.chassis_shape(descriptor)
         state=dict(id=8,alive=True,movement_dir=0,rotation_dir=1,
+                   half_length=shape[1],half_width=shape[0],collision_shape=shape,
                    _rotation_contact_trace={'realised':'rotation'},
                    _world_contact_trace={'realised':'translation'})
-        battle._bots=types.SimpleNamespace(states={8:state})
-        battle._bot_motion_kinds={8:'original'}
-        return battle,state,_combat_descriptor()
+        battle._bots=types.SimpleNamespace(states={8:state},_turn_speeds={},_descriptor_pairs={},
+            motion_world_corridor_reusable=lambda *unused:False,
+            _physics_params_for=lambda unused_bot_id:vehicle_physics.derive_params(descriptor))
+        return battle,state,descriptor
 
     def test_rotation_previews_requested_arc_without_commit(self):
         battle,state,descriptor=self.scene()
@@ -95,7 +107,6 @@ class LocalActionSweepTests(unittest.TestCase):
         self.assertAlmostEqual(-1.1184,result['checked_yaw'])
         self.assertEqual('requested_rotation_arc',result['proof_scope'])
         self.assertEqual({'realised':'rotation'},state['_rotation_contact_trace'])
-        self.assertEqual('original',battle._bot_motion_kinds[8])
 
     def test_signed_left_right_and_wrapped_rotation_arcs(self):
         for start, goal in ((0., .05), (0., -.05), (0., 2.), (0., -2.),

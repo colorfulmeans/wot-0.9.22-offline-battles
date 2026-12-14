@@ -8,6 +8,8 @@ import unittest
 
 from gui.mods.offline_lan_0922 import prebaked_navigation as pn
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid
+import bot_descriptor_resolvers
+import native_host
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = (280.3538467765204, -14.974234580993652, 219.5717056753799)
@@ -94,14 +96,14 @@ class NorthRuntimeTests(unittest.TestCase):
         terrain = types.SimpleNamespace(water_depth=lambda x, z, y: 0.)
         obstacles = types.SimpleNamespace(raster_size=1.,
             surface_height=lambda x, z: math.floor(x)*.13)
-        legacy = types.SimpleNamespace(VEHICLE_HALF_WIDTH=2.15, WATER_DEPTH_LIMIT=.9,
+        navgrid = types.SimpleNamespace(VEHICLE_HALF_WIDTH=2.15, WATER_DEPTH_LIMIT=.9,
             MAX_GRADE=.38, _ground_height=lambda t, o, x, z: o.surface_height(x, z))
-        self.assertTrue(footprint_support(terrain, obstacles, legacy, 269., 243., 269*.13))
+        self.assertTrue(footprint_support(terrain, obstacles, navgrid, 269., 243., 269*.13))
         obstacles.surface_height = lambda x, z: -3. if x < 269. else 0.
-        self.assertFalse(footprint_support(terrain, obstacles, legacy, 269., 243., 0.))
+        self.assertFalse(footprint_support(terrain, obstacles, navgrid, 269., 243., 0.))
         obstacles.surface_height = lambda x, z: 0.
         terrain.water_depth = lambda x, z, y: 1. if x < 268. else 0.
-        self.assertFalse(footprint_support(terrain, obstacles, legacy, 269., 243., 0.))
+        self.assertFalse(footprint_support(terrain, obstacles, navgrid, 269., 243., 0.))
 
     def test_actual_runtime_accepts_both_planner_and_committed_emil_lengths(self):
         import types
@@ -113,7 +115,7 @@ class NorthRuntimeTests(unittest.TestCase):
             graph = module.prebaked_navigation.with_shore_hazards(json.loads(
                 (ROOT/'navgraphs/84_winter.json').read_bytes()))
             from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid as RuntimeGrid
-            runtime = module.BotRuntime(1, baked_graph=graph)
+            runtime = native_host.bot_runtime(self, module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), baked_graph=graph)
             runtime.baked_graph = graph
             runtime.navigator = types.SimpleNamespace(grid=RuntimeGrid(lambda *a: None, baked_graph=graph))
             for distance in (.5, DISTANCE):

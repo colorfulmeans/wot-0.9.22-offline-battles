@@ -5,7 +5,8 @@ from __future__ import division
 
 No native game imports, environment reads or global mutable settings.  Hosts
 load a bounded document only at an accepted round boundary. An empty document
-supplies no authored geometry or behavior-parameter overrides.
+supplies no authored geometry or behavior-parameter overrides; each round takes
+its map's routes from the built-in Default.
 """
 import copy
 import hashlib
@@ -16,6 +17,7 @@ import re
 from gui.mods.offline_lan_0922 import route_network
 
 from gui.mods.offline_lan_0922.bot_editor_maps import MAPS
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 SCHEMA = 1
 CLIENT = '0.9.22.0.1-cn-1513'
@@ -44,6 +46,10 @@ ID = re.compile(r'^[A-Za-z][A-Za-z0-9_-]{0,47}$')
 
 class TacticsError(ValueError):
     pass
+
+
+class RetiredMapIdentity(TacticsError):
+    """A profile map entry names a navigation graph this build does not ship."""
 
 
 def route_motion_identity(order):
@@ -99,13 +105,33 @@ def default_profile(name='Default'):
     from gui.mods.offline_lan_0922.bot_tactics_default_data import PROFILE_JSON
     document = json.loads(PROFILE_JSON)
     document['name'] = name
-    for settings in document['maps'].values():
-        route_network.migrate_default_rows(settings.get('default_routes', ()))
     return document
 
 
+# The shipped Default never changes at run time; parse it once.
+_DEFAULT_MAPS = {}
+
+
 def default_map(name):
-    return default_profile()['maps'].get(name, {})
+    if not _DEFAULT_MAPS:
+        _DEFAULT_MAPS.update(default_profile()['maps'])
+    return copy.deepcopy(_DEFAULT_MAPS.get(name, {}))
+
+
+def baseline_routes(name, entry=None):
+    """Return each team's built-in Default shared routes in route-ID order.
+
+    Editor views list these as the map's built-in routes. ``entry`` is the
+    Default map entry when the caller already holds it.
+    """
+    rows = (default_map(name) if entry is None else entry).get('default_routes', ())
+    result = {}
+    for team, identities in MAPS[name]['route_ids'].items():
+        shared = dict((r['id'], r) for r in rows
+                      if str(r['team']) == str(team) and r.get('class_tag', 'all') == 'all')
+        result[str(team)] = [dict(id=identity, waypoints=copy.deepcopy(shared[identity]['points']))
+                             for identity in identities if identity in shared]
+    return result
 
 
 def normalize_values(raw):
@@ -220,20 +246,6 @@ def waypoint(raw, bounds):
     return value
 
 
-# Known test-build resource identities accepted during navigation rollback.
-NAVIGATION_ROLLBACK_IDENTITIES = {'04_himmelsdorf': 'f03b9a8a6f706e055198185b393afe19cc91bb4e1034e09eb4979b50a0bf543c',
- '05_prohorovka': '648694cb5cacae9c039833659579b2f95a1a4a5908ea9efc796c34c57e023ed7',
- '06_ensk': 'c37fbee5d445a6b3456dab9a21511f096b38f0e96f2267a8e160d1bbc13265ca',
- '114_czech': '20edc5c59bfb2008931a67e6451484a215e7fecbf1e5d824e12f5163afe81b40',
- '17_munchen': 'cca0e9e9e5b47a46ec682413907b6b7954a0fb83ff4f13f010f4d901caa663ef',
- '35_steppes': '12898d9b0487eacfdcbde51dc1711e2223d7ec0113e7d75f95e948d2c029eb9b',
- '44_north_america': '9209714bbde0dd3bbb2e9d8f26f32065d7505519946a97edc6e7a69d20184384',
- '45_north_america': '2194e14f3592fcbbede09c8fe3064b2a0fc96596f5a7f1fcdab00d87b102f8b4',
- '47_canada_a': 'cacfe6cfe6f44eda588037b97b1725acaca8346db695071dcdce3d231cc5187c',
- '86_himmelsdorf_winter': '141bfa6e0011557242941c2f71dfcb507fadf33f7fc34945c33e5d4a0b873809',
- '92_stalingrad': 'a91c83e470a7cb790b85014ba0f99f815e56dcb3e3cbfcb7b165042fbb604a76'}
-
-
 def sys_contract():
     import sys
     return sys.modules[__name__]
@@ -274,12 +286,11 @@ def canonical(raw):
         meta = MAPS[name]
         _keys(settings, ('mode', 'resource_sha256', 'routes', 'positions', 'default_routes', 'deleted_positions'),
               ('mode', 'resource_sha256', 'routes', 'positions'))
-        fingerprints = (meta['resource_sha256'], meta.get('capture_coordinate_previous_sha256'),
-                        meta.get('terrain_edge_previous_sha256'), meta.get('route_previous_sha256'),
-                        NAVIGATION_ROLLBACK_IDENTITIES.get(name),
-                        meta.get('navigation_previous_sha256')) + tuple(meta.get('navigation_previous_sha256s', ()))
-        if settings['mode'] != 'regular' or settings['resource_sha256'] not in fingerprints or not settings['resource_sha256']:
+        if settings['mode'] != 'regular':
             raise TacticsError('Map mode or resource fingerprint mismatch: %s' % name)
+        # A profile names the current navigation graph; no older one is accepted.
+        if settings['resource_sha256'] != meta['resource_sha256']:
+            raise RetiredMapIdentity('Map mode or resource fingerprint mismatch: %s' % name)
         entry = dict(mode='regular', resource_sha256=meta['resource_sha256'], routes=[], positions=[])
         deleted = settings.get('deleted_positions', [])
         if not isinstance(deleted, list) or len(deleted) > 48:
@@ -300,7 +311,7 @@ def canonical(raw):
             for item in settings[kind]:
                 common = ('id', 'label', 'team')
                 allowed = common + (('classes', 'slots', 'policy', 'capacity', 'weight', 'points', 'mirror_id', 'symmetric', 'class_priorities', 'tier', 'node_ids', 'defense', 'purpose', 'family')
-                                    if kind == 'routes' else ('point', 'radius', 'heading', 'priority', 'travel', 'links'))
+                                    if kind == 'routes' else ('point', 'radius', 'heading', 'priority'))
                 _keys(item, allowed, common)
                 identity = _id(item['id'])
                 if identity in seen:
@@ -346,7 +357,6 @@ def canonical(raw):
                                   heading=number(item.get('heading', 0.0), -180.0, 180.0),
                                   priority=integer(item.get('priority', 5), 0, 9))
                 if kind == 'routes':route_network.copy_fields(item, result, sys_contract(), meta['bounds'])
-                else:route_network.position_fields(item, result, sys_contract(), meta['bounds'])
                 entry[kind].append(result)
                 total += 1
             entry[kind].sort(key=lambda a: a['id'])
@@ -426,16 +436,16 @@ def digest(raw):
 
 
 def load(path):
-    if not path:
-        return empty()
     try:
         with io.open(path, 'rb') as stream:
             data = stream.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise TacticsError('Tactics document is too large')
         return canonical(json.loads(data.decode('utf-8-sig')))
+    except RetiredMapIdentity as error:
+        raise RetiredMapIdentity('Cannot load tactics: %s' % _error_text(error))
     except (IOError, UnicodeError, ValueError, TypeError) as error:
-        raise TacticsError('Cannot load tactics: %s' % error)
+        raise TacticsError('Cannot load tactics: %s' % _error_text(error))
 
 
 def effective(raw, team, class_tag, slot):
@@ -517,12 +527,42 @@ def canonical_manual_plan(raw, config, map_name=None, vehicle=None, team=None):
         return None
 
 
+def default_row_key(row):
+    return (row['team'], row['id'], row.get('class_tag', 'all'))
+
+
+def effective_default_routes(raw, name):
+    """Return the Default-route rows a battle on this map uses.
+
+    The built-in Default is the baseline: every row the profile does not
+    define, by team, route and vehicle class, keeps the Default's row.
+    """
+    rows = map_settings(raw, name).get('default_routes') or ()
+    own = set(default_row_key(r) for r in rows)
+    result = copy.deepcopy(list(rows)) + [
+        r for r in default_map(name).get('default_routes', ())
+        if default_row_key(r) not in own]
+    result.sort(key=default_row_key)
+    return result
+
+
 def for_round(profile, map_name):
-    """Transmit this map only; never inflate the 256 KiB battle-start frame."""
+    """Transmit this map only; never inflate the 256 KiB battle-start frame.
+
+    The map's Default routes are completed from the built-in Default, so the
+    host planner and the worker read the same baseline.
+    """
     selected = empty(profile['name'])
     selected['behavior'] = copy.deepcopy(profile['behavior'])
-    if map_name in profile['maps']:
-        selected['maps'][map_name] = copy.deepcopy(profile['maps'][map_name])
+    entry = copy.deepcopy(profile['maps'].get(map_name))
+    rows = effective_default_routes(profile, map_name)
+    if rows:
+        if entry is None:
+            entry = dict(mode='regular', resource_sha256=MAPS[map_name]['resource_sha256'],
+                         routes=[], positions=[])
+        entry['default_routes'] = rows
+    if entry is not None:
+        selected['maps'][map_name] = entry
     if len(dumps(selected).encode('ascii')) > 64 * 1024:
         raise TacticsError('This round tactics payload exceeds 64 KiB')
     return selected
@@ -532,4 +572,4 @@ def team_class_choices(value=None, sizes=None):
     """Canonical room selection; low-size artillery is a manual-only exception."""
     from gui.mods.offline_lan_0922 import team_class_policy
     try:return team_class_policy.canonical(value)
-    except ValueError as error:raise TacticsError(str(error))
+    except ValueError as error:raise TacticsError(_error_text(error))

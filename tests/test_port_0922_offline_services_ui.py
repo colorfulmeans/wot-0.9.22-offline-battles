@@ -777,14 +777,17 @@ class NativeServiceUITests(unittest.TestCase):
                 pushI18nMessage=lambda key, **kwargs: notices.append((key, kwargs['type'], kwargs)),
                 SM_TYPE=types.SimpleNamespace(Error='error', PurchaseForGold='gold',
                     Information='info', PurchaseForCrystal='crystal'))},
-            'dependency': {'instance': lambda interface: types.SimpleNamespace(
+            'helpers.dependency': {'instance': lambda interface: types.SimpleNamespace(
                 getBooster=lambda uid: types.SimpleNamespace(userName='Native XP booster'))},
             'skeletons.gui.goodies': {'IGoodiesCache': object},
             'gui.shared.money': {'Money': lambda **kwargs: kwargs},
             'gui.shared.formatters': {'formatPrice': lambda value: value},
             'gui.mods.offline_lan_0922.account_rpc.commands': {'CMD_OFFLINE_SERVICE': 19900},
         }
-        with native_modules(exports), mock.patch.object(self.ui, 'tr', side_effect=lambda x: x):
+        # #1513 has no top-level dependency module, only helpers.dependency.
+        no_top_level_dependency = mock.patch.dict(sys.modules, {'dependency': None})
+        with native_modules(exports), no_top_level_dependency, mock.patch.object(
+                self.ui, 'tr', side_effect=lambda x: x):
             self.ui.request('buy_reserve', 'xp', lambda *result: finished.append(result))
             self.assertFalse(notices)
             callbacks[0](1, 0, '')

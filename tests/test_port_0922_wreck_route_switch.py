@@ -4,6 +4,11 @@ import unittest
 from test_port_0922_server_bot_ai import BotPlanner, _bot, _route, _state
 from test_port_0922_bot_state_codec import codec, _bot_state, STATIC
 import test_port_0922_bot_runtime as runtime_fixture
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WreckRouteSwitchTests(unittest.TestCase):
@@ -206,7 +211,7 @@ class WreckRouteSwitchTests(unittest.TestCase):
         target=dict(id='enemy',point=dict(x=0,y=0,z=-280),radius=50)
         order=self.planner._order_for(bot,0,1,None,[],0,team_bots=[bot],
             capture_target=target,no_known_enemies=True)
-        self.assertEqual('artillery_deploy',order['combat_mode'])
+        self.assertEqual('artillery_hold',order['combat_mode'])
         self.assertNotEqual(target['point'],order['move_position'])
 
     def test_artillery_with_living_regulars_retains_its_staging_policy(self):
@@ -253,12 +258,11 @@ class WreckRouteSwitchTests(unittest.TestCase):
         self.assertEqual('blocked_timeout',self.orders(25)[17]['route_point_skip_reason'])
         self.assertEqual(('banana',0),(self.orders(45)[17]['route_id'],self.orders(45)[17]['route_index']))
 
-    def test_round_reset_clears_stall_and_rejected_routes(self):
+    def test_round_reset_clears_the_stall_clock(self):
         self.orders(0)
         self.orders(20)
         self.planner.reset(2)
         self.assertEqual({}, self.planner._wreck_route_progress)
-        self.assertEqual({}, self.planner._wreck_route_avoid)
         self.assertEqual('banana', self.orders(100)[17]['route_id'])
 
     def test_exact_wreck_evidence_survives_compact_checkpoint(self):
@@ -277,17 +281,23 @@ class WreckRouteEvidenceTests(unittest.TestCase):
         self.runtime.battle_start(fixture.start)
         self.runtime.states[11].update(x=0, y=0, z=0)
         from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
-        self.runtime.navigator = TerrainNavigator(lambda *unused: 0.0,
-                                                  cell_size=2.0)
+        from test_port_0922_navigation import baked_flat_graph
+        self.runtime.navigator = TerrainNavigator(
+            lambda *unused: 0.0, baked_graph=baked_flat_graph(
+                ((0, 0, 0), (0, 0, 100), (60, 0, 40)), cell_size=2.0))
         self.grid = self.runtime.navigator.grid
         self.grid.set_static_hulls([(2, 0, 40, 0, 5, 2)])
+
+    def sizes(self):
+        state = self.runtime.states[11]
+        return dict(half_length=state['half_length'], half_width=state['half_width'])
 
     def prove(self, mode='route', now=0):
         strategic = dict(combat_mode=mode, route_id='banana', route_index=1,
                          route_anchor=(0, 0, 0), route_join=False,
                          move_position=(0, 0, 100))
         self.runtime._navigation_target(11, (0, 0, 0), (0, 0, 100),
-                                        strategic, dict(now=now, speed=0))
+                                        strategic, dict(now=now, speed=0, **self.sizes()))
         return self.runtime.states[11]['route_wreck_blocked']
 
     def test_actual_grid_hull_receipt_clears_when_wreck_moves_or_bot_holds(self):
@@ -308,7 +318,7 @@ class WreckRouteEvidenceTests(unittest.TestCase):
         strategic = dict(combat_mode='route', route_id='banana', route_index=1,
                          route_anchor=(0, 0, 0), route_join=False)
         self.runtime._navigation_target(11, (60, 0, 0), (0, 0, 100),
-                                        strategic, dict(now=0, speed=0))
+                                        strategic, dict(now=0, speed=0, **self.sizes()))
         self.assertTrue(self.runtime.states[11]['route_wreck_blocked'])
 
 

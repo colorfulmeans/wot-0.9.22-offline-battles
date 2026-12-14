@@ -13,6 +13,12 @@ import unittest
 
 import test_port_0922_bot_runtime as runtime_fixtures
 from effective_params_fixture import bot_default_crew_factors
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def _flat_graph():
@@ -85,9 +91,8 @@ class SeparationProgressTests(unittest.TestCase):
             'combat_mode': 'route', 'recovery_mode': 'drive',
         }
         adapter = runtime_fixtures._FixedAdapter(command)
-        runtime = self.module.BotRuntime(
-            1, descriptor_resolver=(
-                lambda unused: runtime_fixtures._combat_descriptor()),
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+            1, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
             adapter_factory=lambda *args, **kwargs: adapter,
             direction_probe=battle._direction_probe,
             ground_probe=lambda *unused: 1.1,
@@ -112,9 +117,8 @@ class SeparationProgressTests(unittest.TestCase):
                 ((0.0, 0.0, 6.0), (6.0, 0.0, 8.0)),
                 ((0.0, 0.0, 6.0), (-6.0, 0.0, 8.0))):
             with self.subTest(neighbour=neighbour, goal=goal):
-                runtime = self.module.BotRuntime(
-                    1, descriptor_resolver=(
-                        lambda unused: runtime_fixtures._combat_descriptor()),
+                runtime = native_host.bot_runtime(self, self.module.BotRuntime,
+                    1, **bot_descriptor_resolvers.resolvers(lambda unused: runtime_fixtures._combat_descriptor()),
                     direction_probe=lambda *unused: {
                         'clear': True, 'collision': False, 'slope': 0.0},
                     ground_probe=lambda *unused: 0.0,
@@ -123,13 +127,14 @@ class SeparationProgressTests(unittest.TestCase):
                         ((0.0, 0.0, 0.0) if slot == 0 else neighbour), 0.0),
                     baked_graph=_flat_graph(),
                     control_seconds=0.1,
-                    visibility_probe=lambda *unused: False,
+                    sees=lambda *unused: False,
                     firing_lane_probe=lambda *unused: False)
                 runtime.battle_start({
                     'round_id': 1, 'map': '01_karelia', 'bot_authority_id': 1,
                     'bots': [{
                         'id': slot + 1, 'team': 1, 'slot': slot,
-                        'name': 'Fixture', 'vehicle': 'fake',
+                        'name': 'Fixture',
+                        'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES['heavyTank'],
                         'profile': {
                             'class_tag': 'heavyTank', 'dominant_role': 'brawler',
                             'roles': {'brawler': 1.0}, 'shells': [],

@@ -16,6 +16,7 @@ from lan_battle_server import (  # noqa: E402
     BattleState, CLIENT_BUILD_0922, ClientHandler, ThreadedTCPServer,
 )
 from effective_params_fixture import effective_params  # noqa: E402
+import bot_tactics_fixture
 
 
 class _Peer(object):
@@ -77,6 +78,7 @@ def _player_hello(name, account_key, team):
         'max_health': 90,
         'vehicle_compact_descr': 'dGVzdA==',
         'effective_params': effective_params(),
+        'marks_on_gun': 0,
     }
 
 
@@ -114,7 +116,7 @@ class TeamChatTransportTests(unittest.TestCase):
     def setUp(self):
         self.state = BattleState(
             map_name='01_karelia', max_players=3,
-            team1_size=2, team2_size=1)
+            team1_size=2, team2_size=1, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.server = ThreadedTCPServer(
             ('127.0.0.1', 0), ClientHandler)
         self.server.game_server = type(

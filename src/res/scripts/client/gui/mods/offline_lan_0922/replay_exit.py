@@ -6,6 +6,7 @@ all game processes or an unrelated LAN room by executable name.
 """
 from __future__ import print_function
 import sys
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 class ReplayProcessExit(object):
@@ -72,7 +73,7 @@ class ReplayProcessExit(object):
         except Exception as error:
             # Continue the orderly engine quit even if a Python cleanup failed.
             # The failure remains explicit rather than returning to a fake lobby.
-            sys.stdout.write('[Offline LAN 0.9.22] REPLAY_EXIT cleanup_error=%s\n' % error)
+            sys.stdout.write('[Offline LAN 0.9.22] REPLAY_EXIT cleanup_error=%s\n' % _error_text(error))
         finally:
             self.restore_menu()
         sys.stdout.write('[Offline LAN 0.9.22] REPLAY_EXIT quit_current_client restore_account=False\n')

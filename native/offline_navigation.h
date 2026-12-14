@@ -31,7 +31,6 @@ struct SearchInput {
     bool prefer_clearance = false;
     bool has_route_corridor = false;
     Point route_start = {}, route_end = {};
-    std::vector<Point> avoid_points;
     std::vector<EdgePenalty> edge_penalties, world_penalties;
     std::vector<std::pair<Cell, Cell>> hard_edges;
     std::vector<Cell> native_review_cells;

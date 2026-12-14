@@ -9,12 +9,17 @@ import types
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src/res/scripts/client'))
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class RicochetEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.battle=BattleRuntime.__new__(BattleRuntime)
         self.battle._start_message={'round_id':2}
+        self.battle._ricochet_evidence_budget=None
         self.material=types.SimpleNamespace(kind=17,armor=100.,vehicleDamageFactor=1.)
         self.contact=dict(component='vehicleHull',distance=.4,material=self.material,
             result=0,layer='structural',angle_cos=.1,effective_armor=1000.,piercing=200.)

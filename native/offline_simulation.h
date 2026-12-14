@@ -3,9 +3,7 @@
 
 #include "offline_simulation_types.h"
 #include "offline_simulation_control.h"
-#include "offline_simulation_motion.h"
 #include "offline_simulation_weapons.h"
-#include "offline_simulation_navigation.h"
 #include <atomic>
 #include <memory>
 
@@ -19,9 +17,7 @@ struct Context {
     const std::int64_t generation;
     std::atomic<bool> closed{false};
     control::Store control;
-    motion::Store motion;
     weapons::Store weapons;
-    navigation::Store navigation;
 
     Context(std::int64_t round_id, std::int64_t authority_generation)
         : round(round_id), generation(authority_generation) {}

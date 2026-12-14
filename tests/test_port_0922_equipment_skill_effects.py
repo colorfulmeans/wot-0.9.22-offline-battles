@@ -7,7 +7,7 @@ from unittest import mock
 
 import test_port_0922_critical_damage as critical_fixture
 from test_port_0922_server_projectiles import _state, _update_player_input
-from gui.mods.offline_lan_0922 import bot_fittings, bot_runtime, crew_battle
+from gui.mods.offline_lan_0922 import crew_battle
 from gui.mods.offline_lan_0922 import critical_damage, device_damage, effective_params as wire
 from gui.mods.offline_lan_0922 import environment_modules, loadout, player_critical_mechanics
 

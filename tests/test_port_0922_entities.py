@@ -106,11 +106,7 @@ class _EntityDescriptor(object):
 
 class _EntityFilter(object):
     def __init__(self):
-        self.inputs = []
         self.poses = []
-
-    def notifyInputKeysDown(self, movement_dir, rotation_dir):
-        self.inputs.append((movement_dir, rotation_dir))
 
     def set(self, time_value, space_id, entity_id, position, rotation, error):
         self.poses.append((
@@ -478,11 +474,9 @@ class BigWorldBindingTests(unittest.TestCase):
         module = _binding_module()
         bigworld = _BigWorld()
         avatar = _Avatar()
-        sent = []
         binding = module.BigWorldVehicleBinding(
             bigworld, avatar, _Constants, _VehicleDescr,
             lambda yaw, pitch, limits: 321,
-            lambda entity_id, command: sent.append((entity_id, command)),
             lambda descriptor: 'verified')
 
         properties = binding.properties_from_compact_descr(17, 1, 'Alpha')
@@ -509,9 +503,7 @@ class BigWorldBindingTests(unittest.TestCase):
         binding.avatar_client_ready()
         binding.avatar_ready()
         binding.arena_period('battle')
-        binding.drive_vehicle(91, 0.8, -0.5)
         binding.update_vehicle_aim(91, 3.1, -3.1, 0.2)
-        binding.send_vehicle_input(91, {'throttle': 1})
         binding.arena_vehicle_statistics(91, 2)
         binding.arena_team_killer(91)
         binding.arena_vehicle_killed(91, 23, 7)
@@ -523,13 +515,11 @@ class BigWorldBindingTests(unittest.TestCase):
         self.assertEqual(91, avatar.playerVehicleID)
         self.assertEqual(1, avatar.changed)
         self.assertEqual([{'circularVisionRadius': 445}], avatar.synced)
-        self.assertEqual([(1, -1)], bigworld.entity_value.filter.inputs)
         self.assertEqual([('vehicle-proxy', True)], avatar.visual_starts)
         self.assertEqual([(91, False)], avatar.visual_stops)
         self.assertEqual([], bigworld.entity_value.teleports)
         self.assertEqual(321, bigworld.entity_value.gunAnglesPacked)
         self.assertEqual(0, bigworld.entity_value.previous_gun_angles)
-        self.assertEqual([(91, {'throttle': 1})], sent)
         self.assertEqual([2, 7, 3, 5, 10, 6],
                          [item[0] for item in avatar.updates])
         vehicle_added = pickle.loads(zlib.decompress(avatar.updates[0][1]))
@@ -808,10 +798,6 @@ class _BridgeBinding(object):
     def arena_vehicle_removed(self, vehicle_id):
         self.events.append(('removed', vehicle_id))
 
-    def drive_vehicle(self, vehicle_id, movement_dir, rotation_dir):
-        self.events.append(
-            ('drive', vehicle_id, movement_dir, rotation_dir))
-
     def destroy_entity(self, vehicle_id):
         self.events.append(('destroy', vehicle_id))
 
@@ -953,35 +939,20 @@ class AvatarServerBridgeTests(unittest.TestCase):
         self.assertTrue(bridge.prepareVehicleEnter(vehicle))
         self.assertEqual([vehicle], prepared)
 
-    def test_deferred_server_replays_synchronous_native_ready_barrier(self):
-        module = _avatar_bridge_module()
-        deferred = module.DeferredAvatarServer()
-        target = mock.Mock()
-
-        deferred.setClientReady()
-        deferred.autoAim(0)
-        deferred.attach(target)
-
-        self.assertEqual(
-            [mock.call.setClientReady(), mock.call.autoAim(0)],
-            target.mock_calls)
-
     def test_exact_voip_queries_are_explicitly_disabled(self):
         module = _avatar_bridge_module()
-        deferred = module.DeferredAvatarServer()
         bridge = module.AvatarServerBridge(
             _BridgeAvatar(), _BridgeBinding(),
             _runtime_module().EntityPropertyBuilder(
                 ('typeCompDescr', 'team')),
             _Sender())
 
-        for server in (deferred, bridge):
-            self.assertIs(server.voipController, server)
-            self.assertFalse(server.isReady())
-            self.assertFalse(server.isVOIPEnabled())
-            self.assertFalse(server.isVivox())
-            self.assertFalse(server.isYY())
-            self.assertFalse(server.isPlayerSpeaking(12345))
+        self.assertIs(bridge.voipController, bridge)
+        self.assertFalse(bridge.isReady())
+        self.assertFalse(bridge.isVOIPEnabled())
+        self.assertFalse(bridge.isVivox())
+        self.assertFalse(bridge.isYY())
+        self.assertFalse(bridge.isPlayerSpeaking(12345))
 
     def test_stock_sequence_forwards_known_mailbox_and_lan_inputs(self):
         module = _avatar_bridge_module()

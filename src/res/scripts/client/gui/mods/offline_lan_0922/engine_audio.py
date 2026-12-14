@@ -9,7 +9,6 @@ from __future__ import print_function
 import sys
 import time
 import weakref
-from gui.mods.offline_lan_0922 import engine_audio_probe as _probe
 
 _RELAYS = weakref.WeakValueDictionary()
 _HOOKS = None
@@ -92,9 +91,6 @@ class EngineRelay(object):
         if sink is not None:
             sink.onEngineStart(*args, **kwargs)
             self.start_sent += 1
-        a = self.current()
-        if _probe.enabled() and a is not None:
-            _probe.note(a, 'start', args=_probe.primitive(args), sent=sink is not None)
         self.report('start', force=self.start_count <= 2)
 
     def on_state(self, *args, **kwargs):
@@ -104,9 +100,6 @@ class EngineRelay(object):
         if sink is not None:
             sink.onEngineStateChanged(*args, **kwargs)
             self.state_sent += 1
-        a = self.current()
-        if _probe.enabled() and a is not None:
-            _probe.note(a, 'state', args=_probe.primitive(args), sent=sink is not None)
         self.report('state')
 
     def suspend(self):
@@ -114,11 +107,6 @@ class EngineRelay(object):
         # audition wrapper. ComponentDescriptor destroys that wrapper on removal.
         self.audible = False
         self.sink_id = None
-        a = self.current()
-        if _probe.enabled() and a is not None:
-            a._engineDiagEverMuted = True
-            a._engineDiagDirect = False
-            _probe.note(a, 'suspend', hidden_sink_will_be_removed=True)
         self.report('muted', force=True)
 
     def bind(self, audition, detailed):
@@ -128,19 +116,8 @@ class EngineRelay(object):
         old_sink_id = self.sink_id
         self.audible = getattr(a, '_offlineLANMutedEngine', None) is None
         self.sink_id = id(audition) if audition is not None else None
-        direct = audition is not None and self.audible and _probe.direct_initial(a)
-        if direct:
-            # B only: reselect the exact native callbacks after EVERY reveal.
-            # No Python event forwarding wrapper lies on this direct path.
-            detailed.onEngineStart = audition.onEngineStart
-            detailed.onStateChanged = audition.onEngineStateChanged
-        else:
-            detailed.onEngineStart = self.start_callback
-            detailed.onStateChanged = self.state_callback
-        if _probe.enabled():
-            a._engineDiagDirect = direct
-            _probe.note(a, 'subscribe', direct=direct, sink= _probe.ident(audition),
-                        state= _probe.ident(detailed), role=_probe.role(a))
+        detailed.onEngineStart = self.start_callback
+        detailed.onStateChanged = self.state_callback
         motion = getattr(a, '_offlineEngineMotion', None)
         if motion is not None and audition is not None:
             vehicle_filter = getattr(a, 'filter', None)
@@ -158,10 +135,6 @@ class EngineRelay(object):
                 args, kwargs = self.last_state
                 audition.onEngineStateChanged(*args, **kwargs)
                 self.state_sent += 1
-        if direct and old_sink_id != self.sink_id:
-            _probe.note(a, 'direct_rebound', captured_start_available=self.last_start is not None,
-                        captured_state_available=self.last_state is not None,
-                        no_fabricated_native_events=True, sink=_probe.ident(audition))
         self.report('bound', force=True)
 
     def report(self, phase, force=False):
@@ -213,15 +186,6 @@ class EngineRelay(object):
         a = self.current()
         if a is not None:
             d = a.detailedEngineState
-            if _probe.enabled() and getattr(a, '_engineDiagDirect', False):
-                sink = getattr(a, 'engineAudition', None)
-                for field in ('onEngineStart', 'onStateChanged'):
-                    native_cb = getattr(d, field, None)
-                    native_target = getattr(native_cb, '__self__', getattr(native_cb, 'im_self', None))
-                    if sink is not None and native_target is sink:
-                        setattr(d, field, None)
-                a._engineDiagDirect = False
-            _probe.note(a, 'release', state_id=self.state_id)
             for name, cb in (('onEngineStart', self.start_callback), ('onStateChanged', self.state_callback)):
                 if getattr(d, name, None) is cb:
                     setattr(d, name, None)
@@ -273,7 +237,7 @@ def bind_motion(appearance, speed, rotation, is_player=False):
     if audition is not None:
         # Native model setup attached audio before the LAN model switched
         # matrix providers. Reattach via the same stock model-refresh API.
-        if model is not None and not _probe.skip_extra_attach():
+        if model is not None:
             audition.attachToModel(model)
         # Preserve the native lateral-speed reader; only angular speed has
         # a canonical copied-motion producer in this port.
@@ -281,7 +245,6 @@ def bind_motion(appearance, speed, rotation, is_player=False):
         if vehicle_filter is not None:
             audition.setSpeedInfo(rotation, lambda: vehicle_filter.strafeSpeed)
     appearance._offlineEngineMotion = (speed, rotation)
-    _probe.note(appearance, 'motion', extra_attach_omitted=_probe.skip_extra_attach())
     owner = register(appearance)
     if owner is not None:
         owner.report('motion')
@@ -298,7 +261,6 @@ def install(assembler=None):
     global _HOOKS, _VOLUME_OWNER
     if _HOOKS is not None:
         return False
-    _probe.start()
     if assembler is None:
         from vehicle_systems import model_assembler as assembler
     original_assemble = assembler.assembleVehicleAudition
@@ -306,9 +268,6 @@ def install(assembler=None):
 
     def assemble(is_player, appearance):
         result = original_assemble(is_player, appearance)
-        _probe.track(appearance, is_player)
-        if _probe.enabled():
-            appearance._engineDiagPlayerHint = bool(is_player)
         register(appearance)
         return result
 
@@ -375,7 +334,6 @@ def uninstall():
         if module.subscribeEngineAuditionToEngineState is new_s:
             module.subscribeEngineAuditionToEngineState = old_s
         _HOOKS = None
-    _probe.stop()
     # The ownership-only destroy hooks outlive audio uninstallation. Stock
     # fini may still destroy an appearance after guiModsFini, including a
     # partially retired entity no longer present in the offline registry.

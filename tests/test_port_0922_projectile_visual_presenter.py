@@ -12,7 +12,7 @@ CLIENT_SCRIPTS = ROOT / 'src' / 'res' / 'scripts' / 'client'
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 
 from gui.mods.offline_lan_0922.entities.remote_vehicle import (
-    RemoteVehicleFactory, _RemoteShotPresenter)
+    RemoteVehicleFactory)
 from gui.mods.offline_lan_0922.entities.native_remote_vehicle import (
     NativeRemoteVehicleFactory)
 
@@ -406,8 +406,16 @@ class ProjectileVisualPresenterTests(unittest.TestCase):
         _Matrix.events = None
 
     def _factory(self):
+        camouflages = types.SimpleNamespace(
+            prepareFashions=lambda is_damaged: (
+                (None,) * 4 if is_damaged else tuple(
+                    types.SimpleNamespace(movementInfo=None)
+                    for unused_part in range(4))),
+            updateFashions=lambda fashions, descriptor, is_damaged, outfit:
+            None)
         return RemoteVehicleFactory(
-            self.bigworld, self.math, types.SimpleNamespace(), 7)
+            self.bigworld, self.math, types.SimpleNamespace(), 7,
+            camouflages=camouflages)
 
     def _launch(self, factory, projectile_id='round:shot', attacker_id=42,
                 origin=(1.0, 2.0, 3.0),

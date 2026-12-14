@@ -8,6 +8,12 @@ import unittest
 from unittest import mock
 import test_port_0922_bot_runtime as bot_fixture
 import test_port_0922_battle_runtime as client_fixture
+from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class Bot080RadioIntegrationTests(unittest.TestCase):
@@ -22,7 +28,7 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
         self.runtime.states[11].update(x=ally_x, y=0.0, z=0.0)
         self.runtime.states[12].update(x=750.0, y=0.0, z=0.0)
         # Native vision boundary: only Bot 11 currently has direct sight.
-        self.runtime._visible = lambda source, target, *args, **kwargs: (
+        self.runtime.sight_owner.sees = lambda source, target, *rest: (
             source.get('kind', 'bot') == 'bot' and source['id'] == 11)
         player = bot_fixture._admit_player({
             'id': 1, 'team': 1, 'alive': True, 'vehicle': 'ussr:R11_MS-1',
@@ -31,9 +37,15 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
         self.players = [player]
         return player
 
-    def observation(self, now=1.0):
-        messages = self.runtime.update(0.04, now, players=self.players)
-        return next(m for m in messages if m['type'] == 'bot_observation')
+    def observation(self, now=1.0, sight=()):
+        """The first observation published once the ``sight`` pairs were
+        answered; the native frontier answers a pair in a later frame."""
+        def update(attempt):
+            return [m for m in self.runtime.update(
+                0.04, now + 0.04 * attempt, players=self.players)
+                if m['type'] == 'bot_observation']
+        return native_host.until_seen(
+            self.runtime.sight_owner, update, sight, settled=bool)[0]
 
     def enemy_contact(self, message):
         return next(c for c in message['contacts']
@@ -43,24 +55,20 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
     def client(self, distance=500.0):
         f = client_fixture
         runtime = f._runtime()
-        battle = f.BattleRuntime(runtime)
+        battle = with_runtime(f.BattleRuntime(), runtime)
         battle.client = f._Client()
         battle._avatar = runtime.bigworld.avatar
         battle._binding = mock.Mock()
         battle._local_position = (0.0, 0.0, 0.0)
-        ally = f.RemoteVehicle(1000, f._Descriptor(), {
-            'publicInfo': {'team': 1, 'name': 'Ally'}, 'health': 500,
-            'isCrewActive': True, 'gunAnglesPacked': 0},
-            f._Vector(distance, 0.0, 0.0), (0.0, 0.0, 0.0), runtime.math)
-        ally.model = f._Model(); ally.appearance.attach(ally.model)
-        ally.isStarted = True; ally.inWorld = True
+        ally = f._Vehicle(1000, f._Descriptor(), f._Vector(distance, 0.0, 0.0),
+            (0.0, 0.0, 0.0), {'health': 500, 'publicInfo': {'team': 1}})
         runtime.bigworld.entities[1000] = ally
         battle._remote_factory = f.types.SimpleNamespace(get=lambda ident: ally)
         battle._spotting_observers = lambda: (((0, 0, 0), f._Descriptor(), None),)
         battle._spot_line_of_sight = lambda *a, **kw: False
         record = {'engine_id': 1000, 'kind': 'bot', 'network_id': 11,
             'ready': True, 'local': False, 'presentation': True,
-            'tombstone': False, 'native_remote': False,
+            'tombstone': False,
             'world_marker_started': False, 'minimap_started': False,
             'spot_visible': False, 'spot_marker_visible': False,
             'state': {'team': 1, 'health': 500, 'alive': True}}
@@ -80,7 +88,7 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
 
     def test_teammate_spot_has_a_local_recipient_without_self_spot(self):
         self.scene()
-        message = self.observation()
+        message = self.observation(sight=[(11, 12)])
         contact = self.enemy_contact(message)
         self.assertNotIn(1, contact['visible_by_player_ids'])
         self.assertTrue(any(row['kind'] == 'human' and row['id'] == 1
@@ -123,7 +131,7 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
 
     def test_never_seen_enemy_is_not_revealed_by_radio(self):
         self.scene()
-        self.runtime._visible = lambda *a, **kw: False
+        self.runtime.sight_owner.sees = lambda *unused: False
         message = self.observation()
         self.assertIn('radio_links', message)
         self.assertFalse(self.enemy_contact(message)['visible'])
@@ -131,7 +139,7 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
 
     def test_real_producer_passes_server_validation_then_reaches_client(self):
         self.scene()
-        message = self.observation()
+        message = self.observation(sight=[(11, 12)])
         server, _, _ = bot_fixture.ServerBotObservationRelayTests._server()
         server.players.pop(2)
         server.bot_states = copy.deepcopy(self.runtime.states)
@@ -147,18 +155,13 @@ class Bot080RadioIntegrationTests(unittest.TestCase):
         self.assertTrue(record['spot_visible'])
         self.assertGreater(battle._records['bot:12']['radio_spot_until'], 1.0)
 
-    def test_next_round_cannot_keep_old_radio_contacts(self):
-        self.scene()
-        self.observation()
-        self.assertTrue(self.runtime._radio_network.observations)
-        self.runtime.battle_start(dict(self.start, round_id=6))
-        self.assertEqual({}, self.runtime._radio_network.actors)
-        self.assertEqual({}, self.runtime._radio_network.observations)
-
     def test_actual_descriptor_and_player_snapshot_determine_radio_range(self):
         player = self.scene()
         bot = self.runtime.states[11]
-        self.assertAlmostEqual(700.0, self.runtime._source_radio_range(bot))
+        # The Bot's generated default crew: the recorded #1513 radioman factor.
+        from effective_params_fixture import DEFAULT_CREW_FACTORS
+        self.assertAlmostEqual(700.0 * DEFAULT_CREW_FACTORS['radio/distance'],
+                               self.runtime._source_radio_range(bot))
         self.assertAlmostEqual(700.0, self.runtime._source_radio_range(
             dict(player, kind='human')))
         player['effective_params']['loadout']['radio_factor'] = 0.5

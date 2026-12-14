@@ -27,8 +27,12 @@ int index_value(PyObject *object) {
     return static_cast<int>(value);
 }
 PyObject *integer_result(int64_t value) {
+#ifdef WOT_PYTHON3
+    return int_new(static_cast<long long>(value));
+#else
     if (value<std::numeric_limits<long>::min() || value>std::numeric_limits<long>::max()) throw Unsupported();
     return int_new(static_cast<long>(value));
+#endif
 }
 offline_navigation::Point point_values(PyObject *object) {
     require_sequence(object,3,true);PyObject **row=items(object);
@@ -90,38 +94,36 @@ PyObject *WOT_CDECL nav_open(PyObject *,PyObject *args) {
             }
         }
         return integer_result(profile.run(offline_navigation::open,std::move(map)));
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
+    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL nav_submit(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(nav_submit);
     try {
-        require_sequence(args,12);if(size(args)>13)throw Unsupported();
+        require_sequence(args,11);if(size(args)>12)throw Unsupported();
         PyObject **row=items(args);offline_navigation::SearchInput input;
         const int64_t context=identity(row[0]);input.job_id=identity(row[1]);
         input.start=point_values(row[2]);input.goal=point_values(row[3]);
         const int maximum=index_value(row[4]);if(maximum<0)throw Unsupported();
         input.max_expansions=static_cast<unsigned>(maximum);input.prefer_clearance=number(row[5])!=0.;
-        require_sequence(row[6],0);input.avoid_points.reserve(static_cast<size_t>(size(row[6])));
-        for (Py_ssize_t index=0;index<size(row[6]);++index) input.avoid_points.push_back(point_values(items(row[6])[index]));
-        input.edge_penalties=edge_values(row[7]);
-        require_sequence(row[8],0);
-        for (Py_ssize_t index=0;index<size(row[8]);++index) {
-            PyObject *item=items(row[8])[index];require_sequence(item,4,true);PyObject **v=items(item);
+        input.edge_penalties=edge_values(row[6]);
+        require_sequence(row[7],0);
+        for (Py_ssize_t index=0;index<size(row[7]);++index) {
+            PyObject *item=items(row[7])[index];require_sequence(item,4,true);PyObject **v=items(item);
             input.hard_edges.push_back({{{index_value(v[0]),index_value(v[1])}},{{index_value(v[2]),index_value(v[3])}}});
         }
-        input.world_penalties=edge_values(row[9]);require_sequence(row[10],0);
-        for (Py_ssize_t index=0;index<size(row[10]);++index) {
-            PyObject *item=items(row[10])[index];require_sequence(item,2,true);
+        input.world_penalties=edge_values(row[8]);require_sequence(row[9],0);
+        for (Py_ssize_t index=0;index<size(row[9]);++index) {
+            PyObject *item=items(row[9])[index];require_sequence(item,2,true);
             input.native_review_cells.push_back({{index_value(items(item)[0]),index_value(items(item)[1])}});
         }
-        input.hull_revision=identity(row[11]);
-        if(size(args)==13 && !absent(row[12])) {
-            require_sequence(row[12],2,true);input.has_route_corridor=true;
-            input.route_start=point_values(items(row[12])[0]);
-            input.route_end=point_values(items(row[12])[1]);
+        input.hull_revision=identity(row[10]);
+        if(size(args)==12 && !absent(row[11])) {
+            require_sequence(row[11],2,true);input.has_route_corridor=true;
+            input.route_start=point_values(items(row[11])[0]);
+            input.route_end=point_values(items(row[11])[1]);
         }
         return int_new(profile.run(offline_navigation::submit,context,std::move(input))?1:0);
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
+    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL nav_poll(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(nav_poll);
@@ -142,7 +144,7 @@ PyObject *WOT_CDECL nav_poll(PyObject *,PyObject *args) {
         }
         for (size_t index=0;index<data.stats.size();++index) stats.set(index,integer_result(static_cast<int64_t>(data.stats[index])));
         OwnedTuple result(3);result.set(0,completed.release());result.set(1,queries.release());result.set(2,stats.release());return result.release();
-    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return fallback();}
+    } catch (const PythonAllocationFailed &) { profile.fail();return 0;} catch (...) { profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL nav_answer(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(nav_answer);
@@ -154,7 +156,7 @@ PyObject *WOT_CDECL nav_answer(PyObject *,PyObject *args) {
             values.emplace_back(identity(items(item)[0]),number(items(item)[1])!=0.);
         }
         profile.run(offline_navigation::answer,identity(row[0]),values);return int_new(1);
-    } catch (...) { profile.fail();return fallback();}
+    } catch (...) { profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL nav_cancel(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(nav_cancel);
@@ -162,10 +164,10 @@ PyObject *WOT_CDECL nav_cancel(PyObject *,PyObject *args) {
         require_sequence(args,2,true);PyObject **row=items(args);require_sequence(row[1],0);std::vector<int64_t> values;
         for (Py_ssize_t index=0;index<size(row[1]);++index) values.push_back(identity(items(row[1])[index]));
         profile.run(offline_navigation::cancel,identity(row[0]),values);return int_new(1);
-    } catch (...) { profile.fail();return fallback();}
+    } catch (...) { profile.fail();return rejected();}
 }
 PyObject *WOT_CDECL nav_close(PyObject *,PyObject *args) {
     NATIVE_PROFILE_ENTRY(nav_close);
     try {require_sequence(args,1,true);profile.run(offline_navigation::close,identity(items(args)[0]));return int_new(1);}
-    catch (...) { profile.fail();return fallback();}
+    catch (...) { profile.fail();return rejected();}
 }

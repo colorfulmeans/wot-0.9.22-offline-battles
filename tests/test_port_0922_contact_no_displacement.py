@@ -6,6 +6,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tests import test_port_0922_bot_runtime as fixtures
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ContactNoDisplacementTests(unittest.TestCase):

@@ -1,7 +1,7 @@
 """Cold engine ownership and frame snapshots for the native sight frontier."""
 import functools
 
-from . import native_math, spotting
+from . import spotting
 from .native_visibility import NativeVisibility, _pose
 from .collision_flags import SIGHT_SKIP_FLAGS
 from .worker_diagnostics import count as combat_count
@@ -89,7 +89,6 @@ class Frontier(object):
         # Native cancellation acknowledges replacement before old strong owners
         # are released. No Python object is retained by a background job.
         self.actors = actors
-        self.service.frontier_active = True
         from .native_engine_query import EngineQuery
         if self.engine is None:
             self.engine = EngineQuery(owner, self.service.backend,
@@ -98,8 +97,8 @@ class Frontier(object):
         # Each pair failure is contained by the native control SightReply. A
         # retained diagnostic exception must not poison the next frame.
         self.engine._error = None
-        report = getattr(owner._destructibles, 'report_sight_contact', None)
-        self.report = report if callable(report) else None
+        self.report = (None if owner._destructibles is None else
+                       owner._destructibles.report_sight_contact)
         self.binding = (self.service.context, self.engine.capabilities, None,
                         functools.partial(self.engine._invoke, self._report) if self.report is not None else None,
                         self.avatar.spaceID, None,
@@ -140,21 +139,15 @@ class Frontier(object):
 
 
 def bind_visibility(control):
-    """Bind only the actual BattleRuntime async spotting owner."""
-    probe = control.runtime.visibility_async_probe
-    owner = getattr(probe, 'im_self', getattr(probe, '__self__', None))
-    function = getattr(probe, 'im_func', getattr(probe, '__func__', None))
-    if (owner is None or function is None or
-            function.__name__ != '_bot_visibility_async' or
-            function.__module__ != 'gui.mods.offline_lan_0922.battle_runtime'):
-        return None
+    """Bind the sight frontier of the BattleRuntime that owns the Bots."""
+    owner = control.runtime.sight_owner
     enabled = bool(owner._foliage is not None and
                    owner._optional_feature_enabled('foliage camouflage'))
     token = (owner._generation, owner._bots.round_id, owner._avatar.spaceID)
-    service = getattr(owner, '_native_visibility', None)
+    service = owner._native_visibility
     if service is not None and (service.foliage is not owner._foliage or
             service.enabled != enabled or
-            getattr(owner, '_native_visibility_owner', None) != token):
+            owner._native_visibility_owner != token):
         service.close()
         service = None
     if service is None:
@@ -166,7 +159,7 @@ def bind_visibility(control):
     if not all(callable(getattr(service.backend, name, None)) for name in
                ('vis_frontier_frame', 'vis_frontier_actor', 'vis_frontier_snapshot')):
         raise RuntimeError('native sight frontier method is missing')
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     if (frontier is None or frontier.service is not service or
             frontier.owner is not owner):
         frontier = Frontier(owner, control, service)
@@ -175,14 +168,14 @@ def bind_visibility(control):
 
 
 def update_visibility(control, key):
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     if frontier is not None:
         frontier.update(key)
 
 
 def close_visibility(control):
     """Cancel this control owner's jobs without closing BattleRuntime's map."""
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     control._visibility_frontier = None
     control._sight_binding = None
     if frontier is None:
@@ -201,7 +194,7 @@ def close_visibility(control):
 
 def flush_visibility(control):
     """Report admitted probe attempts once, without inventing Python duration."""
-    frontier = getattr(control, '_visibility_frontier', None)
+    frontier = control._visibility_frontier
     if frontier is None or frontier.service.closed:
         return 0
     requests = _requests(frontier.service)

@@ -1,12 +1,8 @@
-import collections
-import json
 import math
 import sys
 from pathlib import Path
 import unittest
 from unittest import mock
-import contextlib
-import route_scene_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,13 +12,19 @@ sys.path.insert(0, str(ROOT / 'server'))
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 sys.path.insert(0, str(TESTS_ROOT))
 
-from gui.mods.offline_lan_0922.ai.planner import BattleDirector
 from server_bot_ai import BotPlanner
 import test_port_0922_bot_runtime as runtime_fixtures
 from effective_params_fixture import bot_default_crew_factors
 from test_port_0922_fjord_departure import (
-    ROLES, _EpisodeMonitor, _flat_graph,
+    ROLES, _EpisodeMonitor, _flat_graph, spgs,
 )
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
+    native_host.install_module(module=spgs.positions.native_math)
 
 
 NON_SPG_LINEUP = (
@@ -42,187 +44,14 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
                 sys.modules.pop(key, None)
         sys.modules.update(self._gui_modules)
 
-    @staticmethod
-    def _route_profile(bot_id):
-        """Return a non-SPG profile suitable for the v0.6.6 route roster."""
-        return {
-            'vehicle_name': 'departure-test:%d' % bot_id,
-            'class_tag': 'mediumTank',
-            'dominant_role': 'support',
-            'roles': {
-                'brawler': 0.5,
-                'flanker': 0.5,
-                'scout': 0.5,
-                'sniper': 0.5,
-                'support': 0.5,
-                'artillery': 0.0,
-            },
-            'shells': (),
-            'desired_range': 180.0,
-            'fire_range': 500.0,
-            'armor': 80.0,
-            'speed': 15.0,
-        }
-
-    @staticmethod
-    def _synthetic_director():
-        director = BattleDirector('07_lakeville', 'connector-motion-contract')
-        agent = director.register_profile(
-            93, 1, HimmelsdorfDepartureTests._route_profile(93),
-            'Connector contract Bot')
-        agent['route'] = {
-            'id': 'connector-contract',
-            'waypoints': (
-                (0.0, -40.0, False),
-                (0.0, -65.0, False),
-                (40.0, 40.0, False),
-            ),
-        }
-        agent['route_started'] = False
-        return director, agent
-
-    def test_local_connector_filter_requires_forward_motion(self):
-        """Parked and reversing hulls retain the authored spawn connector."""
-        cases = (
-            (0.0, (0.0, 0.0, -65.0), 1),
-            (-6.0, (0.0, 0.0, -65.0), 1),
-            (6.0, (40.0, 0.0, 40.0), 2),
-        )
-        for speed, expected_target, expected_index in cases:
-            with self.subTest(speed=speed):
-                director, agent = self._synthetic_director()
-
-                order = director.order_for(
-                    93, (0.0, 0.0, -20.0), 0.0, speed,
-                    1000, 1000, 0.0)
-
-                self.assertEqual(expected_target, order['move_position'])
-                self.assertEqual(expected_index, order['route_index'])
-                self.assertEqual((0.0, 0.0, -20.0), order['route_anchor'])
-                self.assertTrue(order['route_join'])
-                self.assertTrue(agent['route_started'])
-
-    def test_report_roster_parked_joins_match_disk_and_server_passage_contracts(self):
-        """Rebuild the reported map, human slot, Bot slots and baked routes.
-
-        The report contains one human in team-2 slot zero, leaving all fifteen
-        team-1 Bots and fourteen team-2 Bots. The exact random vehicle roster is
-        not present in the report, so uniform non-SPG profiles isolate the
-        connector contract while retaining the real capacity allocation, spawn
-        poses and route geometry.
-        """
-        graph = json.loads(
-            (ROOT / 'navgraphs' / '86_himmelsdorf_winter.json').read_text())
-        director = BattleDirector(
-            '86_himmelsdorf_winter', 'reported-round-1',
-            bases={1: tuple(graph['bases'][0]),
-                   2: tuple(graph['bases'][1])},
-            bounds=tuple(graph['bounds']), baked_routes=graph['routes'])
-        server = BotPlanner()
-        route_counts = collections.Counter()
-        team_one_hill = []
-        bot_ids = []
-
-        for team in (1, 2):
-            for slot in range(15):
-                if team == 2 and slot == 0:
-                    continue
-                bot_id = slot + 1 if team == 1 else slot + 16
-                bot_ids.append(bot_id)
-                profile = self._route_profile(bot_id)
-                agent = director.register_profile(
-                    bot_id, team, profile, 'Bot %d' % bot_id)
-                raw_spawn = graph['spawn_formations'][str(team)][slot]
-                spawn = (float(raw_spawn[0]), float(raw_spawn[1]),
-                         float(raw_spawn[2]))
-                yaw = float(raw_spawn[3])
-
-                local_order = director.order_for(
-                    bot_id, spawn, yaw, 0.0, 1000, 1000, 0.0)
-                if agent['route'] is None:
-                    self.assertEqual('direct', local_order['route_id'])
-                    self.assertEqual(0, local_order['route_index'])
-                    self.assertEqual(tuple(graph['bases'][1 if team == 1 else 0]),
-                                     (local_order['move_position'][0],
-                                      local_order['move_position'][2]))
-                    continue
-                route = dict(agent['route'])
-                route['waypoints'] = [
-                    {'x': float(point[0]), 'y': spawn[1],
-                     'z': float(point[1])}
-                    for point in agent['route']['waypoints']
-                ]
-                server_bot = {
-                    'id': bot_id,
-                    'team': team,
-                    'slot': slot,
-                    'profile': profile,
-                    'route': route,
-                    'state': {
-                        'x': spawn[0], 'y': spawn[1], 'z': spawn[2],
-                        'yaw': yaw, 'speed': 0.0,
-                    },
-                }
-                (server_route_id, server_index, server_point,
-                 server_anchor, server_join) = server._route(server_bot, 0.0)
-
-                route_id = agent['route']['id']
-                route_counts[(team, route_id)] += 1
-                self.assertEqual(route_id, local_order['route_id'])
-                self.assertEqual(server_route_id, local_order['route_id'])
-                local_index = local_order['route_index']
-                self.assertLessEqual(local_index, server_index)
-                # Both owners use the six-metre disk. Only the server keeps
-                # its convoy forward-passage rule: every additional consumed
-                # spawn gate must have that precise bounded lane proof.
-                from gui.mods.offline_lan_0922.bot_tactics import route_disk_reached
-                for passed in range(local_index, server_index):
-                    point = route['waypoints'][passed]
-                    following = route['waypoints'][passed+1]
-                    self.assertTrue(route_disk_reached((spawn[0], spawn[2]),
-                        (point['x'], point['z']), (following['x'], following['z'])))
-                local_point = route['waypoints'][local_index]
-                self.assertEqual((local_point['x'],local_point['y'],local_point['z']),
-                                 local_order['move_position'])
-                server_expected = route['waypoints'][server_index]
-                self.assertEqual(server_expected, server_point)
-                for cursor, joined, anchor in (
-                        (local_index,local_order['route_join'],local_order['route_anchor']),
-                        (server_index,server_join,(server_anchor['x'],server_anchor['y'],server_anchor['z']))):
-                    if joined:
-                        self.assertEqual(spawn,anchor)
-                    else:
-                        previous = route['waypoints'][cursor-1]
-                        self.assertEqual((previous['x'],previous['y'],previous['z']),anchor)
-
-                if team == 1 and route_id == 'hill':
-                    dx = local_order['move_position'][0] - spawn[0]
-                    dz = local_order['move_position'][2] - spawn[2]
-                    heading_error = abs(
-                        (math.atan2(dx, dz) - yaw + math.pi) %
-                        (2.0 * math.pi) - math.pi)
-                    team_one_hill.append(
-                        (bot_id, local_order['route_index'], heading_error))
-
-        self.assertEqual(29, len(bot_ids))
-        self.assertNotIn(16, bot_ids)
-        # Each class has three places per route. Same-priority routes are
-        # sampled, not balanced into the former five-Bot route buckets.
-        self.assertTrue(route_counts)
-        self.assertTrue(all(0 < count <= 3 for count in route_counts.values()))
-        self.assertLessEqual(len(team_one_hill), 3)
-        for unused_bot_id, route_index, heading_error in team_one_hill:
-            self.assertGreaterEqual(route_index, 0)
-            self.assertLessEqual(heading_error, math.pi)
-
     def test_flat_report_roster_departs_at_15_and_24_fps(self):
         """Exercise crowded departure with track grip, without native claims.
 
-        This is a pure-data regression over the production Himmelsdorf route
-        topology, formations, planner, driver, traffic law and copied vehicle
-        physics. It cannot prove #1513 BigWorld collision or presentation on
-        Windows, but it does reproduce the reported team-2 human slot zero and
-        all 29 non-SPG Bot spawn/route-join decisions at two render cadences.
+        This is a pure-data regression over the Default Himmelsdorf routes,
+        formations, planner, driver, traffic law and copied vehicle physics. It
+        cannot prove #1513 BigWorld collision or presentation on Windows, but it
+        does reproduce the reported team-2 human slot zero and all 29 non-SPG
+        Bot spawn/route-join decisions at two render cadences.
         """
         module = runtime_fixtures._load()
         original_factors = module.loadout.attribute_factors
@@ -242,7 +71,7 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
                     'team': team,
                     'slot': slot,
                     'name': '%s%d' % (class_tag, bot_id),
-                    'vehicle': 'fake',
+                    'vehicle': bot_descriptor_resolvers.CLASS_VEHICLES[class_tag],
                     'profile': {
                         'class_tag': class_tag,
                         'dominant_role': dominant_role,
@@ -261,13 +90,13 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
         def flat_ground(unused_x, unused_z, unused_hint=0.0):
             return 0.0
 
-        for fps in getattr(self,"frame_rates",(15,24)):
+        for fps in (15, 24):
             with self.subTest(fps=fps):
                 runtime_box = {}
 
                 def baked_direction(
                         position, yaw, speed, unused_descriptor,
-                        maximum_distance):
+                        maximum_distance, *unused_args):
                     distance = 20.0 if abs(float(speed)) > 5.0 else 15.0
                     if maximum_distance is not None:
                         distance = min(distance, float(maximum_distance))
@@ -300,34 +129,36 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
                         'direction': -1 if float(speed) < 0.0 else 1,
                     }
 
-                runtime = module.BotRuntime(
+                runtime = native_host.bot_runtime(self, module.BotRuntime,
                     1,
-                    descriptor_resolver=(
-                        lambda unused: runtime_fixtures._combat_descriptor()),
+                    **bot_descriptor_resolvers.resolvers(runtime_fixtures._class_descriptor),
                     direction_probe=baked_direction,
                     world_receipt_probe=baked_receipt,
+                    # The navigator's native obstacle probe sees the same
+                    # empty world. Without one, a hull that has entered an
+                    # eroded no-height cell can never prove its way out.
+                    obstacle_probe=lambda *unused: False,
                     spawn_resolver=spawn,
                     ground_probe=flat_ground,
                     physics_ground_probe=flat_ground,
                     baked_graph=graph,
-                    visibility_probe=lambda *unused: False,
+                    sees=lambda *unused: False,
                     firing_lane_probe=lambda *unused: False)
                 runtime_box['runtime'] = runtime
                 # Production chooses fresh entropy; keep the CI traffic scene
-                # replayable and use the same lane draw at both frame rates.
-                allocation=(contextlib.nullcontext() if getattr(self,'authoritative',False) else mock.patch.object(module.bot_tactics_runtime,'assign_initial_routes',route_scene_fixture.allocate))
-                with allocation,mock.patch.object(module.random.SystemRandom,'getrandbits',return_value=0x0922):
+                # replayable and use the same Default lane draw at both rates.
+                with mock.patch.object(module.random.SystemRandom,'getrandbits',return_value=0x0922):
                     published=runtime.battle_start({
                         'map': '86_himmelsdorf_winter',
-                        'bot_tactics': (module.bot_tactics.default_profile()
-                            if getattr(self, 'authoritative', False)
-                            else module.bot_tactics.empty()),
+                        'bot_tactics': module.bot_tactics.for_round(
+                            module.bot_tactics.default_profile(), '86_himmelsdorf_winter'),
                         'round_id': fps,
                         'bot_authority_id': 1,
                         'bots': bots,
                     })[0]
-                if not getattr(self,'authoritative',False):
-                    for agent in runtime.adapter.director.agents.values():agent.pop('route_entry_fixed',None)
+                # Each search's result arrives one frame after it was
+                # requested, independently of worker-thread speed.
+                native_host.hold_navigation(self, runtime.navigator)
                 planner=BotPlanner()
                 planner.tactics = runtime._bot_tactics
                 planner.tactics_map = '86_himmelsdorf_winter'
@@ -395,10 +226,11 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
                 # retaining the per-episode parking/recovery limits below.
                 for frame in range(1, fps * 60 + 1):
                     now[0] = frame / float(fps)
-                    if getattr(self,'authoritative',False):
-                        orders=planner.build_orders(published['bots'],list(runtime.states.values()),[],now[0])
-                        runtime._apply_orders(dict(bot_order_revision=orders['revision'],bot_orders=orders['orders']))
+                    # Bots only move on server orders, as in the worker.
+                    orders=planner.build_orders(published['bots'],list(runtime.states.values()),[],now[0])
+                    runtime._apply_orders(dict(bot_order_revision=orders['revision'],bot_orders=orders['orders']))
                     runtime.update(1.0 / float(fps), now[0])
+                    native_host.settle_navigation(runtime.navigator, now[0])
                     group = {
                         1: {'parked': 0, 'recovery': 0},
                         2: {'parked': 0, 'recovery': 0},
@@ -466,10 +298,6 @@ class HimmelsdorfDepartureTests(unittest.TestCase):
                     0.5)
                 # Recovery is allowed to chain; every hull must still leave
                 # its spawn OBB within the one-minute run above.
-
-    def test_new_allocation_with_server_route_recovery_departs(self):
-        self.authoritative=True;self.frame_rates=(15,)
-        self.test_flat_report_roster_departs_at_15_and_24_fps()
 
 
 if __name__ == '__main__':

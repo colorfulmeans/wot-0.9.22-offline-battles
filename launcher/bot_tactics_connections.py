@@ -14,7 +14,6 @@ class ConnectionEditorMixin(ArtilleryEditorMixin):
         self.defense_panel=panel
         self.defense_section.grid(row=23, column=0, sticky='ew', pady=5)
         self.network_mode = ''
-        self.network_link = ''
         self.defense_add = tk.Button(panel, text=self.tr('添加回防路线', 'Add defense connection'), command=self.add_defense)
         self.defense_add.pack(fill='x')
         self.defense_delete = tk.Button(panel, text=self.tr('删除回防路线', 'Delete defense connection'), command=self.delete_defense)
@@ -38,8 +37,6 @@ class ConnectionEditorMixin(ArtilleryEditorMixin):
 
     def _connection_points(self, item):
         if self.network_mode == 'defense':return (item.get('defense') or {}).get('points')
-        if self.network_mode == 'travel':return item.get('travel')
-        if self.network_mode == 'link':return item.get('links', {}).get(self.network_link)
 
     def _editable_item(self):
         return self._editable_parent()
@@ -82,6 +79,8 @@ class ConnectionEditorMixin(ArtilleryEditorMixin):
         item=self._editable_parent()
         if item.get('purpose')=='spg_attack':return
         shared=self._route_scope()=='all'
+        # A common edit also reaches the Default's own class rows of the route.
+        if self.selection[0]=='builtin' and shared:self._adopt_default_rows(item['id'],(self.team,))
         rows=self._ensure_entry().setdefault('default_routes' if self.selection[0]=='builtin' else 'routes',[])
         family=item.get('family',item['id'])
         peers=[r for r in rows if r['team']==self.team and r.get('family',r['id'])==family
@@ -95,13 +94,14 @@ class ConnectionEditorMixin(ArtilleryEditorMixin):
         other=3-self.team
         if self.selection[0]=='builtin':
             scope=item.get('class_tag','all')
+            self._adopt_default_rows(item['id'],(other,),None if shared else (scope,))
             counterpart=next((r for r in rows if r['team']==other and r['id']==item['id']
                               and r.get('class_tag','all')==scope),None)
             if counterpart is None:
                 inherited=next((r for r in rows if r['team']==other and r['id']==item['id']
                                 and r.get('class_tag','all')=='all'),None)
                 if inherited is None:
-                    source=next((r for r in self.graph_cache[self.map_name].get('routes',{}).get(str(other),()) if r['id']==item['id']),None)
+                    source=next((r for r in getattr(self,'baseline_sources',{}).get(str(other),()) if r['id']==item['id']),None)
                     if source is None:raise ValueError(self.tr('另一队缺少对应路线。','The other team has no matching route.'))
                     counterpart=dict(id=item['id'],team=other,class_tag=scope,points=copy.deepcopy(source['waypoints']),symmetric=True)
                 else:
@@ -154,7 +154,7 @@ class ConnectionEditorMixin(ArtilleryEditorMixin):
         except ValueError as error:
             self.document=before;self.histories=history;self.selection=selection
             self._refresh_items();self.error(error);return
-        self.network_mode = 'defense';self.network_link = '';self.selected_point = 0
+        self.network_mode = 'defense';self.selected_point = 0
         self._refresh_items();self.mark()
 
     def delete_defense(self):
@@ -187,12 +187,12 @@ class ConnectionEditorMixin(ArtilleryEditorMixin):
     def _draw_connection_set(self,item,color,selected=False):
         if item['team']!=self.team:return
         paths=[]
-        if item.get('defense'):paths.append(('defense','',item['defense']['points'],color,(5,4),self.tr('回防','Defense')))
-        for mode,identity,points,color,dash,caption in paths:
+        if item.get('defense'):paths.append(('defense',item['defense']['points'],color,(5,4),self.tr('回防','Defense')))
+        for mode,points,color,dash,caption in paths:
             coords=[v for p in points for v in self.view.screen(p)]
             if len(coords)>=4:self.canvas.create_line(*coords,fill=color,width=3 if selected else 2,dash=dash,arrow='last',tags=('authored_connection','connection_team_'+str(item['team'])))
             x,y=self.view.screen(points[len(points)//2]);self.canvas.create_text(x,y-10,text=caption,fill=color)
-            if selected and self.network_mode==mode and self.network_link==identity:
+            if selected and self.network_mode==mode:
                 for index,p in enumerate(points):self._draw_route_node(p,index,color,True,5,True)
 
     def _draw_connections(self):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce IS-7 runtime X-rays, finite shoulder rays and roster mesh timings.
+"""Reproduce IS-7 runtime X-rays and finite shoulder rays.
 
 Requires matplotlib/numpy for plots; inputs are the baker cache and scripts.pkg.
 Exports actual build_layout primitives in isolated processes for each revision.
@@ -12,10 +12,9 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
-import time
 import zipfile
 
-from audit_internal_layouts import descriptor_snapshot, mesh_records
+from audit_internal_layouts import descriptor_snapshot
 from bake_internal_layout_console_0922 import pc_bounds, _section
 from bake_navigation_0922 import _vertex_positions_0922
 import bw_primitives_geometry as bw
@@ -40,7 +39,7 @@ def obj(value):
 descriptor=obj(raw)
 for name in ('chassis','hull','turret','gun','engine','fuelTank','radio'):
     getattr(descriptor,name).materials={}
-layout=layouts.build_layout(descriptor,False)
+layout=layouts.build_layout(descriptor)
 for target in layout['targets']:
     for primitive in target.get('primitives',()): primitive.pop('bvh',None)
 json.dump(layout,open(sys.argv[3],'w'),indent=1,sort_keys=True)
@@ -212,46 +211,6 @@ def shoulder_rays(shell, layout, output, label='after'):
     return report
 
 
-def benchmark(output):
-    seen=set(); timings={'prepare':[],'ray':[],'distance':[],'cone':[]}; stats={k:{} for k in ('ray','distance','cone')}
-    triangles=pieces_count=0
-    flat_timings={k:[] for k in ('ray','distance','cone')}; comparisons=0
-    for record in catalog.CONSOLE_LAYOUTS_0922.values():
-        for row in mesh_records(record):
-            payload=row['geometry']['payload']
-            if payload in seen: continue
-            seen.add(payload)
-            before=time.perf_counter();pieces=mesh.prepare(*mesh.decode(payload));timings['prepare'].append(time.perf_counter()-before)
-            for p in pieces:
-                pieces_count+=1;triangles+=len(p['triangles'])
-                low,high=p['minimum'],p['maximum'];c=p['center']
-                start=(low[0]-.5,c[1],c[2]);end=(high[0]+.5,c[1],c[2])
-                operations={'ray':lambda:mesh.intervals(start,end,p,stats['ray']),
-                    'distance':lambda:mesh.distance(start,p,stats['distance']),
-                    'cone':lambda:mesh.intersects_cone(p,start,(1.,0.,0.),high[0]-low[0]+1.,.25,stats['cone'])}
-                for name,call in operations.items():
-                    before=time.perf_counter();actual=call();timings[name].append(time.perf_counter()-before)
-                    tree=p['bvh']
-                    p['bvh']=(p['minimum'],p['maximum'],None,None,tuple(range(len(p['triangles']))))
-                    before=time.perf_counter()
-                    if name=='ray': expected=mesh.intervals(start,end,p)
-                    elif name=='distance': expected=mesh.distance(start,p)
-                    else: expected=mesh.intersects_cone(p,start,(1.,0.,0.),high[0]-low[0]+1.,.25)
-                    flat_timings[name].append(time.perf_counter()-before);p['bvh']=tree
-                    # Equidistant faces may choose different closest points.
-                    if name=='distance':
-                        if abs(actual[0]-expected[0])>1e-9: raise AssertionError('BVH distance mismatch')
-                    elif actual!=expected: raise AssertionError('BVH query mismatch: '+name)
-                    comparisons+=1
-    summary={}
-    for name,values in timings.items():
-        values.sort();summary[name]={'queries':len(values),'median_us':values[len(values)//2]*1e6,'p95_us':values[int(len(values)*.95)]*1e6,'max_us':max(values)*1e6,'total_s':sum(values)}
-    report={'scope':'CPython source geometry benchmark; one center-crossing ray, external distance and cone per actual piece. Not Windows frame pacing.',
-        'python':sys.version,'unique_meshes':len(seen),'pieces':pieces_count,'triangles':triangles,'timings':summary,'tested_triangles':stats,'brute_force_comparisons':comparisons,
-        'brute_force_query_seconds':{k:sum(v) for k,v in flat_timings.items()}}
-    (output/'roster-mesh-benchmark.json').write_text(json.dumps(report,indent=1));return report
-
-
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scripts-package',required=True)
@@ -268,8 +227,8 @@ def main():
     (output/'is7-source-frames.json').write_text(json.dumps(offsets,indent=1))
     render(before,after,shell,offsets,output)
     previous=shoulder_rays(shell,before,output,'before')
-    rays=shoulder_rays(shell,after,output);bench=benchmark(output)
-    print(json.dumps({'shoulder_cases':rays['cases'],'before_shoulder_contacts':previous['ammo_contacts'],'after_shoulder_contacts':rays['ammo_contacts'],'benchmark':bench},indent=1))
+    rays=shoulder_rays(shell,after,output)
+    print(json.dumps({'shoulder_cases':rays['cases'],'before_shoulder_contacts':previous['ammo_contacts'],'after_shoulder_contacts':rays['ammo_contacts']},indent=1))
 
 
 if __name__=='__main__': main()

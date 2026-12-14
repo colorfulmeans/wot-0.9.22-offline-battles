@@ -16,15 +16,6 @@ class SpottingTests(unittest.TestCase):
     def test_no_skill_memory_uses_the_guaranteed_ten_second_bound(self):
         self.assertEqual(10.0, spotting.SPOT_MEMORY_SECONDS)
 
-    def test_base_camouflage_matches_computeBaseInvisibility(self):
-        # #1513 returns (moving, still) and adds the paint bonus last.
-        moving, still = spotting.base_camouflage(
-            0.288, 0.300, crew_factor=0.57,
-            invisibility_factor=1.0, paint_bonus=0.03)
-
-        self.assertAlmostEqual(0.288 * 0.57 + 0.03, moving)
-        self.assertAlmostEqual(0.300 * 0.57 + 0.03, still)
-
     def test_the_aspect_applies_before_the_shot_and_foliage_terms(self):
         # getInvisibility: (base + additive) * multiplier.
         result = spotting.effective_camouflage(

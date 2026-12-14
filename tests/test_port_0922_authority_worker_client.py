@@ -108,7 +108,6 @@ class _WorkerRuntime(object):
             'simulation_caps': 0,
             'alive_bot_ticks': 0,
             'control': {
-                'catchup_callbacks': 0,
                 'debt_callbacks': 0,
                 'astar_budget_exhausted_callbacks': 0,
                 'astar_completed': 0,
@@ -120,17 +119,6 @@ class _WorkerRuntime(object):
             },
             'frame_performance': {},
             'bot_diagnostics': {
-                'visibility_queue_depth': 0,
-                'visibility_queue_max_depth': 0,
-                'visibility_oldest_stale_age_ms': 0,
-                'visibility_oldest_stale_max_age_ms': 0,
-                'visibility_admitted': 0,
-                'visibility_completed': 0,
-                'visibility_deferred': 0,
-                'visibility_selected_services': 0,
-                'visibility_fire_services': 0,
-                'visibility_new_services': 0,
-                'visibility_ordinary_services': 0,
                 'shot_lane_pending_pairs': 0,
                 'shot_lane_pending_max_pairs': 0,
                 'shot_lane_oldest_due_age_ms': 0,
@@ -599,10 +587,7 @@ class AuthorityWorkerClientTests(unittest.TestCase):
         client = self._active_client()
         state = _projected_bot_state()
         state['equipment_states'] = _projected_bot_equipment_states()
-        with mock.patch.object(
-                equipment_mechanics, 'canonical_bot_equipment_states',
-                side_effect=AssertionError('owned ledger was revalidated')):
-            self.assertTrue(client.send_projected_bot_state(bot_state_rows.rows([state])))
+        self.assertTrue(client.send_projected_bot_state(bot_state_rows.rows([state])))
         self.assertEqual(1, len(client._outbound_queue))
         self.assertTrue(client.running)
 
@@ -914,7 +899,8 @@ class AuthorityWorkerClientTests(unittest.TestCase):
                 lan_client_module.EFFECTIVE_PARAMS_CAPABILITY,
             ],
             'state_revision': 1, 'round_id': 0, 'host_player_id': 1,
-            'authority_epoch': 0, 'server_time_ms': 10, 'team_size': 15,
+            'authority_epoch': 0, 'server_time_ms': 10,
+            'team_sizes': {'1': 15, '2': 15},
             'bot_authority_id': WORKER_AUTHORITY_ID,
             'phase': 'waiting', 'map': '01_karelia',
         }
@@ -941,7 +927,8 @@ class AuthorityWorkerClientTests(unittest.TestCase):
                 lan_client_module.RICOCHET_CONTINUATION_CAPABILITY,
             ],
             'state_revision': 1, 'round_id': 0, 'host_player_id': 1,
-            'authority_epoch': 0, 'server_time_ms': 10, 'team_size': 15,
+            'authority_epoch': 0, 'server_time_ms': 10,
+            'team_sizes': {'1': 15, '2': 15},
             'bot_authority_id': WORKER_AUTHORITY_ID,
             'phase': 'waiting', 'map': '01_karelia',
         }
@@ -950,6 +937,43 @@ class AuthorityWorkerClientTests(unittest.TestCase):
         self.assertTrue(client.ready)
         self.assertTrue(client._schema_negotiated)
         self.assertIsNone(client.last_error)
+
+    def test_worker_welcome_validates_per_team_sizes_like_a_player(self):
+        base = {
+            'type': 'welcome', 'protocol': PROTOCOL_VERSION,
+            'client_build': CLIENT_BUILD, 'role': WORKER_ROLE,
+            'worker_id': WORKER_AUTHORITY_ID,
+            'capabilities': list(CLIENT_CAPABILITIES) + [
+                SIMULATION_WORKER_CAPABILITY],
+            'server_capabilities': [
+                lan_client_module.DESTRUCTIBLE_CATALOG_V5_CAPABILITY,
+                lan_client_module.RAM_CONTACT_LEDGER_CAPABILITY,
+                lan_client_module.HUMAN_RAM_TIMELINE_CAPABILITY,
+                lan_client_module.PLAYER_PROJECTILE_OWNER_CAPABILITY,
+                lan_client_module.PLAYER_ENVIRONMENT_CAPABILITY,
+                lan_client_module.EFFECTIVE_PARAMS_CAPABILITY,
+                lan_client_module.RICOCHET_CONTINUATION_CAPABILITY,
+            ],
+            'state_revision': 1, 'round_id': 0, 'host_player_id': 1,
+            'authority_epoch': 0, 'server_time_ms': 10,
+            'bot_authority_id': WORKER_AUTHORITY_ID,
+            'phase': 'waiting', 'map': '01_karelia',
+        }
+        for sizes, locked, accepted in (
+                ({'1': 4, '2': 15}, False, True),
+                ({'1': 0, '2': 15}, True, True),
+                ({'1': 0, '2': 15}, False, False),
+                ({'1': 16, '2': 15}, False, False),
+                ({'1': 15}, False, False),
+                (15, False, False)):
+            with self.subTest(sizes=sizes, locked=locked):
+                client = AuthorityWorkerLANClient('127.0.0.1', 28782)
+                message = dict(base, team_sizes=sizes, lineup_locked=locked)
+                self.assertEqual(
+                    accepted, client._handle_worker_welcome(message))
+                if not accepted:
+                    self.assertEqual(
+                        'invalid worker welcome', client.last_error)
 
     def test_welcome_roster_and_runtime_projection_keep_dummy_local(self):
         events = []
@@ -983,7 +1007,8 @@ class AuthorityWorkerClientTests(unittest.TestCase):
             'host_player_id': 1, 'phase': 'waiting', 'round_id': 0,
             'state_revision': 1,
             'bot_authority_id': WORKER_AUTHORITY_ID,
-            'authority_epoch': 0, 'server_time_ms': 10, 'team_size': 15,
+            'authority_epoch': 0, 'server_time_ms': 10,
+            'team_sizes': {'1': 15, '2': 15},
         }
         client._handle_message(welcome)
         roster = {
@@ -1673,16 +1698,14 @@ class AuthorityWorkerClientTests(unittest.TestCase):
             received[0][1]['player']['effective_params'])
         self.assertNotIn('effective_params', message['player'])
 
-    def test_worker_forces_compound_factory_and_track_animation_off(self):
+    def test_worker_forces_compound_factory(self):
         world = _DrawWorld()
         client = _WorkerClient()
         client.phase = 'loading'
         runtime = _WorkerRuntime(client, world)
         with tempfile.TemporaryDirectory() as directory:
             session = WorkerSession(
-                {'native_remote_vehicles': True,
-                 'bot_track_animation': True},
-                battle_factory=lambda: runtime, bigworld=world,
+                {}, battle_factory=lambda: runtime, bigworld=world,
                 status_path=str(Path(directory) / 'status.json'))
             session.client = client
 
@@ -1696,9 +1719,10 @@ class AuthorityWorkerClientTests(unittest.TestCase):
                     'yaw': 0.0,
                 }]}))
 
+        # Worker mode alone selects the compound factory; there is no
+        # separate presentation switch to force.
         self.assertTrue(runtime.start_config['worker_mode'])
-        self.assertFalse(runtime.start_config['native_remote_vehicles'])
-        self.assertFalse(runtime.start_config['bot_track_animation'])
+        self.assertNotIn('native_remote_vehicles', runtime.start_config)
 
     def test_next_round_waits_for_restored_lobby_before_native_start(self):
         world = _DrawWorld()
@@ -1828,7 +1852,6 @@ class AuthorityWorkerClientTests(unittest.TestCase):
                         'bot_count': 29,
                         'alive_bot_ticks': 116,
                         'control': {
-                            'catchup_callbacks': 3,
                             'debt_callbacks': 2,
                             'astar_budget_exhausted_callbacks': 4,
                             'astar_completed': 7,
@@ -1845,17 +1868,6 @@ class AuthorityWorkerClientTests(unittest.TestCase):
                                 'p99': 120.0, 'max': 150.0},
                         },
                         'bot_diagnostics': {
-                            'visibility_queue_depth': 11,
-                            'visibility_queue_max_depth': 17,
-                            'visibility_oldest_stale_age_ms': 500,
-                            'visibility_oldest_stale_max_age_ms': 900,
-                            'visibility_admitted': 20,
-                            'visibility_completed': 18,
-                            'visibility_deferred': 7,
-                            'visibility_selected_services': 8,
-                            'visibility_fire_services': 4,
-                            'visibility_new_services': 5,
-                            'visibility_ordinary_services': 3,
                             'shot_lane_pending_pairs': 31,
                             'shot_lane_pending_max_pairs': 404,
                             'shot_lane_oldest_due_age_ms': 200,
@@ -1894,7 +1906,7 @@ class AuthorityWorkerClientTests(unittest.TestCase):
             {'lane': 8.5}, value['runtime']['logical_probe_hz'])
         self.assertEqual(
             {'lane': 34.0}, value['runtime']['timed_probe_ms_delta'])
-        self.assertEqual(3, value['runtime']['catchup_delta'])
+        self.assertNotIn('catchup_delta', value['runtime'])
         self.assertEqual(2, value['runtime']['debt_callback_delta'])
         self.assertEqual(
             4, value['runtime']['astar_budget_exhausted_delta'])
@@ -1908,15 +1920,7 @@ class AuthorityWorkerClientTests(unittest.TestCase):
             120.0,
             value['runtime']['frame_performance'][
                 'frame_interval_ms']['p99'])
-        self.assertEqual(
-            11, value['runtime']['bot_diagnostics'][
-                'visibility_queue_depth'])
-        self.assertEqual(
-            20, value['runtime']['visibility_counter_delta'][
-                'visibility_admitted'])
-        self.assertEqual(
-            10.0, value['runtime']['visibility_counter_hz'][
-                'visibility_admitted'])
+        self.assertNotIn('visibility_counter_delta', value['runtime'])
         self.assertEqual(
             31, value['runtime']['bot_diagnostics'][
                 'shot_lane_pending_pairs'])

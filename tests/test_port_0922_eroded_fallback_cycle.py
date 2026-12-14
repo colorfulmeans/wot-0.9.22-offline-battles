@@ -10,11 +10,16 @@ import unittest
 from unittest import mock
 
 from test_port_0922_navigation import TerrainNavigator, LocalDriver
+import native_host
 
 
 CURRENT=(254.28075302805212,1.230116367340088,296.1028479182326)
 CONSUMED=(254.5722747392958,1.258,294.9329327325988)
 GOAL=(360.738,0.,-274.055)
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ErodedFallbackCycleTests(unittest.TestCase):
@@ -81,7 +86,7 @@ class ErodedFallbackCycleTests(unittest.TestCase):
     def test_retained_visited_history_is_not_a_normal_driving_prohibition(self):
         nav,state,unused,unused2=self.scene()
         state['temporary_stalled']=False
-        tip=nav._new_local_fallback(19,CURRENT,CURRENT,GOAL,80.,(),state)
+        tip=nav._new_local_fallback(19,CURRENT,CURRENT,GOAL,80.,state)
         self.assertIsNotNone(tip)
         self.assertNotIn('visited_rejected',state['local_fallback'])
 
@@ -94,5 +99,5 @@ class ErodedFallbackCycleTests(unittest.TestCase):
     def test_another_order_does_not_inherit_the_eroded_reentry_exclusions(self):
         nav,state,unused,unused2=self.scene()
         state['request_key']=('different_order',)
-        nav._safe_fallback_target(19,CURRENT,GOAL,80.,(),state)
+        nav._safe_fallback_target(19,CURRENT,GOAL,80.,state)
         self.assertNotIn('visited_rejected',state['local_fallback'])

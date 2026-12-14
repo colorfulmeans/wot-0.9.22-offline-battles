@@ -145,11 +145,6 @@ def descriptor_from_profile(profile):
     return descriptor
 
 
-def _equipment_snapshots(player, now):
-    return [equipment.snapshot(now)
-            for equipment in (getattr(player, 'equipment_states', ()) or ())]
-
-
 class _CriticalTarget(object):
     """Detached adapter for server-owned player critical state."""
 
@@ -323,7 +318,7 @@ def advance_fire(player, dt, now):
         # Publish the terminal fire edge in the same canonical HP commit.
         # A later snapshot must not resurrect the live fire on a wreck.
         before = critical_damage._state(target)
-        critical_damage._offh_extinguish(target, False, 'fire')
+        critical_damage._offh_extinguish(target, 'fire')
         payload = dict(payload or critical_damage._payload(
             before, critical_damage._state(target), descriptor, 'fire', force=True))
         payload['fire'] = False

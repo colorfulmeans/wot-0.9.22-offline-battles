@@ -1,7 +1,5 @@
 """Inspect and execute the final frozen launcher and embedded replay runtime."""
 from pathlib import Path
-import importlib.util
-import io
 import json
 import marshal
 import subprocess
@@ -52,9 +50,9 @@ assert not (app / 'route-review-draft-20261025.json').exists()
 sys.path.insert(0, str(ROOT / 'launcher'))
 import stage_payload
 server_sources = []
-for relative in stage_payload.PAYLOAD_FILES['0.9.22']:
+for relative in stage_payload.PAYLOAD_FILES:
     server_sources.append(relative)
-for directory in stage_payload.PAYLOAD_TREES['0.9.22']:
+for directory in stage_payload.PAYLOAD_TREES:
     server_sources.extend(path.relative_to(ROOT).as_posix()
                           for path in (ROOT / directory).rglob('*.py'))
 assert 'server/server_route_recovery.py' in server_sources
@@ -68,17 +66,17 @@ with zipfile.ZipFile(app / '_internal/client/0.9.22.zip') as client:
     verify_bytes(str(ROOT), client.read('mods/0.9.22.0.1/offline_math_batch_native.pyd'))
     assert client.read('offline_worker_starter.exe') == (ROOT / 'native/offline_worker_starter.exe').read_bytes()
     mod_name = next(n for n in client.namelist() if n.endswith('.wotmod'))
-    assert mod_name.endswith('_1.1.3.wotmod')
+    assert mod_name.endswith('_1.1.4.wotmod')
     with tempfile.TemporaryDirectory(prefix='release0100-') as temp:
         path = Path(temp) / mod_name
         path.parent.mkdir(parents=True)
         path.write_bytes(client.read(mod_name))
-        source = ROOT / 'src/res/scripts/client/gui/mods/offline_lan_0922/replay_process.py'
-        spec = importlib.util.spec_from_file_location('replay_process_check', source)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        command = module.prepare_runtime(temp)
-        # Execute the official runtime that the installed 1.1.3 mod supplied.
+        # Import through the package, as the game and the server do, so the
+        # module's imports of its sibling modules resolve.
+        sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
+        from gui.mods.offline_lan_0922 import replay_process
+        command = replay_process.prepare_runtime(temp)
+        # Execute the official runtime that the installed 1.1.4 mod supplied.
         result = subprocess.check_output(command[:3] + ['-c', 'import sys;print(sys.version_info[:3])'], creationflags=0x08000000)
         assert b'(3, 11, 9)' in result, result
         with zipfile.ZipFile(path) as mod:

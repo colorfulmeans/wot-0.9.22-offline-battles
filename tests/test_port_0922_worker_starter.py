@@ -7,9 +7,6 @@ ROOT = Path(__file__).resolve().parents[1]
 PORT_ROOT = ROOT
 SOURCE = PORT_ROOT / 'native' / 'offline_worker_starter.c'
 BINARY = PORT_ROOT / 'native' / 'offline_worker_starter.exe'
-PLAYER_BATCH = PORT_ROOT / 'START_OFFLINE_0922.bat'
-LAN_CLIENT_BATCH = PORT_ROOT / 'START_LAN_CLIENT_0922.bat'
-WORKER_BATCH = PORT_ROOT / 'START_SIMULATION_WORKER_0922.bat'
 
 
 class WorkerStarterTests(unittest.TestCase):
@@ -406,28 +403,6 @@ class WorkerStarterTests(unittest.TestCase):
         self.assertLess(lan_return, worker_mutex)
         self.assertLess(worker_mutex, worker_desktop)
         self.assertLess(worker_desktop, worker_process)
-
-    def test_bat_files_only_dispatch_the_gui_starter(self):
-        player = PLAYER_BATCH.read_text(encoding='utf-8')
-        lan_client = LAN_CLIENT_BATCH.read_text(encoding='utf-8')
-        worker = WORKER_BATCH.read_text(encoding='utf-8')
-
-        player_starts = [line.strip() for line in player.splitlines()
-                         if line.strip().startswith('start ""')]
-        self.assertEqual([
-            'start "" "%GAME_ROOT%offline_worker_starter.exe" --player',
-        ], player_starts)
-        self.assertIn(
-            'start "" "%GAME_ROOT%offline_worker_starter.exe" --player',
-            lan_client)
-        self.assertIn(
-            'start "" "%GAME_ROOT%offline_worker_starter.exe" --worker-only',
-            worker)
-        self.assertNotIn('powershell.exe', player.lower())
-        self.assertNotIn('powershell.exe', lan_client.lower())
-        self.assertNotIn('powershell.exe', worker.lower())
-        self.assertNotIn('WorldOfTanks.exe --preferences', player)
-        self.assertNotIn('WorldOfTanks.exe --preferences', worker)
 
     def test_built_starter_is_a_32_bit_windows_gui_binary(self):
         payload = BINARY.read_bytes()

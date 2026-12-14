@@ -257,10 +257,15 @@ class InFlightProjectiles(object):
             return False
         if len(self) >= self._maximum_active:
             return False
-        state = _ProjectileState(
-            frozen_key, frozen_start, frozen_velocity, frozen_gravity,
-            frozen_launch_time, frozen_max_time, frozen_max_distance,
-            frozen_payload, self._maximum_substep)
+        try:
+            state = _ProjectileState(
+                frozen_key, frozen_start, frozen_velocity, frozen_gravity,
+                frozen_launch_time, frozen_max_time, frozen_max_distance,
+                frozen_payload, self._maximum_substep)
+        except Exception:
+            # A rejected native substep input refuses this one launch; the
+            # caller settles it like any other refused admission.
+            return False
         self._known_keys.add(frozen_key)
         if self._advancing:
             self._pending_launch_keys.add(frozen_key)
@@ -270,11 +275,11 @@ class InFlightProjectiles(object):
         return True
 
     def restore(self, snapshot, admission_time=None):
-        """Restore one active cursor from a detached takeover snapshot.
+        """Restore one active cursor from a detached snapshot.
 
         The launch trajectory remains authoritative.  Any supplied ``position``
         or ``elapsed`` value is ignored and recomputed from ``cursor_time`` so a
-        takeover cannot introduce a discontinuity or rescan an elapsed chord.
+        restore cannot introduce a discontinuity or rescan an elapsed chord.
         ``admission_time`` has the same bounded clock meaning as it does for
         ``launch``.
         """

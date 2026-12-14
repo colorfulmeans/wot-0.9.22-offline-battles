@@ -2,6 +2,7 @@
 from __future__ import division
 
 import math
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 def water_comparison(bigworld, point, vector, selected):
@@ -15,7 +16,7 @@ def water_comparison(bigworld, point, vector, selected):
         row.update(status='returned', raw_distance=raw, native_depth=native,
                    difference=native-float(selected['selected_depth']))
     except Exception as error:
-        row.update(status='exception', error=type(error).__name__+':'+str(error)[:160])
+        row.update(status='exception', error=type(error).__name__+':'+_error_text(error)[:160])
     return row
 
 
@@ -118,6 +119,6 @@ def water_context(bigworld, avatar, point, vector, missed=False, entity_id=None)
                 probe['raw_distance'] = bigworld.wg_collideWater(vector(start), vector(end), False)
                 probe['status'] = 'returned'
             except Exception as error:
-                probe.update(status='exception', error=type(error).__name__ + ':' + str(error)[:160])
+                probe.update(status='exception', error=type(error).__name__ + ':' + _error_text(error)[:160])
             row['probes'].append(probe)
     return row

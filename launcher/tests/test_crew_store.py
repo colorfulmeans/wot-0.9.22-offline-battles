@@ -16,7 +16,6 @@ VEHICLES = [dict(name='ussr:R11_MS-1', nation='ussr', label='MS-1', roles=('comm
 
 class CrewCatalogueTests(unittest.TestCase):
     def test_player_filter_hides_missing_model_and_clones_but_keeps_supported_retired(self):
-        import bot_lineup_profiles
         choices=[dict(nation='uk',vehicle='GB70_FV4202_105',member='blocked'),
                  dict(nation='ussr',vehicle='R03_BT-7_bootcamp',member='clone',tags=['secret']),
                  dict(nation='germany',vehicle='G85_Auf_Panther',member='retired'),

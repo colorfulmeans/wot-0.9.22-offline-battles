@@ -5,15 +5,21 @@ import unittest
 
 from test_port_0922_bot_tactics_editor import cfg, planning, profile
 from test_port_0922_server_bot_ai import BotPlanner, _bot, _route, _state, _bot_contact
-from gui.mods.offline_lan_0922.ai.planner import build_vehicle_profile
+from gui.mods.offline_lan_0922.bot_profile import vehicle_profile
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.driver import combat_hull_aim
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class AuthoredRouteWaitTests(unittest.TestCase):
     def test_armoured_td_acquires_distant_proved_target_while_parked(self):
         planner, manifest = self.setup_route('AT-SPG', 60)
-        manifest[0]['profile'] = build_vehicle_profile(dict(
+        manifest[0]['profile'] = vehicle_profile(dict(
             type=dict(name='Tortoise', tags=('AT-SPG',)),
             physics=dict(speedLimits=(5.56, 2.78)),
             hull=dict(primaryArmor=(273.1, 152.4, 101.6)),
@@ -39,7 +45,8 @@ class AuthoredRouteWaitTests(unittest.TestCase):
         command = BotAdapter('08_ruinberg', 1).decide_with_order(dict(
             id=11, slot=0, team=1, position=(0., 0., 0.), yaw=0.,
             speed=0., dt=.1, neighbours=[], half_width=1.5,
-            half_length=3.5, pose_clear=lambda yaw: True), waiting,
+            half_length=3.5, collision_shape=bot_descriptor_resolvers.SHAPE,
+            pose_clear=lambda yaw: True), waiting,
             lambda *args: True)
         self.assertFalse(command['movement_intent'])
         turn, throttle, active = combat_hull_aim(
@@ -56,7 +63,7 @@ class AuthoredRouteWaitTests(unittest.TestCase):
     def test_td_sniper_reach_is_the_same_during_travel_and_parking(self):
         planner, manifest = self.setup_route('AT-SPG', 60)
         bot = manifest[0]
-        bot['profile'] = build_vehicle_profile(dict(
+        bot['profile'] = vehicle_profile(dict(
             type=dict(tags=('AT-SPG',)), physics=dict(speedLimits=(5.56, 2.78)),
             hull=dict(primaryArmor=273.1), turret=dict(primaryArmor=0.),
             gun=dict(shots=())))
@@ -70,7 +77,7 @@ class AuthoredRouteWaitTests(unittest.TestCase):
         # sources at slow, ordinary, and fast descriptor speeds.
         for speed in (5.56, 10., 16.67):
             def profile_for(hull, turret):
-                return build_vehicle_profile(dict(type=dict(tags=('AT-SPG',)),
+                return vehicle_profile(dict(type=dict(tags=('AT-SPG',)),
                     physics=dict(speedLimits=(speed, 2.78)),
                     hull=dict(primaryArmor=hull), turret=dict(primaryArmor=turret),
                     gun=dict(shots=())))
@@ -79,7 +86,6 @@ class AuthoredRouteWaitTests(unittest.TestCase):
                                  ((273.1, 152.4, 101.6), 0.), (80., 200.)):
                 value = profile_for(hull, turret)
                 self.assertEqual(reference['roles'], value['roles'])
-                self.assertEqual('sniper', value['dominant_role'])
                 self.assertEqual(255., value['desired_range'])
                 self.assertEqual(450., value['fire_range'])
                 self.assertGreaterEqual(value['armor'], 119.9)
@@ -89,7 +95,7 @@ class AuthoredRouteWaitTests(unittest.TestCase):
                                      ('mediumTank',135.,340.),
                                      ('lightTank',175.,320.)):
             def profile_for(armor):
-                return build_vehicle_profile(dict(type=dict(tags=(tag,)),
+                return vehicle_profile(dict(type=dict(tags=(tag,)),
                     physics=dict(speedLimits=(10., 2.78)),
                     hull=dict(primaryArmor=armor), turret=dict(primaryArmor=0.),
                     gun=dict(shots=())))
@@ -140,7 +146,7 @@ class AuthoredRouteWaitTests(unittest.TestCase):
         # Build the production profile rather than hiding its range reduction
         # behind the server fixture's generic 520 m profile.
         planner, manifest = self.setup_route('AT-SPG', 60)
-        manifest[0]['profile'] = build_vehicle_profile(dict(
+        manifest[0]['profile'] = vehicle_profile(dict(
             type=dict(name='Tortoise', tags=('AT-SPG',)),
             physics=dict(speedLimits=(5.56, 2.78)),
             hull=dict(primaryArmor=228.6), turret=dict(primaryArmor=0.),
@@ -221,12 +227,11 @@ class AuthoredRouteWaitTests(unittest.TestCase):
             value = dict(target_id=15, combat_mode='route',
                          move_position={'x':100,'y':0,'z':0}, throttle_override=None)
             return planner._apply_retreat_order(value, bot,
-                {'x':0,'y':0,'z':0}, {'x':enemy,'y':0,'z':0}, now,
-                'low_health_retreat', 'low_health_defend')
-        self.assertEqual('low_health_retreat', order(0)['combat_mode'])
+                {'x':0,'y':0,'z':0}, {'x':enemy,'y':0,'z':0}, now)
+        self.assertEqual('magazine_reload_retreat', order(0)['combat_mode'])
         self.assertEqual('route', order(15)['combat_mode'])
         self.assertEqual('route', order(16)['combat_mode'])
-        self.assertEqual('low_health_retreat', order(17, 100)['combat_mode'])
+        self.assertEqual('magazine_reload_retreat', order(17, 100)['combat_mode'])
 
     def test_unfinished_wait_does_not_count_time_spent_on_another_assignment(self):
         planner,manifest=self.setup_route('AT-SPG',30)

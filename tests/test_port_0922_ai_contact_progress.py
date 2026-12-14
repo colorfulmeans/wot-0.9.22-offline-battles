@@ -9,12 +9,11 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src/res/scripts/clien
 from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from gui.mods.offline_lan_0922.ai.traffic import TrafficCoordinator
 from gui.mods.offline_lan_0922.native_control_core import NativeControl
-from gui.mods.offline_lan_0922.radio import RadioNetwork
 
 class ContactProgressTests(unittest.TestCase):
     def owner(self,driver):
         runtime=types.SimpleNamespace(adapter=types.SimpleNamespace(driver=driver),
-            _traffic_coordinator=TrafficCoordinator(),_radio_network=RadioNetwork(),round_id=1)
+            _traffic_coordinator=TrafficCoordinator(),_radio_network=None,round_id=1)
         owner=NativeControl(runtime,types.SimpleNamespace(),1)
         self.addCleanup(owner.detach)
         return runtime,owner
@@ -28,8 +27,6 @@ class ContactProgressTests(unittest.TestCase):
         runtime,owner=self.owner(driver)
         before=copy.deepcopy(driver.states)
         self.assertIs(runtime.adapter.driver,driver)
-        self.assertIs(owner.driver,driver)
-        self.assertIs(owner.traffic,runtime._traffic_coordinator)
         owner.detach()
         self.assertEqual(before,driver.states)
 

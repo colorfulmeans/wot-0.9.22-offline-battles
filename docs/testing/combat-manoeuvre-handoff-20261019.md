@@ -421,6 +421,10 @@ as passed and is not repaired by changing driver/navigation policy here.
 
 ### Full native-state audit boundary
 
+This section records the October 19 state. `NativeNavigationCore`, this full
+comparison and its CI water/grid-only subset have since been deleted
+(December 2026).
+
 The full comparison explicitly installs `NativeNavigationCore`, an older C++
 TerrainNavigator state machine. Production `NativeSimulation` deliberately
 leaves its navigation and motion owners unset, retaining the Python navigation
@@ -440,9 +444,6 @@ Rebuilding the pre-railway parent native filter and rerunning the expanded
 diagnostic produces identical comparison counts and every recorded difference.
 This is existing inactive implementation drift, not a railway-fix regression.
 The CI water/grid-only subset passes but does not establish full-state parity.
-Keep the inactive owner disabled; do not erase differing fields or alter live
-navigation to make this optional comparison pass. Any future activation must
-first port the complete current lifecycle and pass strict full comparisons.
 
 
 ## Minute pressure dispatch and blocked-action handoff (October 20)

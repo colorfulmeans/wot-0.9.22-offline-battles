@@ -7,9 +7,6 @@ import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
 import unittest
-import json
-import math
-from pathlib import Path
 from unittest import mock
 
 import bot_tactics_navigation as nav
@@ -39,14 +36,14 @@ class NavigationDataTests(unittest.TestCase):
         self.assertEqual(1.2,nav.danger_parameters(data)['water_depth'])
         self.assertEqual(before,data)
 
-    def test_local_safe_cell_replaces_parent_hazard_but_unknown_cannot_hide_it(self):
+    def test_local_sample_replaces_parent_hazard_with_or_without_height(self):
         data=graph();data['hazards'][12]=1
         patch=dict(width=3,height=3,origin=[7.,7.],cell_size=1.,
             heights_mm=[0]*9,links=[0]*9,hazards=[0]*9)
         data['local_meshes']=[patch]
         self.assertEqual(0,nav.hazard_at(data,(8.,8.)))
         patch['heights_mm'][4]=None
-        self.assertEqual(1,nav.hazard_at(data,(8.,8.)))
+        self.assertEqual(0,nav.hazard_at(data,(8.,8.)))
         patch['hazards'][4]=2
         self.assertEqual(2,nav.hazard_at(data,(8.,8.)))
 
@@ -87,45 +84,6 @@ class NavigationDataTests(unittest.TestCase):
             point_for=lambda c,y:(c[0]*4.,y,c[1]*4.))
         self.assertFalse(nav.connection(grid,{},(0,0),(12,4))['connected'])
 
-    def test_complete_receipts_reach_the_collected_launcher_log(self):
-        data=storage.graph_data('04_himmelsdorf');profile=storage.contract.empty()
-        profile['maps'][data['map']]=dict(routes=[dict(id='local',points=[[-38,158,0],[10,152,0]])],positions=[])
-        before=copy.deepcopy(profile)
-        with tempfile.TemporaryDirectory() as directory:
-            target=Path(directory)/'launcher.log'
-            result=nav.check_map(profile,data['map'],data,storage.contract,
-                receipt=lambda value:nav.persist_receipt(value,target))
-            evidence=json.loads(target.read_text().split('EDITOR NAVIGATION CHECK ',1)[1])
-            self.assertEqual(9,len(evidence['local_meshes']))
-            row=next(r for r in evidence['connections'] if r['route']=='local')
-            self.assertTrue(row['connected']);self.assertGreater(row['path_nodes'],1)
-            self.assertEqual([-38,158],row['start']);self.assertEqual([10,152],row['end'])
-            self.assertEqual('baked_route_connected',next(r[1] for r in result if r[0]=='local'))
-        self.assertEqual(before,profile)
-
-    def test_missing_real_start_is_not_hidden_by_nearby_valid_cell(self):
-        data=storage.graph_data('31_airfield')
-        issues=nav.route_issues(data,[[-333.01,-195.16,0],[-325.287,-53.595,0]],
-                                storage.contract.MAPS['31_airfield']['bounds'])
-        node=next(i for i in issues if i['status']=='navigation_node_issue' and i['nodes']==[1])
-        self.assertEqual('missing_ground',node['reason'])
-        self.assertEqual([[-333.01,-195.16]],node['points'])
-
-    def test_segment_reports_interior_holes_and_exact_node_pair(self):
-        data=graph();data['heights_mm'][12]=None
-        issues=nav.route_issues(data,[[0.,8.,0],[16.,8.,0]],(0,0,16,16))
-        self.assertEqual(1,len(issues))
-        self.assertEqual([1,2],issues[0]['nodes'])
-        self.assertEqual('missing_ground',issues[0]['reason'])
-        self.assertEqual(1,issues[0]['cell_count'])
-        self.assertEqual([[8.,8.]],issues[0]['cells'])
-
-    def test_directed_link_is_checked_in_travel_direction(self):
-        data=graph();data['links'][10]=255 & ~1
-        self.assertEqual('navigation_link_missing',nav.route_issues(
-            data,[[0.,8.,0],[16.,8.,0]],(0,0,16,16))[0]['reason'])
-        self.assertEqual([],nav.route_issues(data,[[16.,8.,0],[0.,8.,0]],(0,0,16,16)))
-
     @unittest.skipUnless(HAS_PIL, 'requires Pillow')
     def test_display_distinguishes_height_links_and_hazard_with_north_up(self):
         data=graph();data['heights_mm'][20]=None;data['hazards'][0]=4;data['links'][24]=0
@@ -133,25 +91,6 @@ class NavigationDataTests(unittest.TestCase):
         for pixel,key in (((1,1),'missing_ground'),((1,13),'navigation_hazard'),
                           ((13,1),'no_navigation_links'),((7,7),'available')):
             self.assertEqual(nav.COLORS[key][1],image.getpixel(pixel))
-
-    def test_default_routes_and_class_overrides_checked_without_mutation(self):
-        data=storage.graph_data('31_airfield');profile=storage.contract.empty()
-        first=data['routes']['1'][0]
-        profile['maps']['31_airfield']=dict(default_routes=[dict(id=first['id'],team=1,
-            class_tag='heavyTank',points=[list(p) for p in first['waypoints']])],routes=[],positions=[])
-        before=copy.deepcopy((profile,data))
-        result=nav.check_map(profile,'31_airfield',data,storage.contract)
-        identities=[r[0] for r in result]
-        self.assertIn('1:'+first['id'],identities)
-        self.assertIn('1:class_ht_'+first['id'],identities)
-        self.assertEqual(before,(profile,data))
-
-    def test_outside_node_does_not_walk_an_unbounded_segment(self):
-        with mock.patch.object(nav,'segment_cells',side_effect=AssertionError('unbounded walk')):
-            issues=nav.route_issues(graph(),[[0.,0.,0],[100000.,0.,0]],(0,0,16,16))
-        self.assertEqual([2],issues[0]['nodes'])
-        self.assertEqual('outside_bounds',issues[0]['reason'])
-
 
 @unittest.skipUnless(HAS_PIL and (os.name == 'nt' or os.environ.get('DISPLAY')),
                      'requires Pillow and Tk display')
@@ -200,8 +139,10 @@ class NavigationUITests(unittest.TestCase):
         self.assertTrue(all(len(p)==3 and p[2]==0 for r in saved if r.get('class_tag','all')=='all' for p in r['points']))
         e.route_class_var.set('all');e.change_route_class();e.items.selection_set('builtin:'+identity);e.select_item()
         e.reset_builtin()
+        # The common reset restores the Default's own AT-SPG row of this route.
         scoped=next(r for r in e.entry()['default_routes'] if r.get('class_tag')=='AT-SPG' and r['team']==1)
-        self.assertEqual([p[:2] for p in e._selected()['points']],[p[:2] for p in scoped['points']])
+        self.assertEqual(next(r for r in e.baseline_entry['default_routes'] if r['id']==identity and
+                              r.get('class_tag')=='AT-SPG' and r['team']==1),scoped)
         self.assertFalse(any(place[2]==45 for p in scoped['points'] for place in ui.contract.waiting_positions(p)))
     def test_wait_clearance_ring_heading_save_and_auto_reset(self):
         e=self.editor;e.route_class_var.set('AT-SPG');e.change_route_class()
@@ -242,9 +183,6 @@ class NavigationUITests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         patcher=mock.patch.object(ui.messagebox,'showerror',side_effect=lambda *a,**kw: (_ for _ in ()).throw(AssertionError(str(a))))
         patcher.start();self.addCleanup(patcher.stop)
-        # Exercise the historical source-graph fixture independently of the adopted baseline.
-        patcher=mock.patch.object(storage.contract,'default_map',return_value={})
-        patcher.start();self.addCleanup(patcher.stop)
         storage.Store(self.temp.name).save(storage.contract.empty('Editable fixture'),apply=True)
         self.root=tk.Tk();self.root.withdraw();self.addCleanup(self.root.destroy)
         self.editor=ui.BotTacticsEditor(self.root,store=storage.Store(self.temp.name),language='zh')
@@ -255,10 +193,10 @@ class NavigationUITests(unittest.TestCase):
         e=self.editor;e.route_class_var.set('SPG');e.change_route_class()
         key=next(k for k in e.items.get_children() if k.startswith('builtin_positions:'))
         e.items.selection_set(key);e.select_item();identity=e._selected()['id']
-        routes=copy.deepcopy(e.graph_cache[e.map_name]['routes'])
+        routes=storage.contract.effective_default_routes(e.document,e.map_name)
         with mock.patch.object(ui.messagebox,'askyesno',return_value=True):e.delete_item()
         self.assertFalse(e.items.exists(key));self.assertIn(identity,e.entry()['deleted_positions'])
-        self.assertEqual(routes,e.graph_cache[e.map_name]['routes'])
+        self.assertEqual(routes,storage.contract.effective_default_routes(e.document,e.map_name))
         e.save(True);saved=e.store.active();self.assertIn(identity,saved['maps'][e.map_name]['deleted_positions'])
         e._load_map();e.route_class_var.set('total');e.change_route_class()
         self.assertFalse(e.items.exists(key))
@@ -455,12 +393,45 @@ class NavigationUITests(unittest.TestCase):
         self.assertEqual(7,own['priority']);self.assertTrue(len(own['points'][1])==3 or own['points'][1][3]!=-1.)
         e.redo();e.reset_builtin()
         own=next(r for r in e.entry()['default_routes'] if r['team']==1 and r.get('class_tag')=='heavyTank')
-        original=next(r for r in e.graph_cache[e.map_name]['routes']['1'] if r['id']==identity)['waypoints']
+        original=next(r for r in e.baseline_sources['1'] if r['id']==identity)['waypoints']
         self.assertEqual([list(p[:2])+[0] for p in original],own['points']);self.assertEqual(7,own['priority'])
         self.assertEqual(other_before,next(r for r in e.entry()['default_routes'] if r['team']==2))
 
+    def test_first_class_edit_starts_from_the_default_class_row(self):
+        e=self.editor;e.map_name='07_lakeville';e._load_map()
+        e.route_class_var.set('lightTank');e.change_route_class()
+        e.selection=('builtin','west_valley');e._refresh_properties()
+        original=next(r for r in e.baseline_entry['default_routes'] if r['team']==1 and
+                      r['id']=='west_valley' and r.get('class_tag')=='lightTank')
+        priority=(original['priority']+1)%10
+        e.item_vars['route_priority'].set(str(priority));self.assertTrue(e.update_properties())
+        stored=next(r for r in e.entry()['default_routes'] if r['team']==1 and
+                    r['id']=='west_valley' and r.get('class_tag')=='lightTank')
+        # The Default row keeps its own name, tier and geometry.
+        self.assertEqual(dict(original,priority=priority),stored)
+
+    def test_common_edit_reaches_every_default_class_row_of_the_route(self):
+        # Every Fjord class has its own Default row of each route.
+        e=self.editor;e.map_name='33_fjord';e._load_map()
+        e.route_class_var.set('all');e.change_route_class()
+        e.items.selection_set('builtin:north_ridge');e.select_item()
+        point=e._selected()['points'][1];x,y=e.view.screen(point)
+        e.press(SimpleNamespace(x=x,y=y,state=0));e.motion(SimpleNamespace(x=x+12,y=y));e.release(None)
+        shared=[p[:2] for p in e._selected()['points']];self.assertNotEqual(point[:2],shared[1])
+        for tag in ('lightTank','mediumTank','heavyTank','AT-SPG'):
+            e.route_class_var.set(tag);e.change_route_class();e.selection=('builtin','north_ridge');e._refresh_properties()
+            self.assertEqual(shared,[p[:2] for p in e._selected()['points']],tag)
+        battle=storage.contract.for_round(storage.contract.canonical(e.document),'33_fjord')
+        rows=[r for r in battle['maps']['33_fjord']['default_routes'] if r['team']==1 and r['id']=='north_ridge']
+        self.assertEqual(5,len(rows))
+        canonical=[[round(v,4) for v in p] for p in shared]
+        for row in rows:self.assertEqual(canonical,[p[:2] for p in row['points']],row.get('class_tag','all'))
+
     def test_wait_nodes_grow_while_editing_and_remain_visible_unselected(self):
-        e=self.editor;e.route_class_var.set('all');e.change_route_class()
+        # Airfield's medium and heavy tanks follow the common north route, so
+        # the Total view draws its wait nodes.
+        e=self.editor;e.map_name='31_airfield';e._load_map()
+        e.route_class_var.set('all');e.change_route_class()
         key=next(k for k in e.items.get_children() if k.startswith('builtin:'))
         e.items.selection_set(key);e.select_item();points=e._editable_points()
         points[0][3:]=[0.,[list(points[0][:2])+[60.]]];points[1][3:]=[0.,[list(points[1][:2])+[-1.]]];points[2][3:]=[0.]

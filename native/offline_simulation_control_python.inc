@@ -41,207 +41,18 @@ std::vector<ActorKey> keys(PyObject *value) {
     result.push_back(key(items(value)[i]));
   return result;
 }
+// Sight is the visibility frontier's binding (battle_visibility.Frontier.bind).
 SightProbe sight(const std::shared_ptr<SimulationContext> &context,
                  PyObject *dispatcher) {
-  if (sequence(dispatcher)) {
-    require_sequence(dispatcher, 8, true);
-    return [context, dispatcher](const SightRequest &request) {
-      if (context->closed)
-        throw Unsupported();
-      auto reply = visibility_control_sight(dispatcher, request);
-      if (context->closed)
-        throw Unsupported();
-      return reply;
-    };
-  }
+  require_sequence(dispatcher, 8, true);
   return [context, dispatcher](const SightRequest &request) {
-    NativeProfilePhase bridge(NativePhase::Pack);
     if (context->closed)
       throw Unsupported();
-    OwnedTuple args(6);
-    args.set(0, key(request.observer));
-    args.set(1, key(request.target));
-    args.set(2, float_new(request.now));
-    args.set(3, integer_result(request.fire_sequence));
-    const auto &d = request.detection;
-    double values[] = {d.distance,   d.view,           d.camo_moving,
-                       d.camo_still, double(d.moving), double(d.fired),
-                       d.additive,   d.multiplier,     d.shot_factor};
-    args.set(4, world_numbers(values, 9));
-    args.set(5, int_new(0));
-    WorldObject arguments(args.release());
-    WorldObject output(profiled_object_call(NativeCallback::ControlSight, "control.sight", 0, 1, dispatcher, arguments.get()));
-    bridge.input();
+    auto reply = visibility_control_sight(dispatcher, request);
     if (context->closed)
       throw Unsupported();
-    require_sequence(output.get(), 5, true);
-    auto row = items(output.get());
-    const int status = index_value(row[0]);
-    if (status < 0 || status > 3)
-      throw Unsupported();
-    SightReply reply;
-    reply.status = static_cast<QueryStatus>(status);
-    reply.has_detection = index_value(row[1]) != 0;
-    reply.detected = index_value(row[2]) != 0;
-    reply.foliage = finite_number(row[3]);
-    reply.sampled_at = finite_number(row[4]);
     return reply;
   };
-}
-DriverBody body(PyObject *value) {
-  require_sequence(value, 4, true);
-  auto row = items(value);
-  DriverBody result;
-  result.id = identity(row[0]);
-  world_array(row[1], result.position.data(), 3);
-  world_array(row[2], result.velocity.data(), 3);
-  double n[8];
-  world_array(row[3], n, 8);
-  result.team = static_cast<int>(n[0]);
-  result.alive = n[1] != 0.;
-  result.yaw = n[2];
-  result.half_length = n[3];
-  result.half_width = n[4];
-  result.has_shape = n[5] != 0.;
-  result.lower_y = n[6];
-  result.upper_y = n[7];
-  return result;
-}
-std::vector<DriverBody> bodies(PyObject *value) {
-  require_sequence(value, 0);
-  std::vector<DriverBody> result;
-  for (Py_ssize_t i = 0; i < size(value); ++i)
-    result.push_back(body(items(value)[i]));
-  return result;
-}
-DriveCommand command(PyObject *value) {
-  require_sequence(value, 7, true);
-  auto row = items(value);
-  DriveCommand result;
-  result.throttle = finite_number(row[0]);
-  result.turn = finite_number(row[1]);
-  result.target_yaw = finite_number(row[2]);
-  int recovery = index_value(row[3]);
-  int traffic = index_value(row[4]);
-  if (recovery < 0 || recovery > 5 || traffic < 0 || traffic > 3)
-    throw Unsupported();
-  result.recovery = static_cast<RecoveryMode>(recovery);
-  result.traffic = static_cast<TrafficMode>(traffic);
-  result.has_reverse_blocker = index_value(row[5]) != 0;
-  result.reverse_blocker = identity(row[6]);
-  return result;
-}
-PyObject *command(const DriveCommand &value) {
-  OwnedTuple row(7);
-  row.set(0, float_new(value.throttle));
-  row.set(1, float_new(value.turn));
-  row.set(2, float_new(value.target_yaw));
-  row.set(3, int_new(static_cast<int>(value.recovery)));
-  row.set(4, int_new(static_cast<int>(value.traffic)));
-  row.set(5, int_new(value.has_reverse_blocker));
-  row.set(6, integer_result(value.reverse_blocker));
-  return row.release();
-}
-bool probe(const std::shared_ptr<SimulationContext> &context,
-           PyObject *dispatcher, int opcode, double yaw, double distance) {
-  NativeProfilePhase bridge(NativePhase::Pack);
-  if (context->closed)
-    throw Unsupported();
-  OwnedTuple args(3);
-  args.set(0, int_new(opcode));
-  args.set(1, float_new(yaw));
-  args.set(2, float_new(distance));
-  WorldObject arguments(args.release());
-  WorldObject result(profiled_object_call(NativeCallback::ControlDriver, "control.driver", opcode, 1, dispatcher, arguments.get()));
-  bridge.input();
-  if (context->closed)
-    throw Unsupported();
-  return index_value(result.get()) != 0;
-}
-PyObject *state(const DriverState &s) {
-  double n[] = {double(s.recovery_count),
-                s.stuck_time,
-                s.recovery_time,
-                s.recovery_side,
-                s.steering_yaw,
-                s.steering_age,
-                s.plan_age,
-                s.clock,
-                s.escape_side,
-                s.escape_until,
-                s.desired_yaw,
-                s.progress_yaw,
-                s.best_heading_error,
-                s.traffic_wait_time,
-                s.last_step,
-                s.last_clear_yaw};
-  unsigned flags =
-      unsigned(s.has_steering) | (unsigned(s.avoiding) << 1) |
-      (unsigned(s.has_desired) << 2) | (unsigned(s.has_progress) << 3) |
-      (unsigned(s.has_last_clear) << 4) | (unsigned(s.traffic_waiting) << 5) |
-      (unsigned(s.braking) << 6) | (unsigned(s.has_heading_error) << 7) |
-      (unsigned(s.has_traffic_wait) << 8) | (unsigned(s.coasting) << 9);
-  OwnedTuple row(7), failed(s.failed_yaws.size());
-  size_t i = 0;
-  for (const auto &entry : s.failed_yaws) {
-    OwnedTuple f(2);
-    f.set(0, int_new(entry.first));
-    f.set(1, float_new(entry.second));
-    failed.set(i++, f.release());
-  }
-  row.set(0, int_new(s.slot));
-  row.set(1, world_numbers(s.last_position.data(), 3));
-  row.set(2, world_numbers(n, 16));
-  row.set(3, int_new(flags));
-  row.set(4, failed.release());
-  row.set(5, world_numbers(s.braking_target.data(), 2));
-  row.set(6, world_numbers(s.coast_target.data(), 2));
-  return row.release();
-}
-DriverState state(PyObject *value) {
-  require_sequence(value, 7, true);
-  auto row = items(value);
-  DriverState s;
-  s.slot = index_value(row[0]);
-  world_array(row[1], s.last_position.data(), 3);
-  double n[16];
-  world_array(row[2], n, 16);
-  unsigned f = index_value(row[3]);
-  s.recovery_count = static_cast<int>(n[0]);
-  s.stuck_time = n[1];
-  s.recovery_time = n[2];
-  s.recovery_side = n[3];
-  s.steering_yaw = n[4];
-  s.steering_age = n[5];
-  s.plan_age = n[6];
-  s.clock = n[7];
-  s.escape_side = n[8];
-  s.escape_until = n[9];
-  s.desired_yaw = n[10];
-  s.progress_yaw = n[11];
-  s.best_heading_error = n[12];
-  s.traffic_wait_time = n[13];
-  s.last_step = n[14];
-  s.last_clear_yaw = n[15];
-  s.has_steering = f & 1;
-  s.avoiding = f & 2;
-  s.has_desired = f & 4;
-  s.has_progress = f & 8;
-  s.has_last_clear = f & 16;
-  s.traffic_waiting = f & 32;
-  s.braking = f & 64;
-  s.has_heading_error = f & 128;
-  s.has_traffic_wait = f & 256;
-  s.coasting = f & 512;
-  require_sequence(row[4], 0);
-  for (Py_ssize_t i = 0; i < size(row[4]); ++i) {
-    auto pair = items(row[4])[i];
-    require_sequence(pair, 2, true);
-    s.failed_yaws[index_value(items(pair)[0])] = finite_number(items(pair)[1]);
-  }
-  world_array(row[5], s.braking_target.data(), 2);
-  world_array(row[6], s.coast_target.data(), 2);
-  return s;
 }
 } // namespace sim_control_bridge
 #define CONTROL_CATCH                                                          \
@@ -249,7 +60,7 @@ DriverState state(PyObject *value) {
     return 0;                                                                  \
   }                                                                            \
   catch (...) { profile.fail();                                                \
-    return fallback();                                                         \
+    return rejected();                                                         \
   }
 PyObject *WOT_CDECL sim_control_configure(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_control_configure);
@@ -265,35 +76,33 @@ PyObject *WOT_CDECL sim_control_configure(PyObject *, PyObject *args) {
       offline_simulation::control::ActorConfig c;
       c.key = sim_control_bridge::key(items(row)[0]);
       c.python_hash = identity(items(row)[1]);
-      double n[19] = {};
+      double n[17] = {};
       auto config = items(row)[2];
       require_sequence(config, 0);
-      if (size(config) != 18 && size(config) != 19)
+      if (size(config) != 16 && size(config) != 17)
         throw Unsupported();
       world_array(config, n, size(config));
       c.team = int(n[0]);
       c.slot = int(n[1]);
-      c.half_length = n[2];
-      c.half_width = n[3];
-      c.view_moving = n[4];
-      c.view_still = n[5];
-      c.view_delay = n[6];
-      c.camo_still = n[7];
-      c.camo_moving = n[8];
-      c.camo_add = n[9];
-      c.camo_net_add = n[10];
-      c.camo_multiplier = n[11];
-      c.camo_net_multiplier = n[12];
-      c.camo_shot = n[13];
-      c.camo_net_delay = n[14];
-      c.radio = n[15];
-      c.relay = n[16];
-      if (n[17] != 0. && (n[17] < 10. || n[17] > 14.))
+      c.view_moving = n[2];
+      c.view_still = n[3];
+      c.view_delay = n[4];
+      c.camo_still = n[5];
+      c.camo_moving = n[6];
+      c.camo_add = n[7];
+      c.camo_net_add = n[8];
+      c.camo_multiplier = n[9];
+      c.camo_net_multiplier = n[10];
+      c.camo_shot = n[11];
+      c.camo_net_delay = n[12];
+      c.radio = n[13];
+      c.relay = n[14];
+      if (n[15] != 0. && (n[15] < 10. || n[15] > 14.))
         throw Unsupported();
-      c.designated_duration = n[17] == 0. ? 12. : n[17];
-      if (n[18] != 0. && (n[18] < 2. || n[18] > 5.))
+      c.designated_duration = n[15] == 0. ? 12. : n[15];
+      if (n[16] != 0. && (n[16] < 2. || n[16] > 5.))
         throw Unsupported();
-      c.last_effort_duration = n[18] == 0. ? 2. : n[18];
+      c.last_effort_duration = n[16] == 0. ? 2. : n[16];
       result.push_back(c);
     }
     profile.run(&offline_simulation::control::Store::configure, &context->control, result);
@@ -335,7 +144,7 @@ PyObject *WOT_CDECL sim_control_update(PyObject *, PyObject *args) {
 PyObject *WOT_CDECL sim_control_begin(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_control_begin);
   try {
-    require_sequence(args, 7, true);
+    require_sequence(args, 6, true);
     auto v = items(args);
     auto context = simulation_context(identity(v[0]));
     double time = finite_number(v[2]);
@@ -345,8 +154,7 @@ PyObject *WOT_CDECL sim_control_begin(PyObject *, PyObject *args) {
         context->round, context->generation, identity(v[1]),
         static_cast<std::int64_t>(time * 1000000.)};
     profile.run(&offline_simulation::control::Store::begin, &context->control, token, sim_control_bridge::keys(v[3]),
-                           index_value(v[4]), index_value(v[5]) != 0,
-                           index_value(v[6]) != 0, time);
+                           index_value(v[4]), index_value(v[5]) != 0, time);
     return int_new(1);
   }
   CONTROL_CATCH
@@ -369,7 +177,7 @@ PyObject *WOT_CDECL sim_control_contacts(PyObject *, PyObject *args) {
                          (int(c.fresh) << 2)));
       row.set(2, float_new(c.remaining));
       row.set(3, float_new(c.sampled_at));
-      row.set(4, c.has_pose ? sim_control_bridge::pose(c.pose) : fallback());
+      row.set(4, c.has_pose ? sim_control_bridge::pose(c.pose) : rejected());
       result.set(i, row.release());
     }
     return result.release();
@@ -476,26 +284,6 @@ PyObject *WOT_CDECL sim_control_observations(PyObject *, PyObject *args) {
   }
   CONTROL_CATCH
 }
-PyObject *WOT_CDECL sim_control_team_contacts(PyObject *, PyObject *args) {
-    NATIVE_PROFILE_ENTRY(sim_control_team_contacts);
-  try {
-    require_sequence(args, 1, true);
-    auto context = simulation_context(identity(items(args)[0]));
-    auto rows = profile.run(&offline_simulation::control::Store::team_contacts, &context->control);
-    OwnedTuple result(rows.size());
-    for (size_t i = 0; i < rows.size(); ++i) {
-      const auto &o = rows[i];
-      OwnedTuple row(4);
-      row.set(0, int_new(o.team));
-      row.set(1, sim_control_bridge::key(o.target));
-      row.set(2, float_new(o.remaining));
-      row.set(3, sim_control_bridge::pose(o.pose));
-      result.set(i, row.release());
-    }
-    return result.release();
-  }
-  CONTROL_CATCH
-}
 PyObject *WOT_CDECL sim_control_finish(PyObject *, PyObject *args) {
     NATIVE_PROFILE_ENTRY(sim_control_finish);
   try {
@@ -514,191 +302,6 @@ PyObject *WOT_CDECL sim_control_forget(PyObject *, PyObject *args) {
     profile.run(&offline_simulation::control::Store::forget, &context->control,
                 sim_control_bridge::key(items(args)[1]));
     return int_new(1);
-  }
-  CONTROL_CATCH
-}
-PyObject *WOT_CDECL sim_control_drive(PyObject *, PyObject *args) {
-    NATIVE_PROFILE_ENTRY(sim_control_drive);
-  try {
-    require_sequence(args, 4, true);
-    auto v = items(args);
-    auto context = simulation_context(identity(v[0]));
-    require_sequence(v[1], 4, true);
-    auto row = items(v[1]);
-    offline_simulation::control::DriverInput in;
-    in.id = identity(row[0]);
-    world_array(row[1], in.position.data(), 3);
-    world_array(row[2], in.target.data(), 3);
-    double n[14];
-    require_sequence(row[3], 14, true);
-    for (size_t i = 0; i < 14; ++i) {
-      if (i == 9) {
-        // The coast integrator returns +inf when a slope prevents stopping.
-        // Only this distance has an unbounded physical meaning.
-        n[i] = number(items(row[3])[i]);
-        if (std::isnan(n[i]) || n[i] == -std::numeric_limits<double>::infinity())
-          throw Unsupported();
-      } else {
-        n[i] = finite_number(items(row[3])[i]);
-      }
-    }
-    in.slot = int(n[0]);
-    in.yaw = n[1];
-    in.speed = n[2];
-    in.dt = n[3];
-    in.half_length = n[4];
-    in.half_width = n[5];
-    in.movement_intent = n[6] != 0.;
-    in.stop_at_target = n[7] != 0.;
-    in.has_stopping_distance = n[8] != 0.;
-    in.stopping_distance = n[9];
-    in.decision_horizon = n[10];
-    in.braking_key = {n[11], n[12]};
-    in.turn_speed_limit = n[13];
-    auto peers = sim_control_bridge::bodies(v[2]);
-    auto clear = [&](double yaw, double distance) {
-      return sim_control_bridge::probe(context, v[3], 0, yaw, distance);
-    };
-    auto pose = [&](double yaw) {
-      return sim_control_bridge::probe(context, v[3], 1, yaw, -1.);
-    };
-    auto command = profile.run(&offline_simulation::control::Store::drive, &context->control, in, peers, clear, pose);
-    OwnedTuple output(2);
-    output.set(0, sim_control_bridge::command(command));
-    output.set(1, sim_control_bridge::state(
-                      context->control.driver(in.id, in.slot, in.position)));
-    return output.release();
-  }
-  CONTROL_CATCH
-}
-PyObject *WOT_CDECL sim_control_driver_event(PyObject *, PyObject *args) {
-    NATIVE_PROFILE_ENTRY(sim_control_driver_event);
-  try {
-    require_sequence(args, 5, true);
-    auto v = items(args);
-    auto context = simulation_context(identity(v[0]));
-    auto id = identity(v[1]);
-    int event = index_value(v[2]);
-    profile.opcode(event);
-    double value = finite_number(v[3]), extra = finite_number(v[4]);
-    if (event == 0)
-      profile.run(&offline_simulation::control::Store::remember_failure, &context->control, id, value, extra);
-    else if (event == 1)
-      profile.run(&offline_simulation::control::Store::wait_for_traffic, &context->control, id, value);
-    else if (event == 2) {
-      profile.run(&offline_simulation::control::Store::forget_driver, &context->control, id);
-      return int_new(1);
-    } else if (event == 3) {
-      profile.run(&offline_simulation::control::Store::forget_traffic, &context->control, id);
-      return int_new(1);
-    } else
-      throw Unsupported();
-    auto it = context->control.drivers().find(id);
-    return it == context->control.drivers().end()
-               ? fallback()
-               : sim_control_bridge::state(it->second);
-  }
-  CONTROL_CATCH
-}
-PyObject *WOT_CDECL sim_control_driver_restore(PyObject *, PyObject *args) {
-    NATIVE_PROFILE_ENTRY(sim_control_driver_restore);
-  try {
-    require_sequence(args, 3, true);
-    auto v = items(args);
-    auto context = simulation_context(identity(v[0]));
-    auto state = sim_control_bridge::state(v[2]);
-    const auto id = identity(v[1]);
-    profile.run([&] { context->control.driver(id, state.slot, state.last_position) = state; });
-    return int_new(1);
-  }
-  CONTROL_CATCH
-}
-PyObject *WOT_CDECL sim_control_traffic(PyObject *, PyObject *args) {
-    NATIVE_PROFILE_ENTRY(sim_control_traffic);
-  try {
-    require_sequence(args, 7, true);
-    auto v = items(args);
-    auto context = simulation_context(identity(v[0]));
-    auto body = sim_control_bridge::body(v[1]);
-    auto command = sim_control_bridge::command(v[2]);
-    auto peers = sim_control_bridge::bodies(v[3]);
-    double now = finite_number(v[4]);
-    bool route = index_value(v[5]) != 0;
-    auto clear = [&](double yaw, double distance) {
-      return sim_control_bridge::probe(context, v[6], 0, yaw, distance);
-    };
-    return sim_control_bridge::command(profile.run(&offline_simulation::control::Store::adjust_traffic, &context->control,
-        body.id, body, command, peers, now, route, clear));
-  }
-  CONTROL_CATCH
-}
-PyObject *WOT_CDECL sim_control_traffic_state(PyObject *, PyObject *args) {
-    NATIVE_PROFILE_ENTRY(sim_control_traffic_state);
-  try {
-    require_sequence(args, 2, true);
-    auto v = items(args);
-    auto context = simulation_context(identity(v[0]));
-    if (v[1] != none_object) {
-      require_sequence(v[1], 2, true);
-      auto rows = items(v[1]);
-      require_sequence(rows[0], 0);
-      require_sequence(rows[1], 0);
-      std::map<std::pair<std::int64_t, std::int64_t>,
-               offline_simulation::control::TrafficLease>
-          pairs;
-      std::map<std::int64_t, double> held;
-      for (Py_ssize_t i = 0; i < size(rows[0]); ++i) {
-        auto r = items(rows[0])[i];
-        require_sequence(r, 3, true);
-        auto fields = items(r);
-        double n[10];
-        world_array(fields[2], n, 10);
-        offline_simulation::control::TrafficLease l;
-        l.head_on = n[0] != 0.;
-        l.axis = {n[1], n[2]};
-        l.targets = {n[3], n[4]};
-        l.winner = static_cast<std::int64_t>(n[5]);
-        l.clear_after = n[6];
-        l.until = n[7];
-        l.blocked_until = n[8];
-        l.has_blocked_until = n[9] != 0.;
-        pairs[{identity(fields[0]), identity(fields[1])}] = l;
-      }
-      for (Py_ssize_t i = 0; i < size(rows[1]); ++i) {
-        auto r = items(rows[1])[i];
-        require_sequence(r, 2, true);
-        held[identity(items(r)[0])] = finite_number(items(r)[1]);
-      }
-      profile.run(&offline_simulation::control::Store::restore_traffic, &context->control, pairs, held);
-      return int_new(1);
-    }
-    profile.output();
-    OwnedTuple result(2), pairs(context->control.traffic().size()),
-        held(context->control.held().size());
-    size_t i = 0;
-    for (const auto &entry : context->control.traffic()) {
-      const auto &l = entry.second;
-      double n[] = {double(l.head_on), l.axis[0],
-                    l.axis[1],         l.targets[0],
-                    l.targets[1],      double(l.winner),
-                    l.clear_after,     l.until,
-                    l.blocked_until,   double(l.has_blocked_until)};
-      OwnedTuple row(3);
-      row.set(0, integer_result(entry.first.first));
-      row.set(1, integer_result(entry.first.second));
-      row.set(2, world_numbers(n, 10));
-      pairs.set(i++, row.release());
-    }
-    i = 0;
-    for (const auto &entry : context->control.held()) {
-      OwnedTuple row(2);
-      row.set(0, integer_result(entry.first));
-      row.set(1, float_new(entry.second));
-      held.set(i++, row.release());
-    }
-    result.set(0, pairs.release());
-    result.set(1, held.release());
-    return result.release();
   }
   CONTROL_CATCH
 }
@@ -790,7 +393,7 @@ PyObject *snapshot(const PerceptionSnapshot &s) {
   for (const auto &s : s.observer_slots) {
     OwnedTuple row(4);
     row.set(0, int_new(s.state));
-    row.set(1, s.state == 1 ? key(s.key) : fallback());
+    row.set(1, s.state == 1 ? key(s.key) : rejected());
     row.set(2, float_new(static_cast<double>(s.hash >> 32)));
     row.set(3, float_new(static_cast<double>(s.hash & 0xffffffffULL)));
     slots.set(i++, row.release());
@@ -958,7 +561,7 @@ PyObject *WOT_CDECL sim_control_radio(PyObject *, PyObject *args) {
     OwnedTuple row(3);
     row.set(0, float_new(c.remaining));
     row.set(1, int_new(c.fresh));
-    row.set(2, c.has_pose ? sim_control_bridge::pose(c.pose) : fallback());
+    row.set(2, c.has_pose ? sim_control_bridge::pose(c.pose) : rejected());
     return row.release();
   }
   CONTROL_CATCH
@@ -1046,22 +649,10 @@ PyObject *WOT_CDECL sim_control_source_still(PyObject *, PyObject *args) {
        "Advance human direct observations."},                                  \
       {"sim_control_observations", sim_control_observations, 1,                \
        "Consume direct observation events."},                                  \
-      {"sim_control_team_contacts", sim_control_team_contacts, 1,              \
-       "Export team presentation leases."},                                    \
       {"sim_control_finish", sim_control_finish, 1,                            \
        "Carry unfinished visibility debt."},                                   \
       {"sim_control_forget", sim_control_forget, 1,                            \
-       "Forget one actor lifecycle."},                                         \
-      {"sim_control_drive", sim_control_drive, 1,                              \
-       "Advance the persistent local driver."},                                \
-      {"sim_control_driver_event", sim_control_driver_event, 1,                \
-       "Apply an explicit driver event."},                                     \
-      {"sim_control_driver_restore", sim_control_driver_restore, 1,            \
-       "Rebase driver state at authority handoff."},                           \
-      {"sim_control_traffic", sim_control_traffic, 1,                          \
-       "Advance friendly crossing leases."},                                   \
-      {"sim_control_traffic_state", sim_control_traffic_state, 1,              \
-       "Rebase crossing state at authority handoff."},
+       "Forget one actor lifecycle."},
 
 #define WOT_SIM_CONTROL_SOURCE_METHODS                                         \
   {"sim_control_source_still", sim_control_source_still, 1,                    \

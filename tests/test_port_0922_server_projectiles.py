@@ -2,7 +2,6 @@ import contextlib
 import io
 import copy
 import json
-import json
 import math
 from pathlib import Path
 import sys
@@ -11,6 +10,7 @@ import types
 import unittest
 
 import bot_state_rows
+import bot_descriptor_resolvers
 from unittest import mock
 
 
@@ -19,7 +19,7 @@ sys.path.insert(0, str(PORT_ROOT / 'server'))
 
 from lan_battle_server import (  # noqa: E402
     BattleState, CLIENT_BUILD_0922, ClientHandler,
-    MAX_LINE_BYTES, MAX_MOTION_TIME_US,
+    MAX_LINE_BYTES,
     DESTRUCTIBLE_CATALOG_V5_CAPABILITY, PREBATTLE_SECONDS,
     HUMAN_RAM_TIMELINE_CAPABILITY,
     EFFECTIVE_PARAMS_CAPABILITY,
@@ -27,7 +27,6 @@ from lan_battle_server import (  # noqa: E402
     RAM_CONTACT_LEDGER_CAPABILITY,
     MODERN_VISIBLE_MESSAGE_TYPES,
     PROJECTILE_CAPABILITY, PROJECTILE_MAX_ACTIVE,
-    PROJECTILE_MAX_ID,
     RICOCHET_CONTINUATION_CAPABILITY, SERVER_CAPABILITIES,
     Player, SimulationWorker, SIMULATION_WORKER_AUTHORITY_ID,
     SIMULATION_WORKER_CAPABILITY,
@@ -40,6 +39,9 @@ from lan_battle_server import (  # noqa: E402
 from gui.mods.offline_lan_0922 import vehicle_physics
 from effective_params_fixture import effective_params
 import lan_battle_server as lan_server_module
+import bot_tactics_fixture
+import vehicle_catalog_fixture
+from runtime_bundle_fixture import with_runtime
 
 
 class _Socket(object):
@@ -49,7 +51,7 @@ class _Socket(object):
 
 def _player(player_id, team=1, x=0.0):
     return Player(
-        player_id, _Socket(), ('127.0.0.1', player_id), team=team,
+        player_id, _Socket(), ('127.0.0.1', player_id), vehicle='ussr:R11_MS-1', team=team,
         slot=(player_id - 1) % 15, x=x, client_position=True,
         capabilities=(
             PROJECTILE_CAPABILITY, DESTRUCTIBLE_CATALOG_V5_CAPABILITY,
@@ -62,7 +64,7 @@ def _player(player_id, team=1, x=0.0):
 
 
 def _state(players=2):
-    state = BattleState(map_name='04_himmelsdorf')
+    state = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
     state.client_build = CLIENT_BUILD_0922
     state.phase = 'battle'
     state.tick = int(round(PREBATTLE_SECONDS * TICK_HZ))
@@ -534,6 +536,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
                 current['devices'].append({'name': 'engineHealth', 'hp': 80.0,
                                            'max_hp': 100.0, 'state': 'normal'})
                 target = dict(id=16, team=2, health=500, max_health=500, alive=True,
+                              vehicle='ussr:R11_MS-1',
                               critical=current, combat_revision=7,
                               combat_base_revision=4, combat_ack_seq=5)
                 state.bot_states[16] = target
@@ -733,7 +736,6 @@ class ServerProjectileLedgerTests(unittest.TestCase):
             speed=20.0))
 
         self.assertEqual(0, state._tick_player_overturn(0.1))
-        self.assertTrue(state._player_overturn_danger(1))
         self.assertEqual((0.0, 0.0, 0.0),
                          (player.forward, player.turn, player.speed))
         self.assertEqual(1, state._tick_player_overturn(29.9))
@@ -906,13 +908,16 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         bad_ram = _player_ram_contact(contact_x=True)
         bad_destructible = _player_destructible_contact(x=True)
 
-        self.assertTrue(_update_player_input(
-            state, 1, ram_contacts=[bad_ram],
-            destructible_contacts=[bad_destructible]))
+        with mock.patch.object(lan_server_module, '_server_log') as log:
+            self.assertTrue(_update_player_input(
+                state, 1, ram_contacts=[bad_ram],
+                destructible_contacts=[bad_destructible]))
         self.assertEqual(1, player.input_seq)
         self.assertEqual((1, 1), (
             player.ram_contact_seq, player.ram_contact_resolved_seq))
-        self.assertIn(1, player.ram_contact_rejections)
+        self.assertIn(
+            'RAM CONTACT rejected player=1 seq=1 reason=malformed_contact',
+            [call.args[0] for call in log.call_args_list])
         self.assertEqual((1, 1), (
             player.destructible_contact_seq,
             player.destructible_contact_resolved_seq))
@@ -1301,8 +1306,8 @@ class ServerProjectileLedgerTests(unittest.TestCase):
             event.get('source') == 'player_left'
             for event in state.pending_events))
         self.assertEqual([1], [
-            player['id']
-            for player in state.current_battle_message()['players']])
+            player.player_id for player in state.players.values()
+            if player.connected and player.participating])
         self.assertFalse(BattleState._public_player(departed)[
             'participating'])
 
@@ -1588,7 +1593,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
             identity = {
                 'id': 16 + offset, 'team': 2, 'slot': offset,
                 'name': 'Bot%d' % offset, 'vehicle': vehicle,
-                'max_health': 1000,
+                'max_health': 1000, 'fitting': bot_descriptor_resolvers.wire(vehicle),
             }
             base = {
                 'id': 16 + offset, 'health': 1000, 'alive': True,
@@ -1609,6 +1614,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         identity = {
             'id': 16, 'team': 2, 'slot': 0, 'name': 'Bot',
             'vehicle': 'sweden:S11_Strv_103B', 'max_health': 1000,
+            'fitting': bot_descriptor_resolvers.wire('sweden:S11_Strv_103B'),
         }
         base = {
             'id': 16, 'health': 1000, 'alive': True,
@@ -2258,6 +2264,8 @@ class ServerProjectileLedgerTests(unittest.TestCase):
             'yaw': 0.0, 'world_pose': True, 'profile': {},
             'reload_time': 0.0, 'reload_duration': 1.5,
             'route': {'id': 'test', 'waypoints': []},
+            'skill': 'elite', 'skill_rating': 1.0,
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1', 'elite'),
         }]
         self.assertTrue(state.update_bot_manifest(
             SIMULATION_WORKER_AUTHORITY_ID, {
@@ -2316,6 +2324,8 @@ class ServerProjectileLedgerTests(unittest.TestCase):
             'yaw': 0.0, 'world_pose': True, 'profile': {},
             'reload_time': 0.0, 'reload_duration': 1.5,
             'route': {'id': 'test', 'waypoints': []},
+            'skill': 'elite', 'skill_rating': 1.0,
+            'fitting': bot_descriptor_resolvers.wire('ussr:R11_MS-1', 'elite'),
         }]
         self.assertTrue(state.update_bot_manifest(
             SIMULATION_WORKER_AUTHORITY_ID, {
@@ -2378,7 +2388,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         self.assertGreater(state.pending_events[-1]['bot_presentation_time_us'], 200000000)
         # Follow the real server event into the visible readiness boundary.
         import test_port_0922_battle_runtime as visible
-        battle = visible.BattleRuntime(visible._runtime())
+        battle = with_runtime(visible.BattleRuntime(), visible._runtime())
         event = dict(state.pending_events[-1])
         pose_time = event['bot_presentation_time_us']
         self.assertEqual(pose_time, state._projectile_snapshot()[0]['bot_presentation_time_us'])
@@ -3942,7 +3952,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
             EFFECTIVE_PARAMS_CAPABILITY,
             RICOCHET_CONTINUATION_CAPABILITY,
         ]
-        state = BattleState(map_name='04_himmelsdorf')
+        state = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
 
         player, error = state.add_player(
             _Socket(), ('127.0.0.1', 1), {
@@ -3974,7 +3984,7 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         self.assertEqual('ricochet_continuation_v1',
                          RICOCHET_CONTINUATION_CAPABILITY)
         self.assertIn(RICOCHET_CONTINUATION_CAPABILITY, SERVER_CAPABILITIES)
-        modern = BattleState(map_name='04_himmelsdorf')
+        modern = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = modern.add_player(_Socket(), ('127.0.0.1', 1), {
             'client_build': CLIENT_BUILD_0922, 'name': 'P'})
         self.assertIsNone(player)
@@ -4017,13 +4027,16 @@ class ServerProjectileLedgerTests(unittest.TestCase):
                 PLAYER_ENVIRONMENT_CAPABILITY,
                 EFFECTIVE_PARAMS_CAPABILITY,
                 RICOCHET_CONTINUATION_CAPABILITY],
+            'vehicle': 'ussr:R11_MS-1',
             'max_health': 1000,
+            'account_key': 'P',
             'vehicle_compact_descr': 'dGVzdA==',
-            'effective_params': effective_params()})
+            'effective_params': effective_params(),
+            'marks_on_gun': 0})
         self.assertIsNotNone(player)
         self.assertIsNone(error)
 
-        wrong_build = BattleState(map_name='04_himmelsdorf')
+        wrong_build = BattleState(map_name='04_himmelsdorf', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         player, error = wrong_build.add_player(
             _Socket(), ('127.0.0.1', 1), {
                 'client_build': 'wot-0.9.22.0.1-cn-1514', 'name': 'P'})
@@ -4049,21 +4062,6 @@ class ServerProjectileLedgerTests(unittest.TestCase):
         }
         payload = (json.dumps(snapshot, separators=(',', ':')) + '\n').encode()
         self.assertLessEqual(len(payload), MAX_LINE_BYTES)
-
-    def test_current_battle_message_includes_worker_projectile_ledger(self):
-        state = _state(players=1)
-        state.phase = 'battle'
-        self.assertTrue(_launch_authority(state, _launch()))
-
-        message = state.current_battle_message()
-
-        self.assertEqual(state.authority_epoch, message['authority_epoch'])
-        self.assertEqual(state.projectile_revision,
-                         message['projectile_revision'])
-        self.assertEqual(state._projectile_snapshot(), message['projectiles'])
-        self.assertEqual('connected', message['worker_status'])
-        self.assertNotIn('authority_status', message)
-        self.assertNotIn('authority_fallback_reason', message)
 
     def test_launch_event_pitch_uses_physical_positive_up_convention(self):
         state = _state(players=1)
@@ -4168,7 +4166,7 @@ class PlayerProjectileOwnerSocketTests(unittest.TestCase):
         from gui.mods.offline_lan_0922.authority_worker import AuthorityWorkerLANClient
 
         self.state = BattleState(
-            map_name='01_karelia', max_players=2, team_size=2)
+            map_name='01_karelia', max_players=2, team1_size=2, team2_size=2, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.server = lan_server_module.ThreadedTCPServer(
             ('127.0.0.1', 0), ClientHandler)
         self.server.game_server = types.SimpleNamespace(state=self.state)
@@ -4194,6 +4192,7 @@ class PlayerProjectileOwnerSocketTests(unittest.TestCase):
             peer, welcome = connect(hello)
             self.player_peers.append(peer)
             welcomes.append(welcome)
+        self.player_peers[0].send(vehicle_catalog_fixture.message())
         self.player_peers[0].send({
             'type': 'start_battle', 'round_id': self.state.round_id})
         for peer in self.player_peers:

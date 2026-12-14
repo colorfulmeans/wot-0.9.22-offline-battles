@@ -1,8 +1,6 @@
 """Current ordinary policy, not the retired three-reserve mission fixture."""
 import copy
 import calendar
-import datetime
-import importlib
 import sys
 import types
 import unittest

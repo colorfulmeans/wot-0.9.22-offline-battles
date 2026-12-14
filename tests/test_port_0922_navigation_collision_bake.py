@@ -1,5 +1,6 @@
 """Offline geometry regressions; these do not claim native-client acceptance."""
 import copy
+import io
 import json
 import math
 import struct
@@ -7,6 +8,8 @@ import sys
 import types
 import unittest
 import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -73,12 +76,12 @@ def compiled(remaps, transforms=None, masks=None, labels=None):
 class CollisionBakeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.legacy = baker._legacy_baker()
+        cls.navgrid = baker.navgrid
 
     def obstacles(self, flags=73 << 8, records=None, data=None, vfs=None):
         records = [(t, 7) for t in WALL] if records is None else records
         return baker.compiled_navigation_obstacles(
-            data or compiled([[(7, flags)]]), vfs or VFS(records), self.legacy)
+            data or compiled([[(7, flags)]]), vfs or VFS(records), self.navgrid)
 
     def test_all_original_materials_excluded_before_raster_regardless_of_model_type(self):
         for kind in range(71, 86):
@@ -90,18 +93,54 @@ class CollisionBakeTest(unittest.TestCase):
                     self.assertEqual(2, field.collision_stats['original_surfaces_excluded'])
                     self.assertEqual(1, len(field.soft_spawn_obbs))
 
-    def test_railway_vehicle_original_surfaces_are_solid_without_hardening_signs(self):
-        for family in ('rw004_Carriage', 'rw005_locomotive', 'rw008_Semafor'):
-            with self.subTest(family=family):
-                data=compiled([[(7,73 << 8)]])
-                resource='content/Railway/'+family+'/normal/lod0/stock.primitives'
-                data.sections['BWST'][1]=resource
-                vfs=VFS([])
-                vfs.files[resource[:-len('.primitives')]+'.primitives_processed']=primitives(bsp([(t,7) for t in WALL]))
-                field=self.obstacles(data=data,vfs=vfs)
-                expected=family!='rw008_Semafor'
-                self.assertEqual(expected,field.blocked(0.,0.,0.,margin=2.15))
-                self.assertEqual(expected,bool(field.railway_obstacles.cells))
+    def test_impassable_wreck_keeps_its_original_surfaces_and_adds_its_wreck(self):
+        # The wreck lies 20 m along the item's own +x axis.
+        wreck = tuple(tuple((x + 20., y, z) for x, y, z in triangle)
+                      for triangle in WALL)
+        moved = IDENTITY[:12] + (30., 0., 0., 1.)
+        ordinary = self.obstacles(data=compiled([[(7, 73 << 8)]], [moved]))
+        self.assertFalse(ordinary.cells)
+        self.assertEqual(0, ordinary.impassable_wreck_instance_count)
+        field = baker.compiled_navigation_obstacles(
+            compiled([[(7, 73 << 8)]], [moved]), VFS([(t, 7) for t in WALL]),
+            self.navgrid, impassable_wrecks={0: wreck})
+        self.assertTrue(field.blocked(30., 0., 0., margin=2.15))
+        self.assertTrue(field.blocked(50., 0., 0., margin=2.15))
+        self.assertFalse(field.blocked(40., 0., 0., margin=2.15))
+        self.assertEqual(1, field.impassable_wreck_instance_count)
+        self.assertEqual(0, field.collision_stats['original_surfaces_excluded'])
+        self.assertEqual(4, field.collision_stats['hard_surfaces_retained'])
+        # A wreck that blocks for good is not a soft birth overlap either.
+        self.assertFalse(field.soft_spawn_obbs)
+        # Beside an ordinary hard wall, the wrecks alone are what a graph
+        # measured before they were listed lacks.
+        remaps, transforms = [[(7, 0)], [(7, 73 << 8)]], [IDENTITY, moved]
+        both = baker.compiled_navigation_obstacles(
+            compiled(remaps, transforms), VFS([(t, 7) for t in WALL]),
+            self.navgrid, impassable_wrecks={1: wreck})
+        only = baker.compiled_navigation_obstacles(
+            compiled(remaps, transforms), VFS([(t, 7) for t in WALL]),
+            self.navgrid, impassable_wrecks={1: wreck},
+            impassable_wrecks_only=True)
+        for x, blocks in ((0., (True, False)), (30., (True, True)),
+                          (50., (True, True)), (40., (False, False))):
+            self.assertEqual(blocks, (both.blocked(x, 0., 0., margin=2.15),
+                                      only.blocked(x, 0., 0., margin=2.15)), x)
+        self.assertEqual(1, only.impassable_wreck_instance_count)
+
+    def test_an_impassable_wreck_needs_a_placed_intact_collider(self):
+        wreck = {0: WALL}
+        with self.assertRaisesRegex(baker.UnsafeBakeInputError, 'not placed'):
+            baker.compiled_navigation_obstacles(
+                compiled([[(7, 73 << 8)]], masks=[0]), VFS([(t, 7) for t in WALL]),
+                self.navgrid, impassable_wrecks=wreck)
+        data = compiled([[]])
+        data.sections['BSMO']._data['models_colliders'][0].update(
+            bsp_section_name_fnv=0, bsp_material_kind_begin=0xffffffff,
+            bsp_material_kind_end=0xffffffff)
+        with self.assertRaisesRegex(baker.UnsafeBakeInputError, 'no intact collision'):
+            baker.compiled_navigation_obstacles(
+                data, VFS([]), self.navgrid, impassable_wrecks=wreck)
 
     def test_hard_and_replacement_materials_stay_in_raster(self):
         for kind in (0, 70, 86, 87, 100, 108):
@@ -250,10 +289,10 @@ class CollisionBakeTest(unittest.TestCase):
     def test_v0_material_id_ignores_padding_too(self):
         data = bsp([(WALL[0], 123)], version=0, padding=0xabcd)
         self.assertEqual([(WALL[0], 123)], baker._bsp_triangles_0922(
-            data, self.legacy, with_materials=True))
+            data, self.navgrid, with_materials=True))
         for broken in (data[:10], data[:-1]):
             with self.assertRaises(ValueError):
-                baker._bsp_triangles_0922(broken, self.legacy, with_materials=True)
+                baker._bsp_triangles_0922(broken, self.navgrid, with_materials=True)
 
     def test_disabled_nonfinite_triangle_does_not_become_an_obstacle(self):
         sentinel = ((math.nan, 0., 0.),) * 3
@@ -280,8 +319,62 @@ class CollisionBakeTest(unittest.TestCase):
         self.assertTrue(field.surface_cells)
         self.assertAlmostEqual(2., field.surface_height(0., 0.))
 
+    def test_bridge_decks_only_rasters_just_the_bridge_models(self):
+        # The navigation ground a wreck is measured against: the terrain, or
+        # a bridge deck; nothing that merely blocks.
+        deck = ((-10., 2., -10.), (10., 2., -10.), (10., 2., 10.))
+        data = compiled([[(7, 0)], [(7, 0)]])
+        data.sections['BSMO']._data['models_colliders'][1]['bsp_section_name_fnv'] = 2
+        data.sections['BWST'][1] = 'objects/bridge.primitives'
+        data.sections['BWST'][2] = 'objects/wall.primitives'
+        vfs = VFS([(t, 7) for t in WALL])
+        vfs.files['objects/bridge.primitives_processed'] = primitives(bsp([(deck, 7)]))
+        whole = baker.compiled_navigation_obstacles(data, vfs, self.navgrid)
+        self.assertTrue(whole.blocked(0., 5., 0., margin=2.15))
+        decks = baker.compiled_navigation_obstacles(
+            data, vfs, self.navgrid, bridge_decks_only=True)
+        self.assertEqual(1, decks.bridge_instance_count)
+        self.assertEqual(whole.surface_cells, decks.surface_cells)
+        self.assertFalse(decks.blocked(0., 5., 0., margin=2.15))
+        ground = baker.NavigationGround(
+            types.SimpleNamespace(height=lambda x, z: 0.), data, vfs)
+        self.assertAlmostEqual(2., ground.height(5., -5.))
+        self.assertEqual(0., ground.height(-5., 5.))
+        with self.assertRaisesRegex(ValueError, 'without impassable wrecks'):
+            baker.compiled_navigation_obstacles(
+                data, vfs, self.navgrid, impassable_wrecks={0: WALL},
+                bridge_decks_only=True)
+
+    def test_terrain_heights_sample_each_compiled_height_chunk(self):
+        def png_chunk(kind, payload):
+            return (struct.pack('>I', len(payload)) + kind + payload +
+                    struct.pack('>I', zlib.crc32(kind + payload)))
+        # A 6 x 6 terrain2/heights payload in millimetres: one inner span
+        # between the #1513 two-pixel borders.
+        rows = [[1000 * (column + row) for column in range(6)] for row in range(6)]
+        pixels = b''.join(b'\0' + struct.pack('<6i', *row) for row in rows)
+        png = (b'\x89PNG\r\n\x1a\n' +
+               png_chunk(b'IHDR', struct.pack('>IIBBBBB', 6, 6, 8, 6, 0, 0, 0)) +
+               png_chunk(b'IDAT', zlib.compress(pixels)) + png_chunk(b'IEND', b''))
+        cdata = io.BytesIO()
+        with zipfile.ZipFile(cdata, 'w') as nested:
+            nested.writestr('terrain2/heights',
+                            b'hmp\0' + struct.pack('<II', 6, 6) + bytes(24) + png)
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, 'w') as archive:
+            archive.writestr('spaces/synthetic/0000ffffo.cdata_processed',
+                             cdata.getvalue())
+        with zipfile.ZipFile(package) as archive:
+            terrain = baker.TerrainHeights(archive, 'synthetic')
+        # Chunk (0, -1) spans x 0..100 and z -100..0.
+        self.assertEqual([(0, -1)], list(terrain.chunks))
+        self.assertAlmostEqual(4., terrain.height(0., -100.))
+        self.assertAlmostEqual(5., terrain.height(50., -50.))
+        self.assertAlmostEqual(6., terrain.height(99.999, -0.001), places=3)
+        self.assertIsNone(terrain.height(150., -50.))
+
     def bake_synthetic(self, field):
-        """Exercise actual node/link/clearance/component/route construction."""
+        """Exercise actual node/link/clearance/component construction."""
         class FlatTerrain:
             chunks = {0: None}
             waters = ()
@@ -291,31 +384,28 @@ class CollisionBakeTest(unittest.TestCase):
             @staticmethod
             def water_depth(x, z, height=None):
                 return 0.
-        points = ((-18., 2., False), (18., 2., False))
-        routes = tuple(dict(id='crossing', team=team, capacity=15, risk=0.5,
-                            role_weights={'medium': 1.0}, points=points)
-                       for team in (1, 2))
         config = dict(bounds=(-24., -24., 24., 24.),
-                      bases=((-18., 2.), (18., 2.)), anchors=(), routes=routes)
-        with patch.object(self.legacy, 'MAPS', {'synthetic': config}), \
-                patch.object(self.legacy, 'Terrain', lambda *a: FlatTerrain()), \
-                patch.object(self.legacy, 'ObstacleField', lambda *a, **kw: field):
-            return self.legacy.bake_graph(None, 'synthetic')
+                      bases=((-18., 2.), (18., 2.)), anchors=())
+        graph = self.navgrid.bake_graph(
+            'synthetic', config['bounds'], config['bases'], FlatTerrain(), field)
+        self.navgrid.retain_base_component(graph, config)
+        graph['validation'] = self.navgrid.validate_graph(graph, config)
+        return graph
 
-    def test_fresh_graph_has_identical_cells_links_hazards_and_routes_with_soft_scenery(self):
+    def test_fresh_graph_has_identical_cells_links_hazards_and_validation_with_soft_scenery(self):
         empty = self.bake_synthetic(self.obstacles(records=[]))
         soft = self.bake_synthetic(self.obstacles())
         hard = self.bake_synthetic(self.obstacles(flags=0))
-        for key in ('heights_mm', 'links', 'hazards', 'routes', 'validation'):
+        for key in ('heights_mm', 'links', 'hazards', 'validation'):
             self.assertEqual(empty[key], soft[key], key)
         self.assertNotEqual(empty['heights_mm'], hard['heights_mm'])
         self.assertNotEqual(empty['links'], hard['links'])
         self.assertGreater(hard['bake']['rejected_obstacle_nodes'], 0)
         # Cold JSON round trip has the complete graph, with no engine or live repair.
         cold = json.loads(json.dumps(soft))
-        start, _ = self.legacy._nearest_node(cold, (-18., 2.))
-        goal, _ = self.legacy._nearest_node(cold, (18., 2.))
-        path, distance = self.legacy._graph_path(cold, start, goal)
+        start, _ = self.navgrid._nearest_node(cold, (-18., 2.))
+        goal, _ = self.navgrid._nearest_node(cold, (18., 2.))
+        path, distance = self.navgrid._graph_path(cold, start, goal)
         self.assertTrue(path)
         self.assertLess(distance, 42.)
 
@@ -347,9 +437,9 @@ class CollisionBakeTest(unittest.TestCase):
     def test_spawn_only_overlap_does_not_poison_route_raster(self):
         field = self.obstacles()
         self.assertFalse(baker.spawn_obstacle_obb_blocked(
-            field, 0., 0., 0., 0., 1., 2., self.legacy))
+            field, 0., 0., 0., 0., 1., 2., self.navgrid))
         self.assertTrue(baker.spawn_soft_destructible_obb_blocked(
-            field, 0., 0., 0., 0., 1., 2., self.legacy))
+            field, 0., 0., 0., 0., 1., 2., self.navgrid))
 
 
 if __name__ == '__main__':

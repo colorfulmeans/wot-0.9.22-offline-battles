@@ -1,7 +1,5 @@
 """Current launcher/service persistence, exact deltas and first-start handoff."""
-import copy
 import json
-import os
 import tempfile
 import unittest
 from unittest import mock

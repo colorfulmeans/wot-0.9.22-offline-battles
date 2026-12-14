@@ -8,7 +8,6 @@ import unittest
 from unittest import mock
 
 import test_port_0922_garage as garage_fixture
-import test_port_0922_waiting_room_ui as room_fixture
 
 
 class OfflineServicesTests(unittest.TestCase):

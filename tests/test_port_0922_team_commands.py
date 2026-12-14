@@ -8,7 +8,8 @@ sys.path.insert(0, str(ROOT / 'server'))
 
 from lan_battle_server import (
     BattleState, CLIENT_BUILD_0922, Player, PREBATTLE_SECONDS, TICK_HZ,
-    SIMULATION_WORKER_AUTHORITY_ID, TEAM_CHAT_MAX_CHARACTERS)
+    SIMULATION_WORKER_AUTHORITY_ID)
+import bot_tactics_fixture
 
 
 class _Socket(object):
@@ -34,21 +35,22 @@ class _Planner(BotPlanner):
 
 class TeamCommandTests(unittest.TestCase):
     def setUp(self):
-        self.state = BattleState(map_name='01_karelia')
+        self.state = BattleState(map_name='01_karelia', team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
         self.state.client_build = CLIENT_BUILD_0922
         self.state.phase = 'battle'
         self.state.capture_bases = {1: [(0.0, -200.0)], 2: [(0.0, 200.0)]}
         self.state.tick = int(round(PREBATTLE_SECONDS * TICK_HZ))
-        self.sender = Player(1, _Socket(), ('127.0.0.1', 1), team=1,
+        self.sender = Player(1, _Socket(), ('127.0.0.1', 1), vehicle='ussr:R11_MS-1', team=1,
                              x=0.0, z=0.0, client_position=True)
-        self.enemy = Player(2, _Socket(), ('127.0.0.1', 2), team=2,
+        self.enemy = Player(2, _Socket(), ('127.0.0.1', 2), vehicle='ussr:R11_MS-1', team=2,
                             x=200.0, z=0.0)
         self.state.players = {1: self.sender, 2: self.enemy}
         self.state.bot_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         self.state.bot_manifest_authority_id = SIMULATION_WORKER_AUTHORITY_ID
         self.state.bot_manifest = [
-            {'id': 11, 'team': 1}, {'id': 12, 'team': 1},
-            {'id': 21, 'team': 2},
+            {'id': 11, 'team': 1, 'skill_rating': 1.0},
+            {'id': 12, 'team': 1, 'skill_rating': 1.0},
+            {'id': 21, 'team': 2, 'skill_rating': 1.0},
         ]
         self.state.bot_states = {
             11: {'id': 11, 'team': 1, 'alive': True, 'x': 20.0, 'z': 0.0},
@@ -131,7 +133,7 @@ class TeamCommandTests(unittest.TestCase):
             20: {'id': 20, 'team': 1, 'alive': True, 'x': 8.0, 'z': 0.0},
         })
         self.state.bot_orders = {'revision': 1, 'orders': [
-            {'id': 20, 'combat_mode': 'under_fire_hold'},
+            {'id': 20, 'combat_mode': 'magazine_reload_hold'},
         ]}
 
         ack = self.state.submit_team_command(1, self._message('BACKTOBASE'))
@@ -176,6 +178,25 @@ class TeamCommandTests(unittest.TestCase):
 
         self.assertEqual([11, 12, 13], ack['recipient_bot_ids'])
 
+    def test_artillery_does_not_answer_attack_so_tanks_take_the_places(self):
+        for identity in self.state.bot_manifest:
+            identity['profile'] = {'class_tag': 'heavyTank'}
+        self.state.bot_manifest[0]['profile'] = {'class_tag': 'SPG'}
+        self.state.bot_manifest.extend([
+            {'id': 13, 'team': 1, 'profile': {'class_tag': 'mediumTank'}},
+            {'id': 14, 'team': 1, 'profile': {'class_tag': 'lightTank'}},
+        ])
+        self.state.bot_states.update({
+            13: {'id': 13, 'team': 1, 'alive': True, 'x': 60.0, 'z': 0.0},
+            14: {'id': 14, 'team': 1, 'alive': True, 'x': 80.0, 'z': 0.0},
+        })
+
+        help_me = self.state.submit_team_command(1, self._message('HELPME'))
+        attack = self.state.submit_team_command(1, self._message('ATTACK', sequence=2))
+
+        self.assertEqual([11, 12, 13], help_me['recipient_bot_ids'])
+        self.assertEqual([12, 13, 14], attack['recipient_bot_ids'])
+
     def test_broadcast_without_nearby_bots_falls_back_to_two_nearest_mobile_bots(self):
         self.state.bot_states[11]['x'] = 450.0
         self.state.bot_states[12]['x'] = 400.0
@@ -194,7 +215,7 @@ class TeamCommandTests(unittest.TestCase):
             17: {'id': 17, 'team': 1, 'alive': True, 'x': 360.0, 'z': 0.0},
         })
         self.state.bot_orders = {'revision': 1, 'orders': [
-            {'id': 14, 'combat_mode': 'under_fire_hold'},
+            {'id': 14, 'combat_mode': 'magazine_reload_hold'},
         ]}
         message = self._message('HELPME')
 
@@ -232,7 +253,7 @@ class TeamCommandTests(unittest.TestCase):
     def test_broadcast_preserves_emergency_orders_but_back_to_base_keeps_defenders(self):
         self.state.bot_orders = {'revision': 1, 'orders': [
             {'id': 11, 'combat_mode': 'base_defense'},
-            {'id': 12, 'combat_mode': 'under_fire_withdraw'},
+            {'id': 12, 'combat_mode': 'magazine_reload_retreat'},
         ]}
 
         attack = self.state.submit_team_command(1, self._message('ATTACK'))
@@ -346,7 +367,7 @@ class TeamCommandTests(unittest.TestCase):
         self.assertEqual('BACKTOBASE', planner.team_orders[0][0]['command'])
 
     def test_accepted_command_is_relayed_only_to_the_sender_team(self):
-        teammate = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        teammate = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         self.state.players[3] = teammate
         deliveries = {1: [], 2: [], 3: []}
         for player_id, player in self.state.players.items():
@@ -363,7 +384,7 @@ class TeamCommandTests(unittest.TestCase):
         self.assertEqual([], deliveries[2])
 
     def test_social_command_broadcasts_but_never_creates_bot_order(self):
-        teammate = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        teammate = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         self.state.players[3] = teammate
         deliveries = {1: [], 2: [], 3: []}
         for player_id, player in self.state.players.items():
@@ -385,7 +406,7 @@ class TeamCommandTests(unittest.TestCase):
     def test_cell_message_reaches_human_team_with_no_live_bot(self):
         self.state.bot_states[11]['alive'] = False
         self.state.bot_states[12]['alive'] = False
-        teammate = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        teammate = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         self.state.players[3] = teammate
         messages = []
         teammate.offer_reliable = lambda message: messages.append(message) or True
@@ -400,7 +421,7 @@ class TeamCommandTests(unittest.TestCase):
         self.assertEqual([], self.state._active_team_commands_locked())
 
     def test_human_ally_target_and_dead_sender_broadcast_without_bot_order(self):
-        teammate = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        teammate = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         self.state.players[3] = teammate
         messages = []
         teammate.offer_reliable = lambda message: messages.append(message) or True
@@ -427,7 +448,7 @@ class TeamCommandTests(unittest.TestCase):
         }
 
     def test_team_chat_is_canonical_unicode_and_idempotently_broadcast(self):
-        teammate = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        teammate = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         self.state.players[3] = teammate
         deliveries = {1: [], 2: [], 3: []}
         for player_id, player in self.state.players.items():
@@ -528,7 +549,7 @@ class TeamCommandTests(unittest.TestCase):
         self.assertEqual([], self.state._active_team_commands_locked())
 
     def test_all_stock_information_commands_relay_without_bot_orders(self):
-        teammate = Player(3, _Socket(), ('127.0.0.1', 3), team=1)
+        teammate = Player(3, _Socket(), ('127.0.0.1', 3), vehicle='ussr:R11_MS-1', team=1)
         self.state.players[3] = teammate
         deliveries = []
         teammate.offer_reliable = lambda message: deliveries.append(message) or True
@@ -586,26 +607,6 @@ class TeamCommandTests(unittest.TestCase):
         self.assertEqual('invalid_reload_time', invalid_reload['code'])
         self.assertEqual('invalid_quantity', invalid_quantity['code'])
         self.assertEqual('invalid_aim_point', invalid_aim['code'])
-
-    def test_threatened_bot_ids_are_cleaned_without_rejecting_contact(self):
-        relay = self.state.update_bot_observation(
-            SIMULATION_WORKER_AUTHORITY_ID, {
-                'type': 'bot_observation', 'round_id': self.state.round_id,
-                'contacts': [{
-                    'observing_team': 1, 'target_kind': 'human',
-                    'target_id': 2, 'target_team': 2,
-                    'visible': True, 'fresh': True, 'time_left': 10.0,
-                    'visible_by_bot_ids': [11],
-                    'visible_by_player_ids': [],
-                    'shootable_by_bot_ids': [11],
-                    'threatened_bot_ids': [11, 12, 21, 'bad', 11],
-                }], 'affordances': [],
-            })
-
-        self.assertIsInstance(relay, dict)
-        self.assertEqual(
-            [11, 12], self.state.bot_planner._contacts[1][
-                ('human', 2)]['threatened_bot_ids'])
 
 
 if __name__ == '__main__':

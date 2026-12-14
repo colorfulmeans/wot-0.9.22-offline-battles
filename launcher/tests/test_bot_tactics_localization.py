@@ -1,8 +1,6 @@
 """Display names stay separate from saved route/enum identities and main language."""
 import copy
-import json
 import os
-from pathlib import Path
 import tempfile
 import tkinter as tk
 from tkinter import ttk, filedialog
@@ -43,10 +41,9 @@ class CatalogTests(unittest.TestCase):
 
     def test_every_pinned_builtin_route_has_translated_caption(self):
         seen = set()
-        for name in storage.contract.MAPS:
-            graph = storage.graph_data(name)
-            for routes in graph['routes'].values():
-                seen.update(route['id'] for route in routes)
+        for meta in storage.contract.MAPS.values():
+            for identities in meta['route_ids'].values():
+                seen.update(identities)
         self.assertEqual(seen, set(labels.ROUTE_NAMES))
         self.assertEqual(96, len(seen))
         for key in seen:
@@ -64,15 +61,12 @@ class CatalogTests(unittest.TestCase):
 class LanguageUITests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
-        # Exercise the historical source-graph fixture independently of the adopted baseline.
-        patcher=mock.patch.object(storage.contract,'default_map',return_value={})
-        patcher.start();self.addCleanup(patcher.stop)
         storage.Store(self.temp.name).save(storage.contract.empty('Editable fixture'),apply=True)
         self.root = tk.Tk(); self.root.withdraw(); self.addCleanup(self.root.destroy)
         patch = mock.patch.object(ui_module.messagebox, 'showerror')
         self.errors = patch.start(); self.addCleanup(patch.stop)
         self.ui = ui_module.BotTacticsEditor(self.root, store=storage.Store(self.temp.name), language='zh')
-        self.ui.map_var.set(storage.MAP_LABELS['08_ruinberg']);self.ui.change_map()
+        self.ui.map_var.set(labels.map_label('08_ruinberg', 'zh'));self.ui.change_map()
         self.ui.route_class_var.set('heavyTank');self.ui.change_route_class();self.ui.symmetry_var.set(False)
         self.root.update()
 
@@ -139,7 +133,7 @@ class LanguageUITests(unittest.TestCase):
         self.ui.rule_vars['reaction_seconds'].set('1.')
         self.ui.view.zoom=2.5; self.ui.view.pan_x=25; self.ui.view.pan_y=-33
         snap=(copy.deepcopy(self.ui.document),copy.deepcopy(self.ui.original),
-              copy.deepcopy(self.ui.undo_stack),copy.deepcopy(self.ui.redo_stack),self.ui.selection)
+              copy.deepcopy(self.ui.histories),self.ui.selection)
         before_active=self.ui.store.active_path.read_bytes()
         for language in ('en','zh','en'):
             self.ui.set_language(language);self.root.update()
@@ -149,7 +143,7 @@ class LanguageUITests(unittest.TestCase):
             self.assertEqual('1.',self.ui.rule_vars['reaction_seconds'].get())
             self.assertEqual((2.5,25,-33),(self.ui.view.zoom,self.ui.view.pan_x,self.ui.view.pan_y))
             self.assertEqual(1,self.ui.book.index('current'))
-        self.assertEqual(snap,(self.ui.document,self.ui.original,self.ui.undo_stack,self.ui.redo_stack,self.ui.selection))
+        self.assertEqual(snap,(self.ui.document,self.ui.original,self.ui.histories,self.ui.selection))
         self.assertEqual(before_active,self.ui.store.active_path.read_bytes())
 
     def test_rule_table_and_preview_do_not_leak_field_keys(self):

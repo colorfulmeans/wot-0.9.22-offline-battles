@@ -92,14 +92,13 @@ class BigWorldVehicleBinding(object):
         'engineMode', 'damageStickers', 'publicStateModifiers', 'stunInfo')
 
     def __init__(self, bigworld, avatar, constants, vehicle_descr_class,
-                 encode_gun_angles, server_input=None, outfit_provider=None,
+                 encode_gun_angles, outfit_provider=None,
                  authority_entity_resolver=None):
         self._bigworld = bigworld
         self._avatar = avatar
         self._constants = constants
         self._vehicle_descr_class = vehicle_descr_class
         self._encode_gun_angles = encode_gun_angles
-        self._server_input = server_input
         self._outfit_provider = outfit_provider
         self._authority_entity_resolver = authority_entity_resolver
 
@@ -508,24 +507,6 @@ class BigWorldVehicleBinding(object):
         self._avatar.updateArena(self._constants.ARENA_UPDATE.PERIOD,
                                  zlib.compress(_pickle.dumps(payload)))
 
-    def drive_vehicle(self, entity_id, movement_dir, rotation_dir):
-        """Replay one input state through #1513's native vehicle physics.
-
-        The pinned executable's ``PyWGVehicleFilter`` method table exposes
-        ``notifyInputKeysDown`` but neither ``set`` nor ``setPosition``.  The
-        stock ``PlayerAvatar.moveVehicle`` method passes exactly these two
-        signed directions to the filter.  Reusing that boundary keeps client-
-        created remote vehicles on their native suspension, collision and
-        terrain simulation instead of guessing a non-existent pose setter.
-        """
-        entity = self._entity_or_fail(entity_id)
-        self._need(entity, 'filter')
-        vehicle_filter = entity.filter
-        self._need(vehicle_filter, 'notifyInputKeysDown')
-        movement_dir = self._signed_direction(movement_dir)
-        rotation_dir = self._signed_direction(rotation_dir)
-        vehicle_filter.notifyInputKeysDown(movement_dir, rotation_dir)
-
     def set_vehicle_pose(self, entity_id, position, rotation,
                          relax_time=None, now=None):
         """Apply one pose to the copied 0.8.2 presentation boundary.
@@ -547,8 +528,7 @@ class BigWorldVehicleBinding(object):
         """Clear one stationary remote's pose-derived motion in place."""
         entity = self._authority_entity_or_fail(entity_id)
         settle = getattr(entity, 'settle_motion', None)
-        if not (bool(getattr(entity, '_offlineLANPresentation', False) or
-                     getattr(entity, '_offlineNativeRemote', False)) and
+        if not (bool(getattr(entity, '_offlineLANPresentation', False)) and
                 callable(settle)):
             raise CapabilityError(
                 'remote vehicle has no authoritative motion settlement')
@@ -631,11 +611,6 @@ class BigWorldVehicleBinding(object):
             entity.siegeState = previous
             raise
         return previous != state
-
-    def send_vehicle_input(self, entity_id, command):
-        if self._server_input is None:
-            raise CapabilityError('server input bridge is unavailable')
-        self._server_input(entity_id, dict(command))
 
     def destroy_entity(self, entity_id):
         self._bigworld.destroyEntity(entity_id)
@@ -777,18 +752,6 @@ class BigWorldVehicleBinding(object):
             raise CapabilityError(
                 'Authority vehicle entity %s is unavailable' % entity_id)
         return entity
-
-    @staticmethod
-    def _signed_direction(value):
-        try:
-            value = float(value)
-        except (TypeError, ValueError):
-            value = 0.0
-        if value > 0.01:
-            return 1
-        if value < -0.01:
-            return -1
-        return 0
 
     def _need(self, value, name):
         if not hasattr(value, name):

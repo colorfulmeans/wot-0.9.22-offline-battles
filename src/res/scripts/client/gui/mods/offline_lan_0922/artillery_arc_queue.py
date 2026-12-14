@@ -136,10 +136,6 @@ class ArcProbeQueue(object):
             return False, None
         return True, value[1]
 
-    def is_pending(self, key, now):
-        self._purge(now)
-        return key in self.jobs or key in self.waiting
-
     def request(self, key, candidates, target_position, now):
         """Queue one caller-ordered candidate set without evicting work.
 

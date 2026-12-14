@@ -18,6 +18,7 @@ from test_port_0922_postbattle import lan_client_module as client
 from test_port_0922_postbattle import lan_server_module as server
 from gui.mods.offline_lan_0922 import personal_campaign_battle as policy
 from gui.mods.offline_lan_0922 import mission_events
+import bot_tactics_fixture
 
 
 CONDITIONS = json.loads((Path(__file__).parent /
@@ -134,7 +135,7 @@ class MT11ReceiptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = str(Path(folder) / 'receipts.json')
             state, first, second = self.state(path)
-            first.vehicle, second.vehicle = 'medium', 'enemy'
+            first.vehicle, second.vehicle = 'ussr:R04_T-34', 'germany:G04_PzVI_Tiger_I'
             state._freeze_round_participants((first, second))
             first.health, second.health = 100, 100
             self.assertTrue(state._apply_human_ram_damage(first, second,
@@ -144,7 +145,7 @@ class MT11ReceiptTests(unittest.TestCase):
             ram = [e for e in receipt['interactions'][0]['mission_events'] if e[0] == 'ram']
             self.assertEqual([['ram', 60000, 100, 25, True, True, False]], ram)
             self.assertTrue(client._valid_battle_receipt(receipt))
-            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path)
+            restarted = server.BattleState(map_name='01_karelia', receipt_state_path=path, team1_size=15, team2_size=15, bot_tactics_path=bot_tactics_fixture.EMPTY_PATH, bot_excluded_vehicles=[])
             replay = _latest_receipt(restarted, first.account_key)
             self.assertEqual(receipt, replay)
             selection = {'personalMissionSelections': {'regular': [191]},

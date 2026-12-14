@@ -11,6 +11,11 @@ from gui.mods.offline_lan_0922.ai.driver import LocalDriver
 from test_port_0922_server_bot_ai import (
     BotPlanner, _bot, _contact, _route, _state, _weapon_state)
 import test_port_0922_server_bot_ai as server_fixture
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class WithdrawalGoalTests(unittest.TestCase):
@@ -26,7 +31,7 @@ class WithdrawalGoalTests(unittest.TestCase):
                                         reload_pending=True,clip=0,clip_size=4,fire_seq=4)]
         fixture.states[0]['health'] = 200
         planner = BotPlanner()
-        planner._route_assignments[11] = dict(route=fixture.route, until=0.)
+        planner._route_assignments[11] = dict(route=fixture.route)
         planner._route_states[11] = dict(route_id='lane', index=1, join_index=1,
             join_anchor=anchor or dict(x=x, y=0., z=128.))
         players = fixture._report(planner, [_contact(2, x, 148, [11])])
@@ -61,7 +66,7 @@ class ShortEscapeReceiptTests(unittest.TestCase):
         self.state = self.driver._state(25, 0, (0., 0., 0.))
         self.calls = []
 
-    def clear(self, yaw, distance):
+    def clear(self, yaw, distance, *unused):
         self.calls.append((yaw, distance))
         return True
 
@@ -129,16 +134,18 @@ class RouteLeaseEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.planner = BotPlanner()
         source = _route('source', [(-100, 0, False), (-100, 100, False),
-                                  (-100, 500, False)], capacity=4)
+                                  (-100, 500, False)])
         target = _route('target', [(100, 0, False), (100, 100, False),
-                                  (100, 500, False)], capacity=1)
+                                  (100, 500, False)])
         manifest = [_bot(41, 1, 0, source, 'mediumTank', {'support': 1.}),
                     _bot(42, 1, 1, source, 'mediumTank', {'support': .9}),
                     _bot(43, 1, 2, target, 'SPG', {'artillery': 1.})]
+        self.manifest = manifest
         self.bots = self.planner._alive_bots(manifest, [
             _state(41, 1, -100, 0), _state(42, 1, -100, 0), _state(43, 1, 100, 0)])
         self.contacts = [dict(position=dict(x=100., y=0., z=250.),
-                              health=1000., max_health=1000.)]
+                              health=1000., max_health=1000.,
+                              radio_bot_until=dict.fromkeys((41, 42, 43, 44), 1000.))]
         self.planner._rebalance_routes(1, self.bots, self.contacts, 1.)
         self.donor = next(b for b in self.bots if b['id'] in (41, 42) and
             (self.planner._travel_tasks.get(b['id'],{}).get('target_route') or {}).get('id') == 'target')
@@ -152,11 +159,12 @@ class RouteLeaseEvidenceTests(unittest.TestCase):
         for now in (61.,121.,181.):
             self.planner._rebalance_routes(1,self.bots,self.contacts,now,protected_ids=[self.donor['id']])
             assignment=self.planner._route_assignments[self.donor['id']]
-            self.assertEqual('target',assignment['route']['id']);self.assertEqual(0.,assignment['until'])
+            self.assertEqual('target',assignment['route']['id'])
             self.assertEqual(1,self.planner._route_states[self.donor['id']]['index'])
 
     def test_different_pressure_does_not_teleport_committed_donor(self):
-        contacts=self.contacts+[dict(position=dict(x=-100.,y=0.,z=z),health=1000.,max_health=1000.) for z in (200.,300.)]
+        contacts=self.contacts+[dict(position=dict(x=-100.,y=0.,z=z),health=1000.,max_health=1000.,
+                                     radio_bot_until=dict.fromkeys((41,42,43),1000.)) for z in (200.,300.)]
         self.planner._rebalance_routes(1,self.bots,contacts,181.,protected_ids=[self.donor['id']])
         self.assertEqual('target',self.planner._route_assignments[self.donor['id']]['route']['id'])
         self.assertEqual(1,self.planner._route_states[self.donor['id']]['index'])
@@ -165,13 +173,12 @@ class RouteLeaseEvidenceTests(unittest.TestCase):
     def test_no_pressure_does_not_restore_the_manifest_lane(self):
         self.planner._rebalance_routes(1,self.bots,[],181.)
         self.assertEqual('target',self.planner._route_assignments[self.donor['id']]['route']['id'])
-        self.assertEqual(0.,self.planner._route_assignments[self.donor['id']]['until'])
 
     def test_covered_target_preserves_committed_cursor_and_does_not_dispatch(self):
         self.planner._route_line_contributor=lambda *args:True
         target=self.planner._route_catalog(self.bots)['target']
         for bot in self.bots:
-            self.planner._route_assignments[bot['id']]=dict(route=target,until=0.,ordered_task=True)
+            self.planner._route_assignments[bot['id']]=dict(route=target,ordered_task=True)
             bot['profile']['class_tag']='mediumTank'
         self.planner._rebalance_routes(1,self.bots,self.contacts,181.)
         self.assertEqual('pressure_already_covered',self.planner._route_balance_receipts[1]['outcome'])

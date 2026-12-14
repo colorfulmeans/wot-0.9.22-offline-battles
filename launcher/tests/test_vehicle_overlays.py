@@ -58,7 +58,9 @@ class VehicleOverlayTest(unittest.TestCase):
     SHELLS = "scripts/item_defs/vehicles/ussr/components/shells.xml"
 
     def setUp(self):
-        environment = mock.patch.dict(os.environ, {"APPDATA": ""})
+        self.appdata = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.appdata, True)
+        environment = mock.patch.dict(os.environ, {"APPDATA": self.appdata})
         environment.start()
         self.addCleanup(environment.stop)
         self.game = tempfile.mkdtemp()
@@ -401,13 +403,12 @@ class VehicleOverlayTest(unittest.TestCase):
         with open(self._overlay(self.VEHICLE), "rb") as stream:
             self.assertEqual(b"another tool", stream.read())
 
-    def test_member_and_field_browsers_expose_only_existing_safe_contracts(self):
-        self.assertEqual(
-            sorted(self.members),
-            vehicle_overlays.list_vehicle_members(self.game))
+    def test_field_browser_exposes_only_existing_safe_component_contracts(self):
+        fields = vehicle_overlays.list_vehicle_field_choices(
+            self.game, self.VEHICLE)
 
-        gun_fields = vehicle_overlays.list_editable_fields(
-            self.game, self.GUNS)
+        gun_fields = [
+            record for record in fields if record["member"] == self.GUNS]
         paths = [record["fieldPath"] for record in gun_fields]
         self.assertIn("shared/Gun-A/reloadTime", paths)
         self.assertIn(
@@ -423,8 +424,8 @@ class VehicleOverlayTest(unittest.TestCase):
         self.assertEqual("string", penetration["packedType"])
         self.assertIn("exactly two", penetration["constraint"])
 
-        shell_fields = vehicle_overlays.list_editable_fields(
-            self.game, self.SHELLS)
+        shell_fields = [
+            record for record in fields if record["member"] == self.SHELLS]
         explosion_radius = next(
             record for record in shell_fields
             if record["fieldPath"] == "Shell-A/explosionRadius")
@@ -437,8 +438,9 @@ class VehicleOverlayTest(unittest.TestCase):
         self.assertIn("positive", module_damage["constraint"])
 
         engine_paths = [
-            record["fieldPath"] for record in
-            vehicle_overlays.list_editable_fields(self.game, self.ENGINES)]
+            record["fieldPath"] for record in fields
+            if record["member"] == self.ENGINES]
+        self.assertIn("shared/GAZ-M1/power", engine_paths)
         self.assertNotIn("shared/GAZ-M1/tags", engine_paths)
         self.assertNotIn("ids/GAZ-M1", engine_paths)
 
@@ -1609,7 +1611,7 @@ class VehicleOverlayTest(unittest.TestCase):
         self.assertFalse(os.path.exists(
             vehicle_overlays.manifest_path(self.game)))
         self.assertTrue(os.path.isfile(
-            vehicle_overlays.profile_store_path(self.game)))
+            vehicle_overlays.profile_store_path()))
 
     def test_profile_field_choices_include_all_current_values_in_one_snapshot(self):
         vehicle_overlays.create_vehicle_profile(self.game, "Fast MS-1")
@@ -1630,7 +1632,7 @@ class VehicleOverlayTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, appdata, True)
         with mock.patch.dict(os.environ, {"APPDATA": appdata}):
             vehicle_overlays.create_vehicle_profile(self.game, "Fast MS-1")
-            path = vehicle_overlays.profile_store_path(self.game)
+            path = vehicle_overlays.profile_store_path()
 
         self.assertEqual(
             os.path.join(
@@ -1644,49 +1646,70 @@ class VehicleOverlayTest(unittest.TestCase):
             name.startswith(".wot-vehicle-")
             for name in os.listdir(self.game)))
 
+    def _move_profile_store_to_game_folder(self):
+        """Leave the saved profiles where the first profile build kept them."""
+        external_path = vehicle_overlays.profile_store_path()
+        legacy_path = vehicle_overlays.legacy_profile_store_path(self.game)
+        os.makedirs(os.path.dirname(legacy_path), exist_ok=True)
+        with open(external_path, "rb") as stream:
+            payload = stream.read()
+        with open(legacy_path, "wb") as stream:
+            stream.write(payload)
+        os.remove(external_path)
+        return legacy_path, payload
+
     def test_legacy_profile_store_is_copied_to_appdata_and_retained(self):
         vehicle_overlays.create_vehicle_profile(self.game, "Fast MS-1")
         vehicle_overlays.apply_profile_edit(
             self.game, "Fast MS-1", self.VEHICLE,
             "speedLimits/forward", "40", is_running=lambda: False)
-        legacy_path = vehicle_overlays.legacy_profile_store_path(self.game)
-        with open(legacy_path, "rb") as stream:
-            legacy_payload = stream.read()
-        appdata = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, appdata, True)
+        legacy_path, legacy_payload = self._move_profile_store_to_game_folder()
 
-        with mock.patch.dict(os.environ, {"APPDATA": appdata}):
-            self.assertEqual(
-                ["Fast MS-1"],
-                vehicle_overlays.list_vehicle_profiles(self.game))
-            external_path = vehicle_overlays.profile_store_path(self.game)
-            current = vehicle_overlays.inspect_profile_field(
-                self.game, "Fast MS-1", self.VEHICLE,
-                "speedLimits/forward")
+        self.assertEqual(
+            ["Fast MS-1"],
+            vehicle_overlays.list_vehicle_profiles(self.game))
+        current = vehicle_overlays.inspect_profile_field(
+            self.game, "Fast MS-1", self.VEHICLE, "speedLimits/forward")
 
         self.assertEqual("40", current["currentValue"])
-        with open(external_path, "rb") as stream:
+        with open(vehicle_overlays.profile_store_path(), "rb") as stream:
             self.assertEqual(legacy_payload, stream.read())
         with open(legacy_path, "rb") as stream:
             self.assertEqual(legacy_payload, stream.read())
 
-    def test_failed_appdata_migration_keeps_the_legacy_store_readable(self):
+    def test_failed_appdata_migration_shows_no_profiles_and_refuses_edits(self):
         vehicle_overlays.create_vehicle_profile(self.game, "Fast MS-1")
-        legacy_path = vehicle_overlays.legacy_profile_store_path(self.game)
-        appdata = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, appdata, True)
+        legacy_path, legacy_payload = self._move_profile_store_to_game_folder()
 
-        with mock.patch.dict(os.environ, {"APPDATA": appdata}), mock.patch(
+        with mock.patch(
                 "vehicle_overlays._atomic_profile_store_write",
                 side_effect=vehicle_overlays.VehicleOverlayError(
                     "APPDATA is read-only")):
-            self.assertEqual(
-                ["Fast MS-1"],
-                vehicle_overlays.list_vehicle_profiles(self.game))
-            external_path = vehicle_overlays.profile_store_path(self.game)
+            with self.assertRaisesRegex(
+                    vehicle_overlays.VehicleOverlayError,
+                    "could not be copied to APPDATA: APPDATA is read-only"):
+                vehicle_overlays.list_vehicle_profiles(self.game)
+            with self.assertRaisesRegex(
+                    vehicle_overlays.VehicleOverlayError,
+                    "could not be copied to APPDATA"):
+                vehicle_overlays.create_vehicle_profile(self.game, "Heavy")
 
-        self.assertTrue(os.path.isfile(legacy_path))
-        self.assertFalse(os.path.exists(external_path))
+        self.assertFalse(os.path.exists(vehicle_overlays.profile_store_path()))
+        with open(legacy_path, "rb") as stream:
+            self.assertEqual(legacy_payload, stream.read())
+
+    def test_missing_appdata_shows_no_profiles_and_refuses_edits(self):
+        with mock.patch.dict(os.environ, {"APPDATA": " "}):
+            with self.assertRaisesRegex(
+                    vehicle_overlays.VehicleOverlayError, "need APPDATA"):
+                vehicle_overlays.list_vehicle_profiles(self.game)
+            with self.assertRaisesRegex(
+                    vehicle_overlays.VehicleOverlayError, "need APPDATA"):
+                vehicle_overlays.create_vehicle_profile(self.game, "Fast MS-1")
+
+        self.assertFalse(os.path.exists(
+            vehicle_overlays.legacy_profile_store_path(self.game)))
+        self.assertEqual([], os.listdir(self.appdata))
 
     def test_overlay_parent_symlink_cannot_redirect_activation_outside_game(self):
         vehicle_overlays.create_vehicle_profile(self.game, "Fast")
@@ -1939,7 +1962,7 @@ class VehicleOverlayTest(unittest.TestCase):
         self.assertEqual(
             {"excludeEditedVehiclesFromBots": False},
             vehicle_overlays.get_vehicle_profile_options(self.game, "New"))
-        path = vehicle_overlays.profile_store_path(self.game)
+        path = vehicle_overlays.profile_store_path()
         with open(path, "r", encoding="utf-8") as stream:
             store = json.load(stream)
         store["profiles"][0].pop("excludeEditedVehiclesFromBots", None)
@@ -1985,7 +2008,7 @@ class VehicleOverlayTest(unittest.TestCase):
                     {"excludeEditedVehiclesFromBots": False},
                     vehicle_overlays.get_vehicle_profile_options(
                         self.game, "Tuning"))
-        path = vehicle_overlays.profile_store_path(self.game)
+        path = vehicle_overlays.profile_store_path()
         with open(path, "r", encoding="utf-8") as stream:
             original = json.load(stream)
         for value in (None, 0, 1, "true", [], {}):
@@ -2155,6 +2178,18 @@ class VehicleOverlayTest(unittest.TestCase):
 class FetchedOverlayTest(VehicleOverlayTest):
     """A room host's overlay can be read, installed, and restored."""
 
+    def _installed_overlay(self):
+        """Read the installed manifest and members as the room serves them."""
+        with open(vehicle_overlays.manifest_path(self.game), "rb") as stream:
+            manifest = json.load(stream)
+        payload = {}
+        for entry in manifest["members"]:
+            with open(self._overlay(entry["sourceMember"]), "rb") as stream:
+                payload[entry["sourceMember"]] = stream.read()
+        digest = vehicle_overlays.vehicle_overlay_digest(
+            self.game, is_running=lambda: False)
+        return manifest, payload, digest
+
     def _activated_payload(self):
         vehicle_overlays.create_vehicle_profile(self.game, "Fast MS-1")
         vehicle_overlays.apply_profile_edit(
@@ -2163,9 +2198,7 @@ class FetchedOverlayTest(VehicleOverlayTest):
         activated = vehicle_overlays.activate_vehicle_profile(
             self.game, "Fast MS-1", is_running=lambda: False)
         self.assertEqual(1, activated)
-        manifest, payload, digest = vehicle_overlays.active_vehicle_overlay(
-            self.game, is_running=lambda: False)
-        self.assertIsNotNone(manifest)
+        manifest, payload, digest = self._installed_overlay()
         self.assertEqual(1, len(payload))
         self.assertRegex(digest, r"^[0-9a-f]{64}$")
         return manifest, payload, digest
@@ -2191,9 +2224,7 @@ class FetchedOverlayTest(VehicleOverlayTest):
         installed = vehicle_overlays.install_vehicle_overlay(
             self.game, manifest, payload, is_running=lambda: False)
         self.assertEqual(1, installed)
-        again, again_payload, again_digest = (
-            vehicle_overlays.active_vehicle_overlay(
-                self.game, is_running=lambda: False))
+        again, again_payload, again_digest = self._installed_overlay()
         self.assertEqual(manifest, again)
         self.assertEqual(payload, again_payload)
         self.assertEqual(digest, again_digest)

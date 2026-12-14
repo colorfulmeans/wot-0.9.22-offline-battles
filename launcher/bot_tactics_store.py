@@ -27,14 +27,6 @@ for path in (_source, _bundled):
 from gui.mods.offline_lan_0922 import bot_tactics as contract
 from gui.mods.offline_lan_0922 import bot_tactics_runtime as runtime
 
-try:
-    from . import bot_tactics_labels as labels
-except ImportError:
-    import bot_tactics_labels as labels
-
-# Backward-compatible Chinese display lookup; runtime keys stay unchanged.
-MAP_LABELS = {key: labels.map_label(key, 'zh') for key in contract.MAPS}
-
 
 
 def root_path():
@@ -51,26 +43,8 @@ def default_spg_positions(name, graph, profile=None):
     if baseline is not None:
         return [p for p in baseline if p['id'] not in deleted]
     if entry is None:
-        for path in (_source.parents[3]/'server',_bundled.parents[3]/'server'):
-            if path.is_dir() and str(path) not in sys.path:sys.path.insert(0,str(path))
-        from server_bot_ai import BotPlanner
-        planner=BotPlanner()
-        routes,_=runtime.default_routes(profile or contract.empty(),name,graph)
-        result=[]
-        for team in (1,2):
-            own,enemy=graph['bases'][team-1],graph['bases'][2-team]
-            axis=tuple(dict(x=p[0],y=0,z=p[1]) for p in (own,enemy))
-            for index,route in enumerate(routes.get(str(team),())):
-                if route.get('_editor_class'):continue
-                weights=route.get('class_weights') or {}
-                if weights.get('SPG',0)<=0 and route.get('role_weights',{}).get('artillery',0)<=0:continue
-                wire=dict(route,waypoints=[dict(x=p[0],y=0,z=p[1]) for p in route['waypoints']])
-                point=planner._artillery_anchor(dict(id=index,route=wire),axis)['point']
-                heading=math.degrees(math.atan2(enemy[0]-point['x'],enemy[1]-point['z']))
-                result.append(dict(id='spg_%d_%s'%(team,route['id']),team=team,
-                    label=labels.route_label(route['id'],'en'),point=[point['x'],point['z']],
-                    radius=16.,heading=heading,priority=5))
-        return [p for p in result if p['id'] not in deleted]
+        # Without Default or sourced parking an SPG holds its own position.
+        return []
     grid = spg_positions._Graph(graph, entry['bounds'])
     result = []
     for team in (1, 2):
@@ -177,18 +151,19 @@ class Store:
                 current=contract.default_profile()
                 if raw!=current:_atomic(path,current)
                 return contract.canonical(current)
-        document=contract.load(str(path))
-        import bot_tactics_geometry
-        migrated=bot_tactics_geometry.migrate_legacy_ends(document)
-        if migrated or any('travel' in zone or 'links' in zone for entry in (raw or {}).get('maps',{}).values()
-               for zone in entry.get('positions',())):
-            _atomic(path,document)
-        return document
+        return contract.load(str(path))
 
     def ensure_active(self):
         if not self.active_path.exists():
             _atomic(self.active_path, contract.default_profile())
-        document = self._load_owned(self.active_path)
+        try:
+            document = self._load_owned(self.active_path)
+        except contract.RetiredMapIdentity:
+            # An applied profile that names an older navigation graph falls
+            # back to the built-in Default. Its named profile file is left
+            # where it is; a damaged file still reports its error.
+            _atomic(self.active_path, contract.default_profile())
+            document = self._load_owned(self.active_path)
         if document['name'].casefold() == 'default' and document != contract.default_profile():
             _atomic(self.active_path, contract.default_profile())
         # Keep the runtime materialization synchronized with its named owner.
@@ -217,19 +192,6 @@ class Store:
                 except contract.TacticsError:
                     continue  # not deleted; importing it still reports the error
         return ['Default'] + sorted(set(n for n in result if n.casefold() != 'default'))
-
-    def unique_name(self, name):
-        name = contract._text(name, 48)
-        occupied = {n.casefold() for n in self.names()}
-        if name.casefold() not in occupied:
-            return name
-        index = 1
-        while True:
-            suffix = str(index)
-            candidate = name[:48-len(suffix)] + suffix
-            if candidate.casefold() not in occupied:
-                return candidate
-            index += 1
 
     def profile_path(self, name):
         # Labels need not be safe path components; never use a label as a path.
@@ -294,7 +256,6 @@ class Store:
     def import_file(filename):
         document=contract.load(str(filename))
         import bot_tactics_geometry
-        bot_tactics_geometry.migrate_legacy_ends(document)
         bot_tactics_geometry.validate(document, contract, graph_data)
         from gui.mods.offline_lan_0922.bot_fittings import validate_profile
         validate_profile(document)
@@ -346,7 +307,7 @@ def graph_data(name):
     if source.is_file() and not getattr(sys, 'frozen', False):
         data = source.read_bytes()
     else:
-        archive = core.client_archive('0.9.22')
+        archive = core.client_archive()
         with zipfile.ZipFile(archive) as pack:
             member = 'mods/configs/offline_lan_0922/navgraphs/' + filename
             info = pack.getinfo(member)

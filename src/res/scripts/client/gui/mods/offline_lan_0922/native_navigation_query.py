@@ -5,6 +5,7 @@ import sys
 
 from .worker_diagnostics import current, observed
 from .collision_flags import VEHICLE_SKIP_FLAGS
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 try:
     _LONG_TYPE = long
@@ -22,39 +23,23 @@ def _report_failure(error):
         _reported_failure = True
         try:
             sys.stdout.write('[Offline LAN 0.9.22] native navigation oracle '
-                             'unavailable for an operation: %s\n' % error)
+                             'unavailable for an operation: %s\n' % _error_text(error))
         except Exception:
             pass
 
 
 class Oracle(object):
-    @classmethod
-    def create(cls, owner):
-        try:
-            result = cls(owner)
-            return result if result._capabilities is not None else None
-        except Exception as error:
-            _report_failure(error)
-            return None
+    """The hidden worker's only navigation corridor proof."""
 
     def __init__(self, owner, backend=None):
         if backend is None:
             from . import native_math
-            backend = native_math._load()
+            backend = native_math.require()
         self.backend = backend
         self.owner = owner
         self._avatar = owner._avatar
-        self._bots = getattr(owner, '_bots', None)
-        self.calls = 0
-        self.failures = 0
-        self.rays = 0
-        self.waters = 0
+        self._bots = owner._bots
         self.last_receipt = {}
-        self._capabilities = None
-        if (backend is None or not hasattr(backend, 'nav_query_run') or
-                not hasattr(backend, 'nav_query_filter')):
-            _report_failure('native nav_query_run/nav_query_filter are missing')
-            return
         from . import destructibles_sensor
         water = getattr(owner._runtime.bigworld, 'wg_collideWater', None)
         vector = owner._runtime.math.Vector3
@@ -82,10 +67,8 @@ class Oracle(object):
             slope_limit=None):
         global _reported_active
         self.last_receipt = dict(start=tuple(start), end=tuple(end), reason='unavailable')
-        if self._capabilities is None:
-            return None
         if (self.owner._avatar is not self._avatar or
-                getattr(self.owner, '_bots', None) is not self._bots or
+                self.owner._bots is not self._bots or
                 self.owner._avatar.spaceID != self._capabilities[5]):
             self.last_receipt['reason'] = 'owner_identity_changed'
             return (-1, 0, 0)
@@ -110,7 +93,6 @@ class Oracle(object):
             if diagnostic is not None and holder[0] is not None:
                 diagnostic.stop('native.navigation.ray', holder[0])
                 holder[0] = None
-            self.failures += 1
             self.last_receipt.update(reason='native_exception', error=type(error).__name__)
             _report_failure(error)
             return (-1, -1, -1)
@@ -127,11 +109,4 @@ class Oracle(object):
                 pass
         self.last_receipt.update(reason='unknown' if result[0] < 0 else
                                  'clear' if result[0] else 'blocked', result=list(result))
-        self.calls += 1
-        self.rays += max(0, result[1])
-        self.waters += max(0, result[2])
         return result
-
-    def snapshot(self):
-        return dict(calls=self.calls, failures=self.failures, rays=self.rays,
-                    waters=self.waters, available=self._capabilities is not None)

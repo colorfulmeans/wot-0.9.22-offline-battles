@@ -37,6 +37,7 @@ import math
 import time
 from gui.mods.offline_lan_0922.vehicle_records import (
     MODULE_ATTRIBUTES, mounted_module_items)
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 EQUIPMENT_SLOT_COUNT = 3
 # vehicles.NUM_EQUIPMENT_SLOTS in #1513: the three regular slots plus the
@@ -669,7 +670,7 @@ class GarageState(object):
             descriptor = self._vehicles_module().getItemByCompactDescr(
                 compact_descr)
         except Exception as error:
-            raise GarageError('equipment descriptor is unavailable: %s' % error)
+            raise GarageError('equipment descriptor is unavailable: %s' % _error_text(error))
         return getattr(descriptor, 'equipmentType', EQUIPMENT_TYPE_REGULAR)
 
     def _consumables_to_buy(self, record, values):
@@ -795,14 +796,14 @@ class GarageState(object):
             descriptor = vehicles.VehicleDescr(
                 compactDescr=record['compDescr'])
         except Exception as error:
-            raise GarageError('vehicle descriptor is unreadable: %s' % error)
+            raise GarageError('vehicle descriptor is unreadable: %s' % _error_text(error))
         try:
             mutate(descriptor)
             record['compDescr'] = descriptor.makeCompactDescr()
             record['shellsLayoutIdx'] = (
                 descriptor.turret.compactDescr, descriptor.gun.compactDescr)
         except Exception as error:
-            raise GarageError('the client refused the fitting: %s' % error)
+            raise GarageError('the client refused the fitting: %s' % _error_text(error))
         return record
 
     def equip_optional_device(self, vehicle_inventory_id, device_compact_descr,
@@ -1049,7 +1050,7 @@ class GarageState(object):
         except GarageError:
             raise
         except Exception as error:
-            raise GarageError('the client refused the fitting: %s' % error)
+            raise GarageError('the client refused the fitting: %s' % _error_text(error))
 
         staged['compDescr'] = serialized
         staged['shellsLayoutIdx'] = new_layout_key
@@ -1097,7 +1098,7 @@ class GarageState(object):
             raise
         except Exception as error:
             raise GarageError(
-                'compatible ammunition is unavailable: %s' % error)
+                'compatible ammunition is unavailable: %s' % _error_text(error))
         if not shells or len(shells) % 2:
             raise GarageError(
                 'compatible ammunition must contain descriptor/count pairs')
@@ -1210,7 +1211,7 @@ class GarageState(object):
         try:
             return int(resolver(compact_descr))
         except Exception as error:
-            raise GarageError('unknown item %d: %s' % (compact_descr, error))
+            raise GarageError('unknown item %d: %s' % (compact_descr, _error_text(error)))
 
     def buy_and_equip_item(self, vehicle_inventory_id, compact_descr,
                            slot_index=0, gun_compact_descr=0, paid_removal=False):
@@ -1326,7 +1327,7 @@ class GarageState(object):
         except GarageError:
             raise
         except Exception as error:
-            raise GarageError('customization inventory transfer is unavailable: %s' % error)
+            raise GarageError('customization inventory transfer is unavailable: %s' % _error_text(error))
 
     def _commit_outfit_stock(self, updates):
         stock = self._snapshot.setdefault('customizationItems', {})
@@ -1353,7 +1354,7 @@ class GarageState(object):
             # Exercise the parser once more on exactly what will be persisted.
             customizations.parseOutfitDescr(canonical)
         except Exception as error:
-            raise GarageError('the client refused the outfit: %s' % error)
+            raise GarageError('the client refused the outfit: %s' % _error_text(error))
 
         # The purchase and the installation succeed or fail together.
         with self._transaction():
@@ -1402,7 +1403,7 @@ class GarageState(object):
             canonical = outfit.makeCompDescr()
             customizations.parseOutfitDescr(canonical)
         except Exception as error:
-            raise GarageError('the client refused the style: %s' % error)
+            raise GarageError('the client refused the style: %s' % _error_text(error))
 
         record = self._record(vehicle_inventory_id, touch=False)
         staged = copy.deepcopy(record)
@@ -1535,7 +1536,7 @@ class GarageState(object):
         try:
             outfit = self._customizations_module().parseOutfitDescr(raw[0])
         except Exception as error:
-            raise GarageError('rental outfit is unavailable: %s' % error)
+            raise GarageError('rental outfit is unavailable: %s' % _error_text(error))
         style_id = _int(getattr(outfit, 'styleId', 0))
         if not style_id:
             return False
@@ -1573,7 +1574,7 @@ class GarageState(object):
             item_id = int(item_id)
         except Exception as error:
             raise GarageError('unknown customization %d: %s' % (
-                compact_descr, error))
+                compact_descr, _error_text(error)))
         if custom_type <= 0 or item_id <= 0:
             raise GarageError('unknown customization %d' % compact_descr)
         return custom_type, item_id
@@ -1607,7 +1608,7 @@ class GarageState(object):
                 descriptor.addSkill(skill_name)
                 rows[tankman_id] = descriptor.makeCompactDescr()
         except Exception as error:
-            raise GarageError('the client refused the crew skill: %s' % error)
+            raise GarageError('the client refused the crew skill: %s' % _error_text(error))
         self.revision += 1
         return tankman_id
 
@@ -1630,7 +1631,7 @@ class GarageState(object):
             is_free = getattr(descriptor, 'isFreeDropSkills', None)
             free = bool(is_free()) if callable(is_free) else False
         except Exception as error:
-            raise GarageError('the client refused the skill reset: %s' % error)
+            raise GarageError('the client refused the skill reset: %s' % _error_text(error))
         try:
             from gui.mods.offline_lan_0922 import crew_skills
             credits=self._snapshot.get(crew_skills.CREDITS) or {}
@@ -1640,7 +1641,7 @@ class GarageState(object):
             else:descriptor.dropSkills(fraction,False)
             serialized = descriptor.makeCompactDescr()
         except Exception as error:
-            raise GarageError('the client refused the skill reset: %s' % error)
+            raise GarageError('the client refused the skill reset: %s' % _error_text(error))
         if not free:
             self._charge(choice)
         rows[tankman_id] = serialized
@@ -1677,7 +1678,7 @@ class GarageState(object):
             descriptor.addXP(amount * FREE_XP_TO_TANKMAN_XP_RATE)
             serialized = descriptor.makeCompactDescr()
         except Exception as error:
-            raise GarageError('the client refused crew training: %s' % error)
+            raise GarageError('the client refused crew training: %s' % _error_text(error))
         self._wallet()['freeXP'] -= amount
         rows[tankman_id] = serialized
         self.revision += 1
@@ -1734,7 +1735,7 @@ class GarageState(object):
             injured = injury_rules.injured_seats(
                 self._crew_roles(record), crew_injuries) if crew_injuries else ()
         except ValueError as error:
-            raise GarageError(str(error))
+            raise GarageError(_error_text(error))
         # Passport matching prevents an injury penalty from migrating to a
         # replacement member after the participating crew was transferred.
         enrolled = dict((row['seat'], row['passport']) for row in
@@ -1749,7 +1750,7 @@ class GarageState(object):
                 total_xp = int(descriptor.totalXP())
             except Exception as error:
                 raise GarageError(
-                    'the client refused battle crew XP: %s' % error)
+                    'the client refused battle crew XP: %s' % _error_text(error))
             descriptors.append((slot, tankman_id, total_xp, descriptor))
 
         try:
@@ -1806,7 +1807,7 @@ class GarageState(object):
                 for unused_slot, tankman_id, unused_total, descriptor
                 in descriptors)
         except Exception as error:
-            raise GarageError('the client refused battle crew XP: %s' % error)
+            raise GarageError('the client refused battle crew XP: %s' % _error_text(error))
         tankman_rows.update(updated_rows)
 
         vehicle_id = _int(record.get('id', 0))
@@ -1974,7 +1975,7 @@ class GarageState(object):
         try:
             return vehicles.VehicleDescr(compactDescr=record['compDescr'])
         except Exception as error:
-            raise GarageError('the client refused the vehicle: %s' % error)
+            raise GarageError('the client refused the vehicle: %s' % _error_text(error))
 
     # ---- purchases, sales and research ----------------------------------
 
@@ -2182,7 +2183,7 @@ class GarageState(object):
                 if len(default_modules) != len(installed_modules):
                     raise ValueError('inconsistent module list')
             except Exception as error:
-                raise GarageError('the client refused the vehicle sale: %s' % error)
+                raise GarageError('the client refused the vehicle sale: %s' % _error_text(error))
             for default, installed in zip(default_modules, installed_modules):
                 if default != installed:
                     refund['credits'] += (
@@ -2360,7 +2361,7 @@ class GarageState(object):
             return _int(nation_id), _int(type_id), tuple(
                 vehicle_type.crewRoles)
         except Exception as error:
-            raise GarageError('unknown vehicle type: %s' % error)
+            raise GarageError('unknown vehicle type: %s' % _error_text(error))
 
     def buy_and_equip_tankman(self, vehicle_inventory_id, slot,
                               cost_type_index):
@@ -2381,7 +2382,7 @@ class GarageState(object):
             descriptor = vehicles.VehicleDescr(compactDescr=record['compDescr'])
             nation_id, vehicle_type_id = descriptor.type.id
         except Exception as error:
-            raise GarageError('the client refused the vehicle: %s' % error)
+            raise GarageError('the client refused the vehicle: %s' % _error_text(error))
         tankman_id, compact_descr = self._recruit(
             _int(nation_id), _int(vehicle_type_id), roles[slot][0],
             cost_type_index)
@@ -2413,7 +2414,7 @@ class GarageState(object):
                 _int(cost.get('roleLevel', 0)),
                 tankmen.getSkillsMask(()), False))
         except Exception as error:
-            raise GarageError('the client refused the recruit: %s' % error)
+            raise GarageError('the client refused the recruit: %s' % _error_text(error))
         if len(compact_descrs) != 1:
             raise GarageError('the client produced no crew member to recruit')
         # Charge only once the client has actually produced the crew member,
@@ -2477,7 +2478,7 @@ class GarageState(object):
         except GarageError:
             raise
         except Exception as error:
-            raise GarageError('the client refused the retraining: %s' % error)
+            raise GarageError('the client refused the retraining: %s' % _error_text(error))
         # Charge only once the client has produced the retrained crew member,
         # so a refusal never costs the player anything.
         self._charge(cost)
@@ -2690,7 +2691,7 @@ class GarageState(object):
             nation_id, vehicle_type_id = vehicle_type.id
             crew_roles = tuple(vehicle_type.crewRoles)
         except Exception as error:
-            raise GarageError('the client refused the role change: %s' % error)
+            raise GarageError('the client refused the role change: %s' % _error_text(error))
         if _int(descriptor.nationID) != _int(nation_id):
             raise GarageError('a crew member cannot change nation')
         if not any(seat and role == seat[0] for seat in crew_roles):
@@ -2703,7 +2704,7 @@ class GarageState(object):
                     bool(descriptor.isPremium))
             except Exception as error:
                 raise GarageError('the client refused the crew group: %s' %
-                                  error)
+                                  _error_text(error))
             if not allowed:
                 raise GarageError(
                     'this crew member cannot change role')
@@ -2715,7 +2716,7 @@ class GarageState(object):
                     bool(descriptor.isPremium), role)
             except Exception as error:
                 raise GarageError('the client refused the crew group: %s' %
-                                  error)
+                                  _error_text(error))
             if not allowed:
                 raise GarageError(
                     'this crew group cannot use the requested role')
@@ -2762,7 +2763,7 @@ class GarageState(object):
             descriptor.vehicleTypeID = _int(vehicle_type_id)
             serialized = descriptor.makeCompactDescr()
         except Exception as error:
-            raise GarageError('the client refused the role change: %s' % error)
+            raise GarageError('the client refused the role change: %s' % _error_text(error))
         self._charge(cost)
         if updated_credit is not None:credits[str(tankman_id)]=updated_credit
         if source is not None:
@@ -2802,7 +2803,7 @@ class GarageState(object):
         try:
             descriptor = tankmen.TankmanDescr(rows[tankman_id])
         except Exception as error:
-            raise GarageError('the client refused the passport: %s' % error)
+            raise GarageError('the client refused the passport: %s' % _error_text(error))
         if bool(_int(is_premium)) != bool(descriptor.isPremium):
             raise GarageError(
                 'the passport request names the wrong crew member kind')
@@ -2821,14 +2822,14 @@ class GarageState(object):
                 _int(icon_group),
                 None if _int(icon) < 0 else _int(icon))
         except Exception as error:
-            raise GarageError('the client refused the passport: %s' % error)
+            raise GarageError('the client refused the passport: %s' % _error_text(error))
         if not accepted:
             raise GarageError('the client refused the passport: %s' % reason)
         try:
             descriptor.replacePassport(context)
             serialized = descriptor.makeCompactDescr()
         except Exception as error:
-            raise GarageError('the client refused the passport: %s' % error)
+            raise GarageError('the client refused the passport: %s' % _error_text(error))
         self._charge(cost)
         rows[tankman_id] = serialized
         self.revision += 1
@@ -2863,7 +2864,7 @@ class GarageState(object):
             descriptor = vehicles.VehicleDescr(compactDescr=record['compDescr'])
             return tuple(descriptor.type.crewRoles)
         except Exception as error:
-            raise GarageError('the client refused the vehicle crew: %s' % error)
+            raise GarageError('the client refused the vehicle crew: %s' % _error_text(error))
 
     def _check_tankman_fits(self, record, roles, slot, compact_descr):
         """Refuse a seat with a different nation or primary role.
@@ -2879,7 +2880,7 @@ class GarageState(object):
             vehicle = vehicles.VehicleDescr(compactDescr=record['compDescr'])
             nation_id, vehicle_type_id = vehicle.type.id
         except Exception as error:
-            raise GarageError('the client refused the crew member: %s' % error)
+            raise GarageError('the client refused the crew member: %s' % _error_text(error))
         if _int(descriptor.nationID) != _int(nation_id):
             raise GarageError('this crew member serves another nation')
         if descriptor.role != roles[slot][0]:
@@ -2991,7 +2992,7 @@ class GarageState(object):
             descriptors = list(
                 getattr(vehicle_type, 'unlocksDescrs', ()) or ())
         except Exception as error:
-            raise GarageError('unknown research source: %s' % error)
+            raise GarageError('unknown research source: %s' % _error_text(error))
         index = _int(unlock_index)
         if not 0 <= index < len(descriptors):
             raise GarageError('unknown research step %d' % index)
@@ -3017,7 +3018,7 @@ class GarageState(object):
                 free_modules = [int(value) for value in
                                 vehicles.getVehicleType(target).autounlockedItems]
             except Exception as error:
-                raise GarageError('the client refused the research target: %s' % error)
+                raise GarageError('the client refused the research target: %s' % _error_text(error))
         wallet = self._wallet()
         vehicle_xp = self._snapshot.setdefault('vehicleXP', {})
         available = max(0, _int(vehicle_xp.get(compact_descr, 0)))
@@ -3266,7 +3267,7 @@ class GarageState(object):
             descriptors = tuple(
                 getattr(vehicle_type, 'unlocksDescrs', ()) or ())
         except Exception as error:
-            raise GarageError('unknown vehicle type: %s' % error)
+            raise GarageError('unknown vehicle type: %s' % _error_text(error))
         unlocks = self._unlocks()
         for row in descriptors:
             row = tuple(row)

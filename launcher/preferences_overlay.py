@@ -173,8 +173,7 @@ def ensure_preferences_overlay(game_root):
     if not status.get("has_executable"):
         raise core.LauncherError(
             "Select the folder that contains %s." % core.GAME_EXECUTABLE)
-    if (status.get("client") != core.PORT_0_9_22 or
-            status.get("version") != TARGET_VERSION or
+    if (status.get("version") != TARGET_VERSION or
             str(status.get("build") or "") != TARGET_BUILD):
         raise core.LauncherError(
             "Preferences isolation requires the exact supported 0.9.22 "

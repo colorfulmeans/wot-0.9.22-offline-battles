@@ -23,7 +23,6 @@ import copy
 import json
 import os
 import sys
-import time
 import uuid
 import zlib
 
@@ -42,6 +41,7 @@ from gui.mods.offline_lan_0922 import config as port_config
 from gui.mods.offline_lan_0922.battle_achievements import (
     AWARDABLE_ACHIEVEMENTS, RECEIPT_STAT_NAMES, DOSSIER_COUNTER_NAMES,
     achievement_record)
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 try:
@@ -1284,7 +1284,7 @@ class PostBattleStore(object):
         except InvalidReceipt:
             raise
         except ValueError as error:
-            raise InvalidReceipt(str(error))
+            raise InvalidReceipt(_error_text(error))
         if receipt['account_key'] != self._account_key:
             raise ValueError('battle receipt belongs to another account')
         capable = _stun_capable(receipt)
@@ -1412,20 +1412,6 @@ class PostBattleStore(object):
             'offlinePersonalMissions': copy.deepcopy(
                 receipt.get('personal_missions') or {}),
         }
-
-    def should_show_immediately(self, arena_unique_id):
-        """Whether this result came from a battle watched to its end."""
-        arena_unique_id = _int(arena_unique_id, -1)
-        receipt = self._pending.get(str(arena_unique_id))
-        if receipt is None:
-            for archived in reversed(self._history):
-                if ('account_key' in archived and
-                        _int(archived.get('arena_unique_id'), -2) ==
-                        arena_unique_id):
-                    receipt = archived
-                    break
-        return bool(receipt is not None and
-                    receipt.get('watched_battle_to_end', False))
 
     def acknowledge(self, arena_unique_id):
         key = str(_int(arena_unique_id, -1))
@@ -1866,7 +1852,7 @@ class PostBattleStore(object):
             self._trim_history_bodies()
         except (IOError, OSError, TypeError, ValueError) as error:
             # Keep a corrupt optional cache from preventing an offline login.
-            return 'unreadable: %s' % error
+            return 'unreadable: %s' % _error_text(error)
         return None
 
     def _archived_identities(self):

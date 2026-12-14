@@ -10,7 +10,6 @@ import time
 
 from gui.mods.offline_lan_0922 import offline_services as policy
 from gui.mods.offline_lan_0922.ui_i18n import as_text, failure_reason, tr
-from gui.mods.offline_lan_0922.waiting_room_ui import WaitingRoomUI
 
 _patches = []
 _panels = []
@@ -69,7 +68,7 @@ def _notify(action, key, success, error):
     if action in ('expire_reserves', 'expire_rentals'):
         return
     if action in ('buy_reserve', 'activate_reserve'):
-        import dependency
+        from helpers import dependency
         from skeletons.gui.goodies import IGoodiesCache
         from gui.shared.money import Money
         from gui.shared.formatters import formatPrice

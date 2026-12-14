@@ -7,6 +7,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 
 from tests import test_port_0922_bot_runtime as fixtures
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ControlBankTests(unittest.TestCase):
@@ -15,17 +21,21 @@ class ControlBankTests(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.tearDown)
         self.module = self.fixture.module
-        self.runtime = self.module.BotRuntime(
+        self.runtime = native_host.bot_runtime(self, self.module.BotRuntime,
             1, control_seconds=self.module.WORKER_CONTROL_SECONDS,
             baked_graph=fixtures._graph(),
-            descriptor_resolver=lambda unused: fixtures._combat_descriptor(),
+            # A sixteen-round magazine, so a test can arm long native bursts.
+            **bot_descriptor_resolvers.resolvers(
+                lambda unused: fixtures._combat_descriptor(clip=(16, 0.02))),
             adapter_factory=lambda *unused: fixtures._Adapter(),
             ground_probe=lambda *unused: 0.,
             physics_ground_probe=lambda *unused: 0.,
             direction_probe=lambda *unused: {"clear": True, "slope": 0.},
             spawn_resolver=fixtures._spawn_resolver)
-        self.runtime.authority_id = 1
-        self.runtime.adapter = object()
+        self.runtime.battle_start(self.fixture.start)
+        # Each scheduler case starts on a control-period boundary. Acquiring
+        # authority makes the first slice refresh; that has its own case.
+        self.runtime._control_refresh_accumulator = 0.
         self.calls = []
         self.edges = []
         self.after_step = None
@@ -49,12 +59,17 @@ class ControlBankTests(unittest.TestCase):
         self.runtime._update_once = simulate
 
     def arm(self, interval, count=4, due=None):
-        clock = self.module.burst_mechanics.BurstClock()
-        self.assertTrue(clock.start(1, count, interval, 0))
-        clock.advance(0.)
-        if due is not None:
-            clock.time_left = due
-        self.runtime._burst_states[1] = clock
+        """Arm a real native burst for Bot 11; ``due`` brings its next edge in."""
+        runtime = self.runtime
+        runtime._gun_states[11].elapsed = 100.
+        self.assertTrue(runtime._native_simulation.weapons.begin(
+            11, count, interval, 1.))
+        clock = runtime._burst_states[11]
+        if due is not None and due < clock.time_left:
+            # Advancing just short of the next edge (the native store treats
+            # 1e-9 s as due) consumes no round.
+            self.assertEqual((), tuple(clock.advance(
+                clock.time_left - due - 1.e-8)))
         return clock
 
     def test_201ms_banks_tiny_tail_and_preserves_time_and_control(self):
@@ -198,22 +213,7 @@ class ControlBankTests(unittest.TestCase):
         self.assertEqual([1000000]*len(messages),
                          [m['source_batch_horizon_us'] for m in messages])
 
-    def test_close_retains_bank_and_new_round_resets_it(self):
-        self.runtime.update(.201, .201)
-        self.runtime.close()
-        self.assertAlmostEqual(.001, self.runtime._accumulator)
-        self.assertAlmostEqual(.001, self.runtime._control_refresh_accumulator)
-        self.runtime.battle_start(self.fixture.start)
-        self.assertEqual(0., self.runtime._accumulator)
-        self.assertEqual(0., self.runtime._control_refresh_accumulator)
-        self.assertEqual(0, self.runtime._sample_time_us)
-        self.runtime._control_refresh_accumulator = .09
-        self.runtime.authority_id = 2
-        self.runtime.battle_start(self.fixture.start)
-        self.assertEqual(.1, self.runtime._control_refresh_accumulator)
-
     def test_authority_change_refreshes_first_slice_with_carried_time_or_burst(self):
-        self.runtime.battle_start(self.fixture.start)
         self.runtime.update(.09, .09)
         self.assertEqual([], self.calls)
         self.runtime.authority_id = 2
@@ -226,8 +226,6 @@ class ControlBankTests(unittest.TestCase):
         self.arm(.02)
         self.runtime.update(.02, .12)
         self.assertTrue(self.calls[-1][2])
-        # Authority handoff starts a new source sample epoch.
-        self.assertEqual((20000, 1), self.edges[-1])
 
     def test_changed_order_refreshes_burst_slice_once_and_retains_phase(self):
         self.arm(.02, count=16)
@@ -247,7 +245,7 @@ class ControlBankTests(unittest.TestCase):
         self.assertFalse(self.calls[-1][2])
 
     def test_control_deadline_uses_callback_time_and_restores_temporary_scope(self):
-        self.runtime._decision_cache[11] = (('local',), 1.1)
+        self.runtime._decision_cache[11] = (('hold',), 1.1)
         observed = []
 
         def observe(step, now, unused_players, unused_neighbours):

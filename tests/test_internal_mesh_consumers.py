@@ -6,12 +6,18 @@ import unittest
 from unittest import mock
 
 from test_port_0922_decoded_interior import descriptor_for_record
+from test_port_0922_critical_damage import common_config_modules
 from test_port_0922_battle_projectiles import _Vector
 from gui.mods.offline_lan_0922 import internal_layout_console as catalog
 from gui.mods.offline_lan_0922 import internal_hit_layouts as layouts
 from gui.mods.offline_lan_0922 import internal_geometry as geometry
 from gui.mods.offline_lan_0922 import critical_damage
 from gui.mods.offline_lan_0922.battle_runtime import BattleRuntime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class Pose:
@@ -36,7 +42,7 @@ class Pose:
 
 
 class MeshConsumerTests(unittest.TestCase):
-    def test_cone_depth_search_reuses_exact_outside_apex_evidence(self):
+    def test_outside_apex_mesh_depth_is_one_native_search(self):
         rack = next(t for t in self.layout['targets']
                     if t['entity'] == 'ammoBay' and t['parent'] == 'hull')
         primitive = rack['primitives'][0]
@@ -44,22 +50,16 @@ class MeshConsumerTests(unittest.TestCase):
         center = primitive['center']
         apex = (primitive['minimum'][0] - .2, center[1], center[2])
         axis, depth = (1., 0., 0.), 4.
-        contains = mesh.contains
-        intersects = mesh.intersects_cone
-        with mock.patch.object(mesh, 'contains', wraps=contains) as cached:
+        # The exact outside distance proves the apex; the native depth search
+        # then owns the whole mesh query, with no containment or bisection.
+        with mock.patch.object(mesh, 'contains', wraps=mesh.contains) as contains, \
+                mock.patch.object(mesh, 'cone_entry_depth',
+                                  wraps=mesh.cone_entry_depth) as search:
             actual = layouts._primitive_cone_entry(
                 rack, primitive, apex, axis, depth, 1.)
         self.assertIsNotNone(actual)
-        self.assertEqual(1, cached.call_count)
-        # Force the old full containment query at each shrinking depth.
-        def uncached(mesh_value, origin, direction, span, tangent, **unused):
-            return intersects(mesh_value, origin, direction, span, tangent)
-        with mock.patch.object(mesh, 'intersects_cone', side_effect=uncached), \
-                mock.patch.object(mesh, 'contains', wraps=contains) as original:
-            expected = layouts._primitive_cone_entry(
-                rack, primitive, apex, axis, depth, 1.)
-        self.assertEqual(expected, actual)
-        self.assertGreater(original.call_count, cached.call_count)
+        self.assertEqual(0, contains.call_count)
+        self.assertEqual(1, search.call_count)
         target = dict(rack, primitives=(primitive,))
         with mock.patch.object(layouts, '_primitive_distance_record',
                                wraps=layouts._primitive_distance_record) as distance:
@@ -75,7 +75,7 @@ class MeshConsumerTests(unittest.TestCase):
         layouts._LAYOUT_CACHE.clear()
         self.record = catalog.CONSOLE_LAYOUTS_0922[layouts._profile_key('ussr:R45_IS-7')]
         self.descriptor = descriptor_for_record('ussr:R45_IS-7', self.record)
-        self.layout = layouts.build_layout(self.descriptor, False)
+        self.layout = layouts.build_layout(self.descriptor)
         self.math = types.SimpleNamespace(Vector3=_Vector, Matrix=Pose)
         self.assertTrue(self.layout['valid'], self.layout['validation'])
 
@@ -141,7 +141,8 @@ class MeshConsumerTests(unittest.TestCase):
                 typeDescriptor=self.descriptor, position=_Vector(), matrix=Pose(),
                 getComponents=lambda: ((self.descriptor.hull, Pose(), True),))
             armour = types.SimpleNamespace(extra=None, armor=100., vehicleDamageFactor=1.)
-            with mock.patch.dict(sys.modules, {'Math':self.math, 'BigWorld':bigworld}), \
+            with mock.patch.dict(sys.modules, dict(common_config_modules(),
+                    Math=self.math, BigWorld=bigworld)), \
                     mock.patch('random.uniform', side_effect=lambda low, high:low), \
                     mock.patch('random.random', return_value=0.):
                 damage, payload, delta = critical_damage.propose_direct(vehicle,
@@ -162,7 +163,7 @@ class MeshConsumerTests(unittest.TestCase):
         g['payload'] = 'invalid'; zone[3] = g; modules[0] = tuple(zone); record[4] = tuple(modules)
         layouts._LAYOUT_CACHE.clear()
         with mock.patch.dict(catalog.CONSOLE_LAYOUTS_0922, {key: tuple(record)}):
-            layout = layouts.build_layout(self.descriptor, False)
+            layout = layouts.build_layout(self.descriptor)
         self.assertTrue(any(r['reason']=='invalid_mesh_payload' for r in layout['mesh_rejections']))
         self.assertTrue(layout['valid'], layout['validation'])
         self.assertEqual('profile', layout['logical_entity_sources']['ammoBay']['mode'])
@@ -173,7 +174,7 @@ class MeshConsumerTests(unittest.TestCase):
         self.descriptor.turret.models.undamaged = 'vehicles/example/normal/lod0/turret_99.model'
         self.descriptor.turret.models.destroyed = 'vehicles/example/normal/lod0/turret_01.model'
         layouts._LAYOUT_CACHE.clear()
-        layout = layouts.build_layout(self.descriptor, False)
+        layout = layouts.build_layout(self.descriptor)
         self.assertFalse(any(t['parent']=='turret' and t['geometry_mode']=='decoded_mesh'
                              for t in layout['targets']))
         self.assertTrue(any(t['parent']=='hull' for t in layout['targets']))

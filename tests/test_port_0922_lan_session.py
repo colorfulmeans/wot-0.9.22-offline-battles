@@ -1,6 +1,7 @@
 from collections import OrderedDict
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -892,8 +893,6 @@ class LANSessionTests(unittest.TestCase):
                 return None
             def service_message_data(self, arena):
                 return {'arenaUniqueID': arena}
-            def should_show_immediately(self, arena):
-                return False
             def progress(self):
                 return {'battles': 1}
 
@@ -977,10 +976,6 @@ class LANSessionTests(unittest.TestCase):
                 return sorted(self.rows)
             def service_message_data(self, arena):
                 return {'arenaUniqueID': arena}
-            def should_show_immediately(self, arena):
-                return self.rows[arena].get(
-                    'watched_battle_to_end',
-                    not self.rows[arena].get('premature_leave', False))
 
         self.session._postbattle_store = Store()
         self.session._publish_postbattle_progress = mock.Mock()
@@ -1658,6 +1653,58 @@ class LANSessionTests(unittest.TestCase):
         self.assertEqual([screen], self.queue_screens)
         self.assertEqual(0, screen.leave_calls)
 
+    def test_missing_vehicle_catalog_refusal_has_its_own_message(self):
+        self.emit('welcome', {'phase': 'waiting', 'map_pool': ['01_karelia']})
+        self.assertTrue(self.queues[0].request_start('01_karelia'))
+
+        self.emit('start_denied', {'code': 'vehicle_catalog_missing'})
+
+        self.assertEqual('waiting', self.session.state)
+        self.assertEqual(
+            'The battle cannot start: your vehicle list has not reached the '
+            'LAN server. Leave the room and join it again; if this repeats, '
+            'see the diagnostic logs.', self.statuses[-1])
+
+    def test_start_refusal_replaces_the_room_line_and_is_logged(self):
+        self.emit('welcome', {'phase': 'waiting', 'map_pool': ['01_karelia']})
+        self.assertTrue(self.queues[0].request_start('01_karelia'))
+        rejected = []
+        self.queues[0].reject_start = rejected.append
+        output = io.StringIO()
+
+        with mock.patch.object(sys, 'stdout', output):
+            self.emit('start_denied', {
+                'code': 'bot_class_pool_empty',
+                'class_error': {'team': 2, 'reason': 'pool',
+                                'classes': ['SPG']}})
+
+        self.assertEqual('waiting', self.session.state)
+        self.assertIn('Team 2 cannot start', self.statuses[-1])
+        self.assertEqual([self.statuses[-1]], rejected)
+        line = next(row for row in output.getvalue().splitlines()
+                    if row.startswith('[Offline LAN 0.9.22] START denied '))
+        prefix = ('[Offline LAN 0.9.22] START denied '
+                  'code="bot_class_pool_empty" class_error=')
+        self.assertTrue(line.startswith(prefix), line)
+        self.assertEqual({'team': 2, 'reason': 'pool', 'classes': ['SPG']},
+                         json.loads(line[len(prefix):]))
+
+    def test_lost_lobby_notification_is_logged(self):
+        output = io.StringIO()
+        failing = types.SimpleNamespace(
+            SM_TYPE=types.SimpleNamespace(Warning='Warning'),
+            pushMessage=mock.Mock(side_effect=RuntimeError('lobby not ready')))
+
+        with mock.patch.object(sys.modules['gui'], 'SystemMessages', failing,
+                               create=True), \
+                mock.patch.object(sys, 'stdout', output):
+            self.module._show_status('Team 2 cannot start.')
+
+        failing.pushMessage.assert_called_once()
+        self.assertIn('[Offline LAN 0.9.22] lobby notification failed: ',
+                      output.getvalue())
+        self.assertIn('lobby not ready', output.getvalue())
+
     def _finish_first_round(self, garage):
         self.session._vehicle_provider = lambda: (garage[0], garage[1])
         self.emit('welcome', {'phase': 'waiting', 'map_pool': ['01_karelia'],
@@ -2239,6 +2286,42 @@ class LANSessionTests(unittest.TestCase):
         self.assertIs(self.client, self.session.client)
         self.assertTrue(self.session._picker_open)
         self.assertIn('invalid', self.statuses[-1])
+
+    def test_endpoint_errors_read_as_their_translated_sentence(self):
+        # parse_endpoint raises only six fixed ASCII sentences, so the notice
+        # tr(_error_text(error)) is exactly tr(sentence) in both languages.
+        translations = sys.modules[self.module.tr.__module__]._ZH
+        cases = (
+            ('LAN server must be text', None),
+            ('LAN server is empty', ''),
+            ('LAN server host is invalid', 'LAN SERVER: bad host:28782'),
+            ('LAN server port is invalid', 'LAN SERVER: 10.20.30.40:port'),
+            ('LAN server port must be 1-65535',
+             'LAN SERVER: 10.20.30.40:70000'),
+            # Text always yields a text host, so a stand-in parser raises
+            # the sixth.
+            ('LAN server host must be text',
+             ValueError('LAN server host must be text')))
+        for language in ('en', 'zh'):
+            for sentence, value in cases:
+                with self.subTest(language=language, sentence=sentence):
+                    before = len(self.statuses)
+                    with mock.patch.dict(
+                            os.environ, {'WOT_OFFLINE_UI_LANGUAGE': language}):
+                        if isinstance(value, ValueError):
+                            with mock.patch.object(
+                                    self.module.port_config, 'parse_endpoint',
+                                    side_effect=value):
+                                self.assertFalse(self.session._save_endpoint(
+                                    'LAN SERVER: 10.0.0.5'))
+                        else:
+                            self.assertFalse(
+                                self.session._save_endpoint(value))
+                        self.assertEqual([self.module.tr(sentence)],
+                                         self.statuses[before:])
+                    self.assertEqual(
+                        [translations[sentence] if language == 'zh'
+                         else sentence], self.statuses[before:])
 
     def test_initial_connection_failure_is_visible_and_retries(self):
         callbacks = {}
@@ -3059,7 +3142,7 @@ class LANSessionTests(unittest.TestCase):
         self.assertEqual([], self.battle_runtime.stopped)
         self.assertEqual(1, len(self.battle_runtime.rosters))
 
-    def test_loading_phase_roster_forwards_authority_failover(self):
+    def test_loading_phase_roster_is_forwarded_to_the_battle(self):
         start = {
             'round_id': 7, 'map': '01_karelia',
             'bot_authority_id': 'p2',

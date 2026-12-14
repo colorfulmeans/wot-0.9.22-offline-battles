@@ -3,13 +3,6 @@ using SimulationContext = offline_simulation::Context;
 
 // Numeric payloads use exactly representable doubles across Win32 CPython's
 // 32-bit PyInt boundary. Actor identities and handles keep identity() guards.
-std::int64_t simulation_wide_number(PyObject *value) {
-    const double number = finite_number(value);
-    if (std::floor(number) != number || std::abs(number) > 9007199254740991.)
-        throw Unsupported();
-    return static_cast<std::int64_t>(number);
-}
-
 PyObject *simulation_wide_result(std::int64_t value) {
     if (value < -9007199254740991LL || value > 9007199254740991LL)
         throw Unsupported();
@@ -29,8 +22,8 @@ PyObject *WOT_CDECL sim_diag_begin(PyObject *, PyObject *args) {
         const auto frame = identity(items(args)[1]);
         simulation_context(handle);
         return offline_simulation::diagnostics::ledger().begin(handle, frame)
-            ? int_new(1) : fallback();
-    } catch (...) { return fallback(); }
+            ? int_new(1) : rejected();
+    } catch (...) { return rejected(); }
 }
 
 PyObject *simulation_entry_profile(const offline_simulation::diagnostics::EntryRow &v) {
@@ -57,7 +50,7 @@ PyObject *WOT_CDECL sim_diag_end(PyObject *, PyObject *args) {
         auto &capture = offline_simulation::diagnostics::ledger();
         // End accepts the exact captured handle even after sim_close. No old
         // context is dereferenced while producing this observational result.
-        if (!capture.end(identity(items(args)[0]))) return fallback();
+        if (!capture.end(identity(items(args)[0]))) return rejected();
         std::size_t counter_count = 0;
         for (const auto &row : capture.counters) counter_count += bool(row.name);
         OwnedTuple out(7), counters(counter_count), entries(capture.entry_count + bool(capture.entry_overflow.calls)),
@@ -85,7 +78,7 @@ PyObject *WOT_CDECL sim_diag_end(PyObject *, PyObject *args) {
         out.set(6, counters.release());
         return out.release();
     } catch (const PythonAllocationFailed &) { return 0; }
-      catch (...) { return fallback(); }
+      catch (...) { return rejected(); }
 }
 
 PyObject *WOT_CDECL sim_open(PyObject *, PyObject *args) {
@@ -95,7 +88,7 @@ PyObject *WOT_CDECL sim_open(PyObject *, PyObject *args) {
         return integer_result(profile.run(offline_simulation::open,
             identity(items(args)[0]), identity(items(args)[1])));
     } catch (const PythonAllocationFailed &) { profile.fail(); return 0; }
-      catch (...) { profile.fail(); return fallback(); }
+      catch (...) { profile.fail(); return rejected(); }
 }
 
 PyObject *WOT_CDECL sim_close(PyObject *, PyObject *args) {
@@ -104,7 +97,7 @@ PyObject *WOT_CDECL sim_close(PyObject *, PyObject *args) {
         require_sequence(args, 1, true);
         profile.run(offline_simulation::close, identity(items(args)[0]));
         return int_new(1);
-    } catch (...) { profile.fail(); return fallback(); }
+    } catch (...) { profile.fail(); return rejected(); }
 }
 
 PyObject *WOT_CDECL sim_lifetime(PyObject *, PyObject *args) {
@@ -118,7 +111,7 @@ PyObject *WOT_CDECL sim_lifetime(PyObject *, PyObject *args) {
         row.set(1, integer_result(context->generation));
         return row.release();
     } catch (const PythonAllocationFailed &) { profile.fail(); return 0; }
-      catch (...) { profile.fail(); return fallback(); }
+      catch (...) { profile.fail(); return rejected(); }
 }
 
 #define WOT_SIMULATION_METHODS \

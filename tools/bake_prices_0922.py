@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vehicle_prices
-from packed_xml import read_packed_xml, TYPE_ELEMENT
+from packed_xml import read_packed_xml
 
 
 TARGET_VERSION = '0.9.22.0.1'

@@ -5,12 +5,13 @@ import unittest
 
 from test_port_0922_battle_runtime import (
     BattleRuntime, _Descriptor, _Vehicle, _Vector, _runtime)
+from runtime_bundle_fixture import with_runtime
 
 
 class HEFeedbackTests(unittest.TestCase):
     def _fixture(self, vehicle_class='heavyTank'):
         runtime = _runtime()
-        battle = BattleRuntime(runtime)
+        battle = with_runtime(BattleRuntime(), runtime)
         battle._avatar = runtime.bigworld.avatar
         battle._avatar.playerVehicleID = 10
         battle._synchronise_player_identity(10)

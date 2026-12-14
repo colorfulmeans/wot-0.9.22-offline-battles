@@ -47,16 +47,18 @@ on the unchanged shipped graph. Native logs show the affected medium tanks
 following short pending-search fallbacks rather than a completed leg.
 
 Remove slope comfort surcharges at the common A* cost owner, for both baked
-and live-ground edges. Eligible uphill/downhill steps pay distance and actual
-obstacle, water, clearance and route-deviation costs; route joins, local combat,
-withdrawal and continuation cannot restore the old surcharge. Grade, support,
-collision and directed graph links remain eligibility checks. No graph, route,
-physical coefficient or expansion-budget change is made.
+and live-ground edges (live-ground planning has since been deleted). Eligible
+uphill/downhill steps pay distance and actual obstacle, water, clearance and
+route-deviation costs; route joins, local combat, withdrawal and continuation
+cannot restore the old surcharge. Grade, support, collision and directed graph
+links remain eligibility checks. No graph, route, physical coefficient or
+expansion-budget change is made.
 
 Three regression cases fail on build 88 and pass after this correction: the
 complete reported descent must finish within 512 expansion steps; an eligible
 bump must not cause a flat bypass; live-ground planning must not zigzag across
-a legal plane, uphill or downhill. These tests also cover ordinary and authored
+a legal plane, uphill or downhill. The live-ground case has since been deleted
+with live-ground planning. These tests also cover ordinary and authored
 corridor planning. The dedicated CI now runs the completed-plan regressions.
 The six route regressions, 101 server tests and 28 other targeted join,
 clearance and ingress checks pass locally; client navigation compiles under

@@ -4,13 +4,21 @@ import types
 import unittest
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class NavigationProgressHandoffTests(unittest.TestCase):
     def setUp(self):
         self.adapter = BotAdapter('04_himmelsdorf', 1)
         self.state = dict(id=30,slot=0,team=2,position=(0.,0.,0.),yaw=math.pi/2,
-                          speed=1.,dt=.1,neighbours=[],pose_clear=lambda yaw: True)
+                          speed=1.,dt=.1,neighbours=[],pose_clear=lambda yaw: True,
+                          half_length=3.5,half_width=1.7,
+                          collision_shape=bot_descriptor_resolvers.SHAPE)
         self.target = (50.,0.,0.)
         self.order = dict(combat_mode='route',move_position=(0.,0.,-100.),
                           throttle_override=None)
@@ -105,9 +113,11 @@ class NavigationProgressHandoffTests(unittest.TestCase):
             runtime=fixture.runtime
             runtime.battle_start(fixture.start)
             target=self.target
-            owner=self.owner()
+            owner=harness._NavigatorStandIn(**vars(self.owner()))
             owner.bot_states={11:owner.bot_states[30]}
-            owner.grid=types.SimpleNamespace(cell_size=4.)
+            class Grid(harness._StaticGridLifecycle):
+                dry_segment_clear=staticmethod(lambda *args:False)
+            owner.grid=Grid()
             owner.next_target=lambda *args,**kwargs: target
             owner.driver_progress_target=lambda *args: TerrainNavigator.driver_progress_target(owner,*args)
             runtime.navigator=owner

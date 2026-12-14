@@ -5,6 +5,12 @@ from pathlib import Path
 import unittest
 from unittest import mock
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ContactEscapeLeaseTests(unittest.TestCase):
@@ -134,7 +140,8 @@ class ContactEscapeLeaseTests(unittest.TestCase):
                 break
             self.assertEqual(target, result[0])
             self.assertEqual(-1., result[1]['throttle'])
-            self.state['speed'] = vehicle_physics.longitudinal_step(vehicle_physics._DEFAULTS,
+            self.state['speed'] = vehicle_physics.longitudinal_step(
+                bot_descriptor_resolvers.drive_params(),
                 self.state['speed'], -1., False, 0., self.state['dt'])
             x, y, z = self.state['position']
             self.state['position'] = (x+math.sin(row['yaw'])*self.state['speed']*self.state['dt'],
@@ -148,7 +155,7 @@ class ContactEscapeLeaseTests(unittest.TestCase):
         self.plan()
         self.state['yaw'] = .2
         queries = []
-        def clear(bearing, distance):
+        def clear(bearing, distance, *unused):
             queries.append((bearing, distance))
             return True
         self.assertIsNotNone(self.adapter._retained_contact_escape(self.state, self.state['position'], clear))

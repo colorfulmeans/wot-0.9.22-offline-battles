@@ -88,13 +88,12 @@ class MaintenanceTest(unittest.TestCase):
                 action(self.game, is_running=lambda: True)
         self.assertEqual('old', path.read_text())
 
-    def test_old_launcher_and_external_server_cannot_resurrect_shared_settings(self):
+    def test_old_launcher_cannot_resurrect_shared_settings(self):
         launcher = 'wot-0.9.22-offline-battles.exe'
         with mock.patch.object(sys, 'frozen', True, create=True), \
                 mock.patch.object(sys, 'executable', 'C:/package/' + launcher):
             self.assertFalse(core.other_launcher_is_running(lambda: [launcher]))
             self.assertTrue(core.other_launcher_is_running(lambda: [launcher, launcher]))
-            self.assertTrue(core.other_launcher_is_running(lambda: [launcher, 'WoT-0.9.22-LAN-Server.exe']))
             with self.assertRaisesRegex(core.LauncherError, 'Could not check'):
                 core.other_launcher_is_running(mock.Mock(side_effect=OSError('denied')))
 
@@ -132,7 +131,7 @@ class MaintenanceTest(unittest.TestCase):
                 mock.patch.object(core, 'ensure_0_9_22_preferences_isolation', return_value='isolated'), \
                 mock.patch.object(bot_tactics_store.Store, 'ensure_active', return_value='default') as tactics:
             core.factory_reset_offline(self.game, base_dir='payload', is_running=lambda: False)
-        installed.assert_called_once_with(self.game, core.PORT_0_9_22, 'payload', force=True)
+        installed.assert_called_once_with(self.game, 'payload', force=True)
         restore.assert_called_once()
         tactics.assert_called_once()
         self.assertEqual({'enabled': True}, core._read_json(str(self.state / 'config.json')))

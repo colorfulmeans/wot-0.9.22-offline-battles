@@ -8,6 +8,8 @@ import unittest
 from unittest import mock
 
 import test_port_0922_bot_runtime as fixtures
+import bot_descriptor_resolvers
+import native_host
 
 
 GOAL = (204.146, 0., 208.395)
@@ -51,7 +53,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
         return state
 
     def runtime(self, actor, nav):
-        runtime = self.module.BotRuntime(1)
+        runtime = native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         runtime.adapter = BotAdapter('84_winter', 1)
         runtime.navigator = nav
@@ -94,7 +96,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
                 def proof(*args):
                     self.assertEqual(7, nav._boundary_actor)
                     if deferred:
-                        nav.grid._native_proof_revision += 1
+                        nav.grid._proof_deferred = True
                     return not deferred
                 nav._boundary_actor = 7
                 with mock.patch.object(nav.grid, 'dry_segment_clear', side_effect=proof):
@@ -136,7 +138,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
         state = self.remember_passage(nav, 7)
         runtime = self.runtime(7, nav)
         def deferred(*args):
-            nav.grid._native_proof_revision += 1
+            nav.grid._proof_deferred = True
             return False
         with mock.patch.object(nav.grid, 'dry_segment_clear', side_effect=deferred):
             result = runtime._navigation_target_impl(7, ENTRY, GOAL,
@@ -155,7 +157,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
                 nav = self.navigator(7)
                 def proof(*args):
                     if refusal == 'deferred':
-                        nav.grid._native_proof_revision += 1
+                        nav.grid._proof_deferred = True
                     return False
                 with mock.patch.object(nav.grid, 'dry_segment_clear', side_effect=proof), \
                         mock.patch.object(nav.grid, 'hull_pose_clear', return_value=refusal != 'support'):
@@ -219,7 +221,7 @@ class RuntimeLegConditionTests(unittest.TestCase):
             return corner
         nav.next_target = mock.Mock(side_effect=choose)
         order = dict(combat_mode='route', route_id='bridge', route_index=2)
-        decision = dict(now=1., yaw=0., speed=0.)
+        decision = dict(now=1., yaw=0., speed=0., half_length=SHAPE[0], half_width=SHAPE[1])
         first = runtime._navigation_target_impl(actor, position, goal, order, decision)
         self.assertNotEqual(corner, first)
         self.assertEqual(first, state['local_fallback_target'])
@@ -233,12 +235,12 @@ class RuntimeLegConditionTests(unittest.TestCase):
                 runtime, nav, goal, corner, first, order = self.occupied_scene(actor)
                 position = (0., 0., 1.)
                 kept = runtime._navigation_target_impl(actor, position, goal, order,
-                    dict(now=2., yaw=0., speed=0.))
+                    dict(now=2., yaw=0., speed=0., half_length=SHAPE[0], half_width=SHAPE[1]))
                 self.assertEqual(first, kept)
                 self.assertEqual(1, nav.next_target.call_count)
                 runtime._physical_parking_occupancy.return_value = []
                 selected = runtime._navigation_target_impl(actor, position, goal, order,
-                    dict(now=3., yaw=0., speed=0.))
+                    dict(now=3., yaw=0., speed=0., half_length=SHAPE[0], half_width=SHAPE[1]))
                 self.assertEqual(corner, selected)
                 self.assertEqual(2, nav.next_target.call_count)
                 self.assertNotIn('local_fallback_target', nav.bot_states[actor])

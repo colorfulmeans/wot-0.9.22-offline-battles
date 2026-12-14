@@ -10,6 +10,7 @@ from unittest import mock
 import test_port_0922_battle_runtime as runtime_fixture
 import test_port_0922_destructibles as sensor_fixture
 from gui.mods.offline_lan_0922 import battle_runtime, destructibles_sensor
+from runtime_bundle_fixture import with_runtime
 
 
 BattleRuntime = battle_runtime.BattleRuntime
@@ -37,7 +38,7 @@ def active_physics():
 
 def battle_fixture():
     runtime = runtime_fixture._runtime()
-    battle = BattleRuntime(runtime)
+    battle = with_runtime(BattleRuntime(), runtime)
     battle._avatar = runtime.bigworld.avatar
     battle._local_physics = active_physics()
     battle._local_support_rise_blocked = False
@@ -64,41 +65,6 @@ class SiegeContactTests(unittest.TestCase):
         self.assertEqual(before, physics)
         self.assertEqual((13.889, 12.5001), travel.physics['speedLimits'])
 
-    def test_powered_health_gate_remains_strict_and_requires_real_contact(self):
-        composite, unused, unused_siege = descriptor_pair()
-        physics = active_physics()
-        fixture = sensor_fixture.DestructiblesCompatibilityTests()
-        for kind in ('fragile', 'falling', 'structure'):
-            with self.subTest(kind=kind):
-                spec = {'kind': kind, 'health': 5}
-                if kind == 'structure':
-                    spec['boxes'] = [[-.25, -.2, -.5, .25, 1.5, .5, 73]]
-                # Reproduce the old mode-cap deadlock through the production
-                # geometry and strict mass/health law, without a native fake
-                # that always accepts a destroy. These are policy fixtures,
-                # not an assertion of the reported Paris object's health.
-                old, unused_authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec)], current_speed=1.0, kinetic_speed=physics['speedFwd'],
-                    proposal_only=True)
-                self.assertEqual('hard', old['status'])
-                cap = BattleRuntime._destructible_drive_speed_cap(composite, physics, 1.0)
-                fixed, authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec)], current_speed=1.0, kinetic_speed=cap,
-                    proposal_only=True)
-                self.assertEqual('crushed', fixed['status'])
-                self.assertTrue(fixed['requires_commit'])
-                self.assertEqual(((22, 37, 73 if kind == 'structure' else None),),
-                                 fixed['token'])
-                authority.event_sink.assert_not_called()
-                wall, unused_authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec, health=10000)], current_speed=1.0,
-                    kinetic_speed=cap, proposal_only=True)
-                self.assertEqual('hard', wall['status'])
-                far, unused_authority, unused_descriptor = fixture._stationary_contact_status(
-                    [dict(spec, x=10.0)], current_speed=1.0,
-                    kinetic_speed=cap, proposal_only=True)
-                self.assertIsNone(far['token'])
-
     def test_ordinary_vehicle_and_disabled_limit_keep_existing_capacity(self):
         physics = active_physics()
         ordinary = runtime_fixture._Descriptor()
@@ -109,26 +75,13 @@ class SiegeContactTests(unittest.TestCase):
         self.assertEqual(0.0, BattleRuntime._destructible_drive_speed_cap(
             composite, physics, 1.0))
 
-    def test_powered_column_commit_publishes_real_speed_and_exact_identity(self):
-        fixture = sensor_fixture.DestructiblesCompatibilityTests()
-        detail, authority, unused = fixture._stationary_contact_status(
-            [{'kind': 'falling', 'health': 5}], current_speed=1.0,
-            kinetic_speed=13.889, return_detail=True, kinetic_commit=True)
-        self.assertEqual('crushed', detail['status'])
-        self.assertTrue(detail['used_kinetic_speed'])
-        self.assertEqual(((22, 37, None),), detail['token'])
-        authority.destroy_column.assert_called_once()
-        self.assertEqual(1.0, authority.destroy_column.call_args.args[4])
-        event = authority.event_sink.call_args.args[0]
-        self.assertEqual('column', event['destructible_kind'])
-        self.assertEqual(1.0, event['speed'])
-
     def test_visible_translation_uses_retained_pair_without_accelerating_motion(self):
         battle, entity, unused, unused_travel, unused_siege = battle_fixture()
         proposal = mock.Mock(return_value={'status': 'clear', 'token': None})
         battle._destructibles = types.SimpleNamespace(
             _catalog_motion_proposal=proposal,
-            _catalog_motion_blocked=mock.Mock(return_value=proposal.return_value))
+            _catalog_motion_blocked=mock.Mock(return_value=proposal.return_value),
+            _tree_motion_proposal=runtime_fixture._tree_clear)
         before = copy.deepcopy(battle._local_physics)
         with mock.patch.object(battle_runtime.world_collision,
                                'check_horizontal_collision', return_value='clear'):
@@ -155,9 +108,12 @@ class SiegeContactTests(unittest.TestCase):
     def test_bot_translation_and_pivot_use_the_same_retained_mode_pair(self):
         battle, unused_entity, unused, travel, siege = battle_fixture()
         battle._bots = types.SimpleNamespace(states={11: {'movement_dir': -1}},
-                                             _descriptor_pairs={11: (travel, siege)})
+                                             _descriptor_pairs={11: (travel, siege)},
+                                             _turn_speeds={},
+                                             motion_world_corridor_reusable=lambda *unused: False)
         resolver = mock.Mock(return_value={'status': 'clear', 'token': None})
-        battle._destructibles = types.SimpleNamespace(_catalog_motion_blocked=resolver)
+        battle._destructibles = types.SimpleNamespace(_catalog_motion_blocked=resolver,
+                                                      _tree_motion_proposal=runtime_fixture._tree_clear)
         with mock.patch.object(battle_runtime.world_collision,
                                'check_horizontal_collision', return_value='clear'):
             self.assertEqual('clear', battle._resolve_bot_motion(
@@ -183,7 +139,8 @@ class SiegeContactTests(unittest.TestCase):
                                                    'requires_commit': True})
                 commit = mock.Mock(return_value={'status': 'crushed', 'token': token})
                 battle._destructibles = types.SimpleNamespace(
-                    _catalog_motion_proposal=proposal, _catalog_motion_blocked=commit)
+                    _catalog_motion_proposal=proposal, _catalog_motion_blocked=commit,
+                    trusted_tree_identity_status_1513=runtime_fixture._not_a_tree)
                 battle._destructible_pose_sweep = mock.Mock(side_effect=(
                     proposal.return_value, commit.return_value))
                 battle._resolve_player_descriptor = mock.Mock(return_value=composite)

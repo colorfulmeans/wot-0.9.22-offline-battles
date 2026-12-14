@@ -140,11 +140,10 @@ def descriptor_snapshot(vehicle, record, turret='turret_01', pc_frames=None):
 
 
 def geometry_inventory(vehicle, verify=False, pc_frames=None):
-    key, compiled = internal_hit_layouts._compiled_profile(vehicle)
+    key, unused_compiled = internal_hit_layouts._compiled_profile(vehicle)
     record = internal_layout_console.CONSOLE_LAYOUTS_0922.get(key)
     if record is None:
-        return {'provenance': 'reconstructed_archetype' if compiled is not None else 'unavailable',
-                'decoded_meshes': [], 'fallback_retained': compiled is not None}
+        return {'provenance': 'unavailable', 'decoded_meshes': []}
     meshes = []
     for item in mesh_records(record):
         g = item['geometry']
@@ -159,7 +158,7 @@ def geometry_inventory(vehicle, verify=False, pc_frames=None):
             if not row['verified']:
                 raise ValueError('mesh metadata mismatch: ' + vehicle)
         meshes.append(row)
-    result = {'provenance': 'decoded_console_mesh', 'fallback_retained': False,
+    result = {'provenance': 'decoded_console_mesh',
         'decoded_meshes': meshes, 'missing_modules': record[3],
         'missing_crew_slots': [i for i, alternatives in enumerate(record[5]) if not alternatives],
         'native_owned': ['gun', 'leftTrack', 'rightTrack']}
@@ -169,7 +168,7 @@ def geometry_inventory(vehicle, verify=False, pc_frames=None):
         for turret in turrets:
             internal_hit_layouts._LAYOUT_CACHE.clear()
             started = time.perf_counter()
-            layout = internal_hit_layouts.build_layout(descriptor_snapshot(vehicle, record, turret, pc_frames), False)
+            layout = internal_hit_layouts.build_layout(descriptor_snapshot(vehicle, record, turret, pc_frames))
             build_us = (time.perf_counter() - started) * 1e6
             timings = {'build_us': build_us}
             if layout['valid']:
@@ -205,7 +204,6 @@ def review_report(report):
         selection = row.get('resource_selection', {})
         meshes = geometry.get('decoded_meshes', ())
         entry = {'vehicle': row['vehicle'], 'provenance': geometry['provenance'],
-            'fallback_retained': geometry['fallback_retained'],
             'packages': sorted(set(m['source_package'] for m in meshes)),
             'selected_archive_id': selection.get('archive_id_used'),
             'inherited_from': selection.get('inherited_from'),

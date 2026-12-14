@@ -23,6 +23,7 @@ import threading
 import time
 import uuid
 import zipfile
+from gui.mods.offline_lan_0922.error_text import _error_text
 try:
     import cPickle as _pickle
 except ImportError:
@@ -30,7 +31,7 @@ except ImportError:
 
 RUNTIME_RESOURCE = 'res/offline_replay/recorder-runtime.zip'
 RUNTIME_DIGEST = '8b9db9977d43f45c5153edf1f7c9084f1c1190f85daaf1d8b77df5bdb5311d14'
-PACKAGE_NAME = 'org.colorfulmeans.offline_lan_0922_1.1.3.wotmod'
+PACKAGE_NAME = 'org.colorfulmeans.offline_lan_0922_1.1.4.wotmod'
 MAX_FRAME = 4 * 1024 * 1024
 MAX_QUEUE_BYTES = 16 * 1024 * 1024
 MAX_QUEUE_PACKETS = 512
@@ -289,7 +290,7 @@ class ProcessRecorder(object):
                     self._notice(row)
                     return
         except Exception as error:
-            self._fail('status: ' + str(error))
+            self._fail('status: ' + _error_text(error))
 
     def _write_pipe(self, process):
         try:
@@ -317,7 +318,7 @@ class ProcessRecorder(object):
                     time.sleep(0.002)
         except Exception as error:
             if not self._abort:
-                self._fail('pipe: ' + str(error))
+                self._fail('pipe: ' + _error_text(error))
 
     def _run(self):
         process = None
@@ -373,7 +374,7 @@ class ProcessRecorder(object):
             if not self._saved and not self.failed:
                 self._fail('writer_exited_without_completion:%s' % process.returncode)
         except Exception as error:
-            self._fail('process: ' + str(error))
+            self._fail('process: ' + _error_text(error))
             if process is not None and process.poll() is None:
                 try:
                     process.terminate()

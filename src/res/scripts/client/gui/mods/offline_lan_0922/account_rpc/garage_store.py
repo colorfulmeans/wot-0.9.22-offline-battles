@@ -31,6 +31,7 @@ from gui.mods.offline_lan_0922 import crew_recruits
 from gui.mods.offline_lan_0922.account_rpc import data, economy
 from gui.mods.offline_lan_0922.account_rpc.garage import (
     STOCKED_ITEM_TYPES, mirror_shells_layout)
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 try:
@@ -281,7 +282,7 @@ def _contained(refused, name, operation, garage_error):
     try:
         return operation()
     except garage_error as error:
-        refused.append('%s (%s)' % (name, error))
+        refused.append('%s (%s)' % (name, _error_text(error)))
         return None
 
 
@@ -592,7 +593,7 @@ class GarageStore(object):
         try:
             port_config.write_json(self._path, payload)
         except (IOError, OSError) as error:
-            _log('the garage state could not be saved: %s' % error)
+            _log('the garage state could not be saved: %s' % _error_text(error))
             return False
         self._remember_saved(payload)
         return True
@@ -1169,11 +1170,11 @@ class GarageStore(object):
                 if (key is None or key in skipped or
                         len(skipped) >= MAX_CONTAINED_VEHICLES):
                     _log('the saved garage state is inconsistent (%s)'
-                         % error)
+                         % _error_text(error))
                     break
                 skipped.add(key)
                 _log('the saved garage for vehicle %s is inconsistent; that '
-                     'one vehicle is restored as stock (%s)' % (key, error))
+                     'one vehicle is restored as stock (%s)' % (key, _error_text(error)))
                 continue
             return self._commit(snapshot, stored, staged, applied, skipped)
 
@@ -1190,7 +1191,7 @@ class GarageStore(object):
                 self._path, port_config.QUARANTINE_REJECTED)
             _log('the saved garage state could not be published at all; using '
                  'the stock garage (%s). The refused file was kept as %s'
-                 % (error, kept if kept is not None else '(no copy)'))
+                 % (_error_text(error), kept if kept is not None else '(no copy)'))
             # Do not trust receipt markers whose matching crew descriptors
             # could not be restored.  A pending server receipt may now safely
             # rebuild the award on the fresh bootstrap garage.
@@ -1465,7 +1466,7 @@ class GarageStore(object):
                 value = json.load(stream)
         except (IOError, OSError, ValueError) as error:
             _log('the saved garage state in %s is unreadable (%s)'
-                 % (path, error))
+                 % (path, _error_text(error)))
             return None
         if not isinstance(value, dict):
             _log('the saved garage state in %s has an unexpected shape'

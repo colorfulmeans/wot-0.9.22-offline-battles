@@ -19,10 +19,6 @@ from . import destructibles_sensor as sensor
 from .worker_diagnostics import observed_ray, count
 from .collision_flags import VEHICLE_SKIP_FLAGS
 
-_SKIN_LAWS = (sensor._compiled_motion_skin_1513,
-              sensor._owned_component_skin_1513,
-              sensor._anonymous_original_surface_1513)
-
 
 class EngineQuery(object):
     def __init__(self, owner, backend, ray_label='native.motion.ray',
@@ -31,9 +27,9 @@ class EngineQuery(object):
         self._avatar = owner._avatar
         self._runtime = owner._runtime
         self._space = self._avatar.spaceID
-        self._generation = getattr(owner, '_generation', None)
-        self._bots = getattr(owner, '_bots', None)
-        self._round = getattr(self._bots, 'round_id', None)
+        self._generation = owner._generation
+        self._bots = owner._bots
+        self._round = None if self._bots is None else self._bots.round_id
         self._thread = _thread_ident()
         self._native_ray = self._runtime.bigworld.wg_collideSegment
         self._ray_label = ray_label
@@ -47,8 +43,6 @@ class EngineQuery(object):
         safe = lambda function: functools.partial(self._invoke, function)
         # This tuple is borrowed only by one synchronous native Session.
         # Its indices are documented by engine_query::Capability.
-        skin_method = getattr(type(self), '_skin', None)
-        skin_function = getattr(skin_method, 'im_func', skin_method)
         self.capabilities = (
             safe(self._vector), safe(self._xyz), safe(operator.attrgetter('length')),
             safe(operator.add), safe(operator.sub), safe(self._scale),
@@ -57,13 +51,7 @@ class EngineQuery(object):
             backend.engine_query_filter, self.failed, self.unavailable,
             safe(self._can_recast),
             (sensor._SOFT_STATIC_MAX_SKIPS, sensor._SHOT_RAY_EPSILON),
-            self._recover_ground, safe(self._segment), int(
-                _SKIN_LAWS == (sensor._compiled_motion_skin_1513,
-                               sensor._owned_component_skin_1513,
-                               sensor._anonymous_original_surface_1513) and
-                all(getattr(law, '__module__', '') == sensor.__name__
-                    for law in _SKIN_LAWS) and
-                skin_function is _PINNED_SKIN))
+            self._recover_ground, safe(self._segment))
 
     def _segment(self, start, end):
         # One Python boundary preserves the exact native Vector3 rounding and
@@ -76,9 +64,9 @@ class EngineQuery(object):
                 self.owner._avatar is not self._avatar or
                 self.owner._runtime is not self._runtime or
                 self._avatar.spaceID != self._space or
-                getattr(self.owner, '_generation', None) != self._generation or
-                getattr(self.owner, '_bots', None) is not self._bots or
-                getattr(self._bots, 'round_id', None) != self._round):
+                self.owner._generation != self._generation or
+                self.owner._bots is not self._bots or
+                (None if self._bots is None else self._bots.round_id) != self._round):
             raise RuntimeError('Native engine query owner changed')
 
     def begin_ray_scope(self, reuse_readonly=False):
@@ -207,6 +195,3 @@ class EngineQuery(object):
     def _skipped():
         sensor.g_offh_destr_ground_skips = getattr(
             sensor, 'g_offh_destr_ground_skips', 0) + 1
-
-
-_PINNED_SKIN = getattr(EngineQuery._skin, 'im_func', EngineQuery._skin)

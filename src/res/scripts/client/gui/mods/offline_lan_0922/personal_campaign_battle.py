@@ -11,6 +11,7 @@ from __future__ import division
 import base64
 
 from gui.mods.offline_lan_0922 import mission_events
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 _CLASSES = frozenset(('lightTank', 'heavyTank', 'mediumTank', 'AT-SPG', 'SPG'))
 _DECORATION = frozenset(('title', 'description', 'hideInGui'))
@@ -685,7 +686,7 @@ def evaluate(snapshot, receipt, vehicles_module=None, definition_provider=None,
         except Exception as error:
             # A missing or malformed installed mission must not leave the
             # otherwise valid battle's ordinary settlement permanently pending.
-            result['unsupported'][key] = ['mission resource: ' + str(error)]
+            result['unsupported'][key] = ['mission resource: ' + _error_text(error)]
             continue
         if not isinstance(definition, dict):
             result['unsupported'][key] = ['mission resource']

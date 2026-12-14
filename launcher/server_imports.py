@@ -6,7 +6,6 @@ this file. ``test_launcher_core.py`` fails when a server adds an import that is
 missing here.
 """
 
-import argparse
 import array
 import base64
 import calendar
@@ -40,7 +39,6 @@ import zipfile
 import zlib
 
 SERVER_STDLIB_MODULES = (
-    argparse.__name__,
     array.__name__,
     base64.__name__,
     calendar.__name__,

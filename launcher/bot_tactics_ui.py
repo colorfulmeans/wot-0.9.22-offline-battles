@@ -8,10 +8,9 @@ except ImportError:
     import ui_layout
 import copy
 import math
-from pathlib import Path
 import uuid
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog, simpledialog
+from tkinter import ttk, messagebox, filedialog
 
 try:
     from . import bot_tactics_store as storage
@@ -29,7 +28,6 @@ except ImportError:
 
 from gui.mods.offline_lan_0922 import route_network
 contract = storage.contract
-PARAM_LABELS = labels.PARAM_NAMES
 
 
 class LocalizedCombobox(ttk.Combobox):
@@ -117,7 +115,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         self.builtin = self.document['name'] == 'Default'
         self.history_buttons = []
         self.selection = None; self.selected_point = None; self.drag = None; self._drag_started = False
-        self.network_mode = '';self.network_link = '';self.connection_colors = CLASS_COLORS
+        self.network_mode = '';self.connection_colors = CLASS_COLORS
         self.wait_edit = False; self.selected_wait = None
         self._wait_add_at_parent = False
         self._wait_parent_cleared = False
@@ -192,8 +190,6 @@ class BotTacticsEditor(ConnectionEditorMixin):
                 item = next(v for v in self.entry()[kind] if v['id'] == identity.partition('@')[0])
                 text = self._custom_caption(kind,item,identity.partition('@')[2] or None)
             self.items.item(iid, text=text)
-        for key,(selection,mode,link) in getattr(self,'tree_connections',{}).items():
-            if self.items.exists(key):self.items.item(key,text=self._connection_caption(mode,link))
         self.redraw()
         for preview in getattr(self,'previews',[]):
             if preview.root.winfo_exists():preview.set_language(language)
@@ -563,19 +559,11 @@ class BotTacticsEditor(ConnectionEditorMixin):
     def _history_scope(self):
         return 'behavior' if self.book.index(self.book.select()) == 0 else 'maps'
 
-    @property
-    def undo_stack(self):
-        return self.histories[self._history_scope()][0]
-
-    @property
-    def redo_stack(self):
-        return self.histories[self._history_scope()][1]
-
     def checkpoint(self, scope='maps'):
         self._connection_snapshot=None
         if scope=='maps' and self.selection and self.selection[0] in ('builtin','routes'):
             self._connection_snapshot=(copy.deepcopy(self.document),{key:(list(pair[0]),list(pair[1])) for key,pair in self.histories.items()},
-                self.selection,self.network_mode,self.network_link,self.selected_point,
+                self.selection,self.network_mode,self.selected_point,
                 copy.deepcopy({key:(self._selected_parent() or {}).get(key) for key in ('points','defense')}))
         undo,redo=self.histories[scope]
         undo.append(copy.deepcopy(self.document[scope]));del undo[:-50];redo.clear()
@@ -620,7 +608,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
             if changed or shared_geometry:
                 try:self._sync_connection_scope()
                 except Exception as error:
-                    self.document,self.histories,self.selection,self.network_mode,self.network_link,self.selected_point=snapshot[:6]
+                    self.document,self.histories,self.selection,self.network_mode,self.selected_point=snapshot[:5]
                     self._refresh_items();self.error(error);return False
         self.status.set(self.tr('尚未保存。','Unsaved changes.') if self.dirty() else self.tr('已保存。','Saved.'))
         self._refresh_history();self.redraw()
@@ -731,16 +719,13 @@ class BotTacticsEditor(ConnectionEditorMixin):
 
     def _builtin_views(self):
         if self.route_class_var.get() in ('SPG','spg_attack'):return
-        graph = self.graph_cache.get(self.map_name) or {}
         tags = contract.CLASSES[:-1] if self.route_class_var.get() == 'total' else (self.route_class_var.get(),)
-        for route in graph.get('routes', {}).get(str(self.team), ()):
-            route=dict(route,waypoints=route_geometry.display_points(route['waypoints'],graph,self.team))
+        for route in getattr(self, 'baseline_sources', {}).get(str(self.team), ()):
             for tag in tags:
                 if tag == 'SPG':continue
-                weights = route.get('class_weights') or {}
                 edit=self._default_edit(route,tag) or {}
                 # All existing class geometry remains visible; reserve lanes are not deletions.
-                if edit.get('disabled') or any(v.get('disabled') and v.get('class_tag','all')=='all' and v['team']==self.team and v['id']==route['id'] for v in self.entry().get('default_routes',())):continue
+                if edit.get('disabled') or any(v.get('disabled') and v.get('class_tag','all')=='all' for v in self._default_rows(route['id'])):continue
                 identity = route['id'] + '@' + tag if self.route_class_var.get() == 'total' else route['id']
                 yield route, tag, identity
 
@@ -751,13 +736,13 @@ class BotTacticsEditor(ConnectionEditorMixin):
                 return next((p for p in self.entry()['positions'] if p['id']==identity),
                             copy.deepcopy(next((p for p in self.spg_defaults if p['id']==identity),None)))
             if kind=='builtin':
-                source=next((r for r in (self.graph_cache.get(self.map_name) or {}).get('routes',{}).get(str(self.team),())
+                source=next((r for r in getattr(self,'baseline_sources',{}).get(str(self.team),())
                              if r['id']==identity.partition('@')[0]),None)
                 if source is None:return None
                 edit=self._default_edit(source,self._route_scope())
                 result=dict(id=source['id'],label=self._default_name(source['id'],self._route_scope(),'zh'),team=self.team,class_tag=self._route_scope(),
                             symmetric=bool(edit.get('symmetric',False)) if edit else self._default_route_symmetry(),
-                            points=copy.deepcopy(route_geometry.display_points(edit['points'] if edit else source['waypoints'],self.graph_cache[self.map_name],self.team)))
+                            points=copy.deepcopy(edit['points'] if edit else source['waypoints']))
                 if edit:
                     for key in ('tier','node_ids','defense'):
                         if key in edit:result[key]=copy.deepcopy(edit[key])
@@ -769,9 +754,30 @@ class BotTacticsEditor(ConnectionEditorMixin):
         return None
 
 
+    def _default_rows(self, identity, team=None):
+        # A battle keeps the Default's row for every class the profile does not define.
+        team=self.team if team is None else team
+        own=[r for r in self.entry().get('default_routes',()) if r['id']==identity and r['team']==team]
+        defined={r.get('class_tag','all') for r in own}
+        return own+[r for r in getattr(self,'baseline_entry',{}).get('default_routes',())
+                    if r['id']==identity and r['team']==team and r.get('class_tag','all') not in defined]
+
+    def _adopt_default_rows(self, identity, teams, scopes=None):
+        # The profile stores only what differs from the Default. Before an edit
+        # writes rows of this route, it starts from the Default's own row for
+        # each team and class the profile does not define yet.
+        edits=self._ensure_entry().setdefault('default_routes',[])
+        defined={(r['team'],r.get('class_tag','all')) for r in edits if r['id']==identity}
+        for row in getattr(self,'baseline_entry',{}).get('default_routes',()):
+            key=(row['team'],row.get('class_tag','all'))
+            if (row['id']==identity and row['team'] in teams and key not in defined
+                    and (scopes is None or key[1] in scopes)):
+                edits.append(copy.deepcopy(row));defined.add(key)
+        return edits
+
     def _default_edit(self, source, scope=None):
         scope=self._route_scope() if scope is None else scope
-        edits=[r for r in self.entry().get('default_routes',()) if r['id']==source['id'] and r['team']==self.team]
+        edits=self._default_rows(source['id'])
         return next((r for r in edits if r.get('class_tag','all')==scope),
                     next((r for r in edits if r.get('class_tag','all')=='all'),None))
 
@@ -798,7 +804,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
                     other['mirror_id']=new['id'];new['mirror_id']=other['id'];entries.append(other)
                 entries.append(new);self.selection=('routes',new['id']+('@'+scope if self.route_class_var.get()=='total' else ''));item=new
             return item
-        edits=self._ensure_entry().setdefault('default_routes',[])
+        edits=self._adopt_default_rows(item['id'],(self.team,),(item['class_tag'],))
         edit=next((r for r in edits if r['id']==item['id'] and r['team']==self.team and
                    r.get('class_tag','all')==item['class_tag']),None)
         if edit is None:
@@ -827,7 +833,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         if not item.get('symmetric') or not self._symmetry_allowed():return
         other=3-self.team
         if self.selection[0]=='builtin':
-            entries=self._ensure_entry().setdefault('default_routes',[])
+            entries=self._adopt_default_rows(item['id'],(other,),(item.get('class_tag','all'),))
             peer=next((r for r in entries if r['team']==other and r['id']==item['id'] and
                        r.get('class_tag','all')==item.get('class_tag','all')),None)
             if peer is None:peer=dict(id=item['id']);entries.append(peer)
@@ -875,7 +881,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         item['symmetric']=enabled
         if enabled:self._sync_symmetry()
         elif self.selection[0]=='builtin':
-            for r in self.entry().get('default_routes',()):
+            for r in self._adopt_default_rows(item['id'],(3-self.team,),(item.get('class_tag','all'),)):
                 if r['id']==item['id'] and r.get('class_tag','all')==item.get('class_tag','all'):r['symmetric']=False
         else:
             for r in self.entry()['routes']:
@@ -892,9 +898,10 @@ class BotTacticsEditor(ConnectionEditorMixin):
             for spawn,base,radius in zip(spawns,bases,radii)))
 
     def _load_map(self):
-        self.network_mode='';self.network_link='';self.wait_edit=False;self.selected_wait=None;self.drag=None
+        self.network_mode='';self.wait_edit=False;self.selected_wait=None;self.drag=None
         meta=contract.MAPS[self.map_name]
         self.baseline_entry=contract.default_map(self.map_name)
+        self.baseline_sources=contract.baseline_routes(self.map_name,self.baseline_entry)
         self.view=storage.ViewTransform(meta['bounds'],700,600)
         if self.map_name not in self.graph_cache:
             try:self.graph_cache[self.map_name]=storage.graph_data(self.map_name)
@@ -921,7 +928,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         self.map_name=self.map_labels[self.map_var.get()];self.team=int(self.team_var.get());self._load_map()
 
     def change_route_class(self):
-        self.network_mode='';self.network_link='';self.selection=None;self.selected_point=None;self.drag=None
+        self.network_mode='';self.selection=None;self.selected_point=None;self.drag=None
         self._refresh_items()
 
     def _visible_for_class(self, kind, item):
@@ -940,20 +947,20 @@ class BotTacticsEditor(ConnectionEditorMixin):
         return self.tr(' [优先级 %d]',' [Priority %d]')%value
 
     def _default_name(self, identity, scope, language=None):
-        edits=[r for r in self.entry().get('default_routes',()) if r['id']==identity and r['team']==self.team and 'label' in r]
+        edits=[r for r in self._default_rows(identity) if 'label' in r]
         edit=next((r for r in edits if r.get('class_tag','all')==scope),
                   next((r for r in edits if r.get('class_tag','all')=='all'),None))
         return labels.tactic_name(edit['label'],language or self.language) if edit else labels.route_label(identity,language or self.language)
 
     def _sync_default_name(self, item):
         # Naming never copies geometry, priorities or deletion state.
-        edits=self._ensure_entry().setdefault('default_routes',[])
         scope=item.get('class_tag','all')
         teams=(self.team,3-self.team) if item.get('symmetric') else (self.team,)
+        edits=self._adopt_default_rows(item['id'],teams,None if scope=='all' else (scope,))
         for team in teams:
             peer=next((r for r in edits if r['id']==item['id'] and r['team']==team and r.get('class_tag','all')==scope),None)
             if peer is None:
-                source=next((r for r in (self.graph_cache.get(self.map_name) or {}).get('routes',{}).get(str(team),()) if r['id']==item['id']),None)
+                source=next((r for r in getattr(self,'baseline_sources',{}).get(str(team),()) if r['id']==item['id']),None)
                 if source is None:continue
                 inherited=next((r for r in edits if r['id']==item['id'] and r['team']==team and r.get('class_tag','all')=='all'),None)
                 pts=(inherited or {}).get('points',source['waypoints'])
@@ -1021,26 +1028,24 @@ class BotTacticsEditor(ConnectionEditorMixin):
         for item in self.entry()['routes']:
             if item['team']!=self.team or item.get('purpose')!='spg_attack' or not self._visible_for_class('routes',item):continue
             insert_custom(item,'SPG' if self.route_class_var.get()=='total' else None)
-        self._refresh_connection_tree()
         if self.selection and self.items.exists(':'.join(self.selection)):
-            self.items.selection_set(self._connection_tree_key() or ':'.join(self.selection))
+            self.items.selection_set(':'.join(self.selection))
         else:self.selection=None
         self._refresh_properties();self.redraw()
 
     def select_item(self,event=None):
         values=self.items.selection();key=values[0] if values else None
-        connection=getattr(self,'tree_connections',{}).get(key)
-        selected,mode,link=connection if connection else (tuple(key.split(':',1)) if key else None,'','')
-        if not connection and selected==self.selection and self.network_mode=='defense':mode='defense'
-        if (selected,mode,link)!=(self.selection,self.network_mode,self.network_link):
-            self.selection=selected;self.network_mode=mode;self.network_link=link
+        selected,mode=(tuple(key.split(':',1)) if key else None),''
+        if selected==self.selection and self.network_mode=='defense':mode='defense'
+        if (selected,mode)!=(self.selection,self.network_mode):
+            self.selection=selected;self.network_mode=mode
             self.selected_point=0 if mode else None;self.selected_wait=None;self.wait_edit=False
         self._refresh_properties();self.redraw()
 
     def _refresh_properties(self):
         parent=self._selected_parent()
         if self.network_mode and (parent is None or not self._connection_points(parent)):
-            self.network_mode='';self.network_link='';self.selected_point=None
+            self.network_mode='';self.selected_point=None
         item=self._selected()
         route = self.selection and (self.selection[0]=='routes' or bool(self.network_mode))
         builtin = self.selection and self.selection[0]=='builtin'
@@ -1091,11 +1096,11 @@ class BotTacticsEditor(ConnectionEditorMixin):
     def new_route(self):
         if self.route_class_var.get()=='total':
             self.error(self.tr('请先选择具体车型或全部车型，再新建路线。','Choose a vehicle class or All classes before creating a route.'));return
-        # SPG routes are explicit endgame routes, distinct from parking connections.
+        # SPG routes are explicit endgame routes; parking uses automatic navigation.
         self.checkpoint();identity='r_'+uuid.uuid4().hex[:12]
         scope=self.route_class_var.get()
         if scope in ('SPG','spg_attack'):scope='SPG';self.route_class_var.set('spg_attack')
-        self.network_mode='';self.network_link=''
+        self.network_mode=''
         self.wait_edit=False;self.selected_wait=None
         self._ensure_entry()['routes'].append(dict(id=identity,label=self.tr('新路线','New route'),team=self.team,
             classes=list(contract.CLASSES[:-1]) if scope=='all' else [scope],class_priorities={tag:contract.DEFAULT_ROUTE_PRIORITY for tag in (contract.CLASSES[:-1] if scope=='all' else (scope,)) if tag!='SPG'},slots=[],policy='preferred',capacity=3,weight=1.0,
@@ -1110,7 +1115,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
 
     def new_position(self):
         self.route_class_var.set('SPG')
-        self.network_mode='';self.network_link='';self.wait_edit=False;self.selected_wait=None
+        self.network_mode='';self.wait_edit=False;self.selected_wait=None
         self.checkpoint();identity='p_'+uuid.uuid4().hex[:12]
         base=self.graph_cache[self.map_name]['objective_bases'][self.team-1]
         other=contract.MAPS[self.map_name]['bases'][2-self.team]
@@ -1123,7 +1128,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         if self.builtin or self.network_mode:return
         item=self._selected_parent()
         if self.selection and self.selection[0]=='builtin':
-            source=next((v for v in self.graph_cache[self.map_name].get('routes',{}).get(str(self.team),()) if v['id']==self._route_identity()),None)
+            source=next((v for v in getattr(self,'baseline_sources',{}).get(str(self.team),()) if v['id']==self._route_identity()),None)
             if source:
                 points=copy.deepcopy(item['points'])
                 anchors=route_geometry.anchors(self.graph_cache[self.map_name],self.team)
@@ -1148,7 +1153,6 @@ class BotTacticsEditor(ConnectionEditorMixin):
         if self.selection[0]=='routes' and self.route_class_var.get()=='total':new['classes']=[self._route_scope()]
         new['id']=('r_' if self.selection[0]=='routes' else 'p_')+uuid.uuid4().hex[:12];new['label']+=self.tr(' 副本',' copy')
         new.pop('mirror_id',None);new.pop('symmetric',None);new.pop('family',None)
-        new.pop('travel',None);new.pop('links',None)
         kind='positions' if self.selection[0]=='builtin_positions' else self.selection[0]
         self._ensure_entry()[kind].append(new)
         identity=new['id']+'@'+new['classes'][0] if kind=='routes' and self.route_class_var.get()=='total' else new['id']
@@ -1165,7 +1169,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
                     self._builtin_caption(self.selection[1])+'?',parent=self.root):return
             self.checkpoint();scope=self._route_scope();identity=item['id']
             teams=(self.team,3-self.team) if item.get('symmetric') else (self.team,)
-            edits=self._ensure_entry().setdefault('default_routes',[])
+            edits=self._adopt_default_rows(identity,teams,None if scope=='all' else (scope,))
             for team in teams:
                 target=next((r for r in edits if r['id']==identity and r['team']==team and r.get('class_tag','all')==scope),None)
                 if target is None:
@@ -1184,7 +1188,6 @@ class BotTacticsEditor(ConnectionEditorMixin):
             deleted=entry.setdefault('deleted_positions',[])
             if item['id'] not in deleted:deleted.append(item['id'])
             entry['positions'][:]=[p for p in entry['positions'] if p['id']!=item['id']]
-            self._remove_parking_references(item['id'])
             self.selection=None;self.selected_point=None;self._refresh_items();self.mark();return
         if not messagebox.askyesno(self.tr('删除','Delete'),item['label']+'?',parent=self.root):return
         self.checkpoint()
@@ -1200,7 +1203,6 @@ class BotTacticsEditor(ConnectionEditorMixin):
             self.entry()['routes'][:]=[r for r in self.entry()['routes'] if r.get('family',r['id']) not in families]
         else:
             self.entry()[self.selection[0]].remove(item)
-            self._remove_parking_references(item['id'])
         self.selection=None;self.network_mode='';self._refresh_items();self.mark()
 
     def reset_builtin(self):
@@ -1210,8 +1212,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
             if original is not None:
                 self.checkpoint();entry=self._ensure_entry()
                 entry['positions'][:]=[p for p in entry['positions'] if p['id']!=original['id']]
-                restored=copy.deepcopy(original);entry['positions'].append(restored)
-                self._sync_parking_endpoints(restored)
+                entry['positions'].append(copy.deepcopy(original))
                 entry['deleted_positions']=[p for p in entry.get('deleted_positions',()) if p!=original['id']]
                 self.selected_point=None;self._refresh_items();self.mark(sync=False);return
         if self.selection and self.selection[0]=='builtin':
@@ -1236,13 +1237,6 @@ class BotTacticsEditor(ConnectionEditorMixin):
         scope=self._route_scope();item=self._selected()
         remaining=copy.deepcopy([r for r in edits if not (r['id']==self._route_identity() and r.get('class_tag','all')==scope and
                    (r['team']==self.team or item.get('symmetric')))])
-        if scope=='all':
-            graph=self.graph_cache.get(self.map_name) or {}
-            for edit in remaining:
-                if (edit['id']!=item['id'] or edit.get('class_tag','all') not in contract.CLASSES[:-1] or
-                        (edit['team']!=self.team and not item.get('symmetric'))):continue
-                source=next((r for r in graph.get('routes',{}).get(str(edit['team']),()) if r['id']==item['id']),None)
-                if source:edit['points']=[list(p[:2])+[0] for p in source['waypoints']]
         if remaining==edits:return
         self.checkpoint()
         if remaining:self.entry()['default_routes']=remaining
@@ -1391,7 +1385,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         if checkpoint:self.checkpoint()
         item=self._editable_item();item['symmetric']=False
         if self.selection[0]=='builtin':
-            for peer in self.entry().get('default_routes',()):
+            for peer in self._adopt_default_rows(item['id'],(3-self.team,),(item.get('class_tag','all'),)):
                 if peer['id']==item['id'] and peer.get('class_tag','all')==item.get('class_tag','all'):
                     peer['symmetric']=False
         else:
@@ -1506,8 +1500,6 @@ class BotTacticsEditor(ConnectionEditorMixin):
         if self.selection[0] in ('positions','builtin_positions') and not self.network_mode:
             if list(item['point'])!=list(p):
                 self.checkpoint();self._editable_item()['point']=list(p)
-                zone=self._editable_item()
-                self._sync_parking_endpoints(zone)
                 self.mark()
             self.selected_point=0;self.drag=('position',0);self._drag_started=True
             self._refresh_properties();return
@@ -1535,8 +1527,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         if self.drag[0]=='wait':
             places[self.drag[1]][:2]=p;self._store_wait_places(places)
         elif self.drag[0]=='position':
-            zone=self._editable_item();zone['point']=p
-            self._sync_parking_endpoints(zone)
+            self._editable_item()['point']=p
         else:
             self._editable_points()[self.drag[1]][:2]=p
             if not self.network_mode:route_network.sync_junction(self._editable_item())
@@ -1795,7 +1786,7 @@ class BotTacticsEditor(ConnectionEditorMixin):
         return not self.dirty() or messagebox.askyesno(self.tr('未保存','Unsaved changes'),self.tr('放弃未保存的草稿？','Discard unsaved draft?'),parent=self.root)
 
     def adopt(self,doc,*,unsaved=False,imported=False):
-        doc=copy.deepcopy(doc);route_geometry.migrate_legacy_ends(doc)
+        doc=copy.deepcopy(doc)
         self.document=copy.deepcopy(doc);self.original=copy.deepcopy(doc);self.profile_name.set(doc['name'])
         self.saved_name=None if unsaved else doc['name'];self.unsaved_new=unsaved
         self.builtin=doc['name']=='Default' and not imported

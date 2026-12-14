@@ -5,6 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 from test_port_0922_bot_ammo import _load_bot_runtime
+import bot_descriptor_resolvers
+import native_host
 
 
 class FollowupTests(unittest.TestCase):
@@ -32,13 +34,11 @@ class FollowupTests(unittest.TestCase):
     def test_real_adapter_retains_defense_owner_and_distinguishes_hold(self):
         from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         from gui.mods.offline_lan_0922 import spg_route_travel as travel
-        descriptor=dict(type=dict(name='SPG',tags=('SPG',)),
-            physics=dict(speedLimits=(18.,)),hull={},turret={},gun=dict(shots=()))
-        state=dict(id=1,slot=0,position=(0.,0.,0.),yaw=0.,speed=0.,dt=.05,now=1.,neighbours=())
+        state=dict(id=1,slot=0,position=(0.,0.,0.),yaw=0.,speed=0.,dt=.05,now=1.,neighbours=(),
+                   half_length=3.5,half_width=1.7,collision_shape=bot_descriptor_resolvers.SHAPE)
         target=dict(alive=True,visible=True,position=(90.,3.,-50.))
         for hold in (False, True):
             adapter=BotAdapter('01_karelia',7)
-            adapter.register(1,1,descriptor)
             strategic=dict(spg_mode='sortie',combat_mode='base_defense',target_id=9,
                 move_position=(0.,0.,200.) if not hold else (0.,0.,0.),
                 face_position=(0.,0.,200.),aim_position=(90.,3.,-50.),
@@ -52,7 +52,7 @@ class FollowupTests(unittest.TestCase):
             self.assertEqual(target['position'],overlaid['aim_position'])
 
     def test_stale_rear_laying_cannot_stop_an_artillery_travel_task(self):
-        runtime=self.module.BotRuntime(1)
+        runtime=native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         command=dict(combat_mode='spg_route_travel',target_id=9,
             move_position=(0.,0.,200.),face_position=(0.,0.,200.),fire_allowed=False)
         state=dict(id=23,_rear_motion_lease={'old':True},_rear_aim_episode={'old':True},
@@ -97,11 +97,13 @@ class FollowupTests(unittest.TestCase):
                      aim_position=(50,0,0),face_position=(0,0,100),target_id=1,
                      movement_intent=True,throttle=.8,turn=.2)
         rows=[]
+        runtime=SimpleNamespace(round_id=1,navigator=SimpleNamespace(bot_states={}),
+                                _artillery_reproofs={},_artillery_intents={})
         with mock.patch.dict(os.environ,WOT_OFFLINE_DIAGNOSTICS='1'), \
              mock.patch.object(d.diagnostics,'detail_record_ready',return_value=False), \
              mock.patch.object(d.diagnostics,'write_json_record',side_effect=lambda k,v:rows.append((k,v))):
             for n in range(17):
-                d.observe(SimpleNamespace(round_id=1),state,command,.4,(-1)**n*.1,True,None,n*.25,
+                d.observe(runtime,state,command,.4,(-1)**n*.1,True,None,n*.25,
                     dict(turn=.25),dict(turn=-.1,traffic_mode='vehicle_brake',forward_blocked_by=9))
         self.assertEqual(3,len(rows))
         self.assertEqual('SPG CONTROL',rows[-1][0])
@@ -119,7 +121,7 @@ class FollowupTests(unittest.TestCase):
         self.assertNotIn('_spg_control_observation',self.module._copy_runtime_state(state))
         with mock.patch.dict(os.environ,WOT_OFFLINE_DIAGNOSTICS='1'), \
              mock.patch.object(d.diagnostics,'write_json_record',side_effect=RuntimeError('log unavailable')):
-            d.observe(SimpleNamespace(round_id=1),state,command,0,0,True,None,8.)
+            d.observe(runtime,state,command,0,0,True,None,8.)
         with mock.patch.dict(os.environ,WOT_OFFLINE_DIAGNOSTICS='0'), \
              mock.patch.object(d.diagnostics,'write_json_record',side_effect=AssertionError('ordinary entry')):
             d.observe(None,state,command,0,0,True,None,10.)
@@ -128,10 +130,12 @@ class FollowupTests(unittest.TestCase):
         from gui.mods.offline_lan_0922 import artillery_diagnostics as d
         state=dict(id=23,profile=dict(class_tag='SPG'))
         rows=[]
+        runtime=SimpleNamespace(round_id=1,navigator=SimpleNamespace(bot_states={}),
+                                _artillery_reproofs={},_artillery_intents={})
         with mock.patch.dict(os.environ,WOT_OFFLINE_DIAGNOSTICS='1'), \
              mock.patch.object(d.diagnostics,'write_json_record',side_effect=lambda k,v:rows.append(v)):
             for n in range(22):
-                d.observe(SimpleNamespace(round_id=1),state,{},0,(-1)**n*.1,True,None,n*.1)
+                d.observe(runtime,state,{},0,(-1)**n*.1,True,None,n*.1)
         self.assertEqual(2,len(rows))
         self.assertEqual(21,rows[-1]['turn_flips'])
 

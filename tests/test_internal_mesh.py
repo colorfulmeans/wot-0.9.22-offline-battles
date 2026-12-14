@@ -7,6 +7,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
 from gui.mods.offline_lan_0922 import internal_mesh as mesh
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 def box(low, high):
@@ -80,10 +85,13 @@ class IndexedMeshTests(unittest.TestCase):
 
     def test_cone_hits_triangle_interior_even_when_all_vertices_miss(self):
         tri = ((-3., -3., 1.), (3., -3., 1.), (0., 3., 1.))
-        self.assertTrue(mesh.triangle_intersects_cone(*tri, (0., 0., 0.), (0., 0., 1.), 1., .1))
-        self.assertFalse(mesh.triangle_intersects_cone(*tri, (0., 0., 0.), (0., 0., 1.), .99, .1))
         shifted = tuple((p[0] + 5., p[1], p[2]) for p in tri)
-        self.assertFalse(mesh.triangle_intersects_cone(*shifted, (0., 0., 0.), (0., 0., 1.), 1., .1))
+        piece, = mesh.prepare(tri, ((0, 1, 2),))
+        moved, = mesh.prepare(shifted, ((0, 1, 2),))
+        apex, axis = (0., 0., 0.), (0., 0., 1.)
+        self.assertTrue(mesh.intersects_cone(piece, apex, axis, 1., .1))
+        self.assertFalse(mesh.intersects_cone(piece, apex, axis, .99, .1))
+        self.assertFalse(mesh.intersects_cone(moved, apex, axis, 1., .1))
 
     def test_cone_entry_is_first_axial_contact_not_nearest_point_depth(self):
         from gui.mods.offline_lan_0922 import internal_hit_layouts as layouts
@@ -117,12 +125,6 @@ class IndexedMeshTests(unittest.TestCase):
         hits = [p for p in pieces if mesh.intervals((0.5, .5, -1.), (.5, .5, 2.), p, count)]
         self.assertEqual(1, len(hits))
         self.assertLess(count['triangles'], len(faces))
-
-    def test_export_retains_indexed_geometry_without_acceleration(self):
-        exported = mesh.export_primitive(self.pieces[0])
-        self.assertNotIn('bvh', exported)
-        self.assertEqual(self.pieces[0]['vertices'], exported['vertices'])
-        self.assertEqual(self.pieces[0]['triangles'], exported['triangles'])
 
     def test_connected_hollow_mesh_keeps_two_disjoint_ray_intervals(self):
         # A square tube built from authored surface quads, not a convex hull.
@@ -170,10 +172,6 @@ class IndexedMeshTests(unittest.TestCase):
             self.assertEqual((), layouts.resolve_explosion(layout,
                 {'hull': {'point': (0., .5, 0.), 'direction': (0., 0., 1.)}}, .5,
                 mode=mode, cone_cos=.99))
-        signature = layouts.geometry_signature(target, self.pieces[0]['primitive_id'])
-        self.assertEqual(self.pieces[0]['triangles'], signature['triangles'])
-        changed = dict(signature, triangles=signature['triangles'][:-1])
-        self.assertFalse(layouts.compare_geometry_signatures(signature, changed)['synchronized'])
         with self.assertRaises(ValueError):
             store.set_target_geometry(target, (0., 0., 0.), (.1, .1, .1))
         with self.assertRaises(ValueError):

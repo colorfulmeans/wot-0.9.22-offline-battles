@@ -6,11 +6,6 @@ composites actual component surfaces and verified interior volumes into Tk.
 
 from __future__ import annotations
 
-try:
-    from . import ui_layout
-except ImportError:
-    import ui_layout
-
 import base64
 from collections import OrderedDict
 import math
@@ -1008,22 +1003,6 @@ def _shade(color, amount):
     else:
         result = _interpolate(base, (0, 0, 0), min(1.0, -amount))
     return "#%02x%02x%02x" % result
-
-
-def _surface_edges(triangles, boundary_only=False):
-    """Keep open/silhouette edges, dropping shared tessellation diagonals."""
-    edges = {}
-    for unused_depth, points, surface, area in triangles:
-        component = (surface.get('role'), surface.get('component'))
-        for index in range(3):
-            a, b = points[index], points[(index + 1) % 3]
-            endpoints = tuple(sorted(tuple(round(value, 5) for value in p)
-                                     for p in (a, b)))
-            key = (component, endpoints)
-            record = edges.setdefault(key, [[], (a[0], a[1], b[0], b[1])])
-            record[0].append(area > 0)
-    return [coords for signs, coords in edges.values()
-            if len(signs) == 1 or (not boundary_only and any(signs) and not all(signs))]
 
 
 def _face_light(points, depth_scale):

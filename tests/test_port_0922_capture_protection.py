@@ -6,6 +6,7 @@ from unittest import mock
 from gui.mods.offline_lan_0922 import capture_orders
 from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
 from test_port_0922_server_bot_ai import BotPlanner, _bot, _state, _route, _bot_contact
+import bot_descriptor_resolvers
 
 
 class CaptureProtectionTests(unittest.TestCase):
@@ -132,7 +133,8 @@ class CaptureProtectionTests(unittest.TestCase):
         area=dict(id='1:0',point=dict(x=195.851,y=0.,z=352.782),radius=50.)
         adapter=BotAdapter('45_north_america',1)
         state=dict(id=22,slot=1,team=2,position=(172.7373,9.3916,316.0127),
-                   yaw=0.,speed=0.,dt=.1,neighbours=[])
+                   yaw=0.,speed=0.,dt=.1,neighbours=[],half_length=3.5,
+                   half_width=1.7,collision_shape=bot_descriptor_resolvers.SHAPE)
         for mode in ('advance_contact','gun_angle_adjust','cover_peek','withdraw','artillery_deploy'):
             order=dict(combat_mode=mode,target_id=1,target_kind='bot',
                 move_position=(-282.287,0.,405.115),aim_position=(-282.287,0.,405.115),

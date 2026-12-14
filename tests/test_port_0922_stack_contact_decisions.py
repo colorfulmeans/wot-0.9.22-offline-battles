@@ -8,6 +8,7 @@ from unittest import mock
 
 import test_port_0922_battle_runtime as fixture
 from gui.mods.offline_lan_0922 import vehicle_stack, vehicle_physics as vp
+from runtime_bundle_fixture import with_runtime
 
 
 class ContactDecisionTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class ContactDecisionTests(unittest.TestCase):
         self.assertIsNone(vehicle_stack.contact_impact([], (0.,-20.,0.)))
 
     def test_landing_queue_uses_admitted_contact_not_last_probe(self):
-        battle=fixture.BattleRuntime(fixture._runtime())
+        battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
         battle._stack_context=dict(actor={'_stack_carrier':['bot',29]},
             contact_carrier=['bot',28],impact_carrier=['bot',27])
         entity=types.SimpleNamespace(typeDescriptor=types.SimpleNamespace(maxHealth=1000))
@@ -42,7 +43,7 @@ class ContactDecisionTests(unittest.TestCase):
         self.assertEqual(['bot',27],battle._pending_landing_impacts[0]['vehicle_contact'])
 
     def test_bot_admitted_body_contact_does_not_require_origin_near_roof(self):
-        battle=fixture.BattleRuntime(fixture._runtime())
+        battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
         battle.client=types.SimpleNamespace(round_id=1,authority_epoch=1)
         actor=dict(id=11,x=0.,y=0.,z=0.,yaw=0.,mass=36000.)
         lower=dict(id=28,alive=True,max_health=1000)
@@ -91,7 +92,7 @@ class ContactDecisionTests(unittest.TestCase):
     def test_zero_or_missing_solver_impulse_cannot_reintroduce_horizontal_crush(self):
         for raw in (0.,None):
             with self.subTest(raw=raw):
-                battle=fixture.BattleRuntime(fixture._runtime())
+                battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
                 actor=dict(id=11,x=0.,y=0.,z=0.,yaw=0.)
                 surface=dict(carrier=['bot',28],point=(0.,0.,0.),normal=(-.6,.8,0.))
                 battle._stack_context=dict(actor=actor,hits=[],surfaces=[surface])
@@ -118,7 +119,7 @@ class ContactDecisionTests(unittest.TestCase):
         self.assertEqual('admit',book.verdict(['bot',6],20.,True,.05))
 
     def test_player_deferred_roof_impact_is_queued_once_after_early_safe_touch(self):
-        battle=fixture.BattleRuntime(fixture._runtime())
+        battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
         battle._local_fall_armed=battle._local_airborne=True
         battle._local_vertical_speed=-18.
         battle._local_support_motion_pose=(0.,0.,0.)
@@ -155,7 +156,7 @@ class ContactDecisionTests(unittest.TestCase):
     def test_bot_vertical_cost_is_aggregated_and_context_restored_on_error(self):
         for failure in (False,True):
             with self.subTest(failure=failure):
-                battle=fixture.BattleRuntime(fixture._runtime())
+                battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
                 battle.client=types.SimpleNamespace(round_id=1,authority_epoch=1)
                 battle._stack_candidates=lambda actor:[]
                 state=dict(id=11,x=0.,y=1.,z=0.)
@@ -166,7 +167,7 @@ class ContactDecisionTests(unittest.TestCase):
                     if failure:raise ValueError('sample-failure')
                     return False
                 bot=types.SimpleNamespace(support_context=battle._stack_support_context,
-                    _update_vertical_motion_impl=step)
+                    _update_vertical_motion_impl=step,_contact_now=None)
                 if failure:
                     with self.assertRaisesRegex(ValueError,'sample-failure'):
                         fixture.bot_runtime.BotRuntime._update_vertical_motion(bot,state,.05)
@@ -182,7 +183,7 @@ class ContactDecisionTests(unittest.TestCase):
                 self.assertGreaterEqual(profile['ms']['context_total'],profile['ms']['roof'])
 
     def test_worker_uses_tilted_spring_at_its_actual_height_and_position(self):
-        battle=fixture.BattleRuntime(fixture._runtime())
+        battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
         battle.client=types.SimpleNamespace(round_id=1)
         actor=dict(id=1,kind='player',x=0.,y=2.,z=0.,yaw=0.,pitch=0.,roll=.3)
         params=dict(springs=[dict(x=1.,z=1.,static_compression=.2,side='left')],
@@ -215,7 +216,7 @@ class ContactDecisionTests(unittest.TestCase):
 
     def test_runtime_prefers_native_face_over_fitted_plane(self):
         runtime=fixture._runtime()
-        battle=fixture.BattleRuntime(runtime)
+        battle=with_runtime(fixture.BattleRuntime(), runtime)
         battle._avatar=runtime.bigworld.avatar
         battle._local_fall_armed=battle._local_airborne=True
         battle._local_vertical_speed=-17.5656679792
@@ -244,8 +245,8 @@ class ContactDecisionTests(unittest.TestCase):
 
 
 class DeferredBotImpactTests(unittest.TestCase):
-    def scene(self, accepted=True, deferred=True, damage=300):
-        battle=fixture.BattleRuntime(fixture._runtime())
+    def scene(self, accepted=True, damage=300):
+        battle=with_runtime(fixture.BattleRuntime(), fixture._runtime())
         book=vehicle_stack.Descent()
         book.observe(True,-18.,dict(impact_speed=-18.,airborne=False),.05)
         battle._stack_context=dict(impact_descent=book,
@@ -256,12 +257,12 @@ class DeferredBotImpactTests(unittest.TestCase):
         def spend(actor,speed):
             paid.append(speed)
             return damage
-        bot=types.SimpleNamespace(_turret_motion_probe=(lambda *args:accepted) if deferred else None,
+        bot=types.SimpleNamespace(_turret_motion_probe=lambda *args:accepted,
             _turret_pending_landing_impacts=None,
             _turret_state_pose=lambda s:dict(s),
             _snapshot_bot_suspension_state=lambda s:dict(s),
             _restore_bot_suspension_state=lambda s,snapshot:s.update(snapshot),
-            _descriptors={11:{}},_turn_speeds={},round_id=1,
+            _descriptors={11:{}},_turn_speeds={},round_id=1,_contact_now=None,
             _invalidate_realised_motion=lambda *args:None,
             _release_detailed_support=lambda s:None,
             _apply_bot_fall_damage=spend,stack_impact_commit=battle._commit_stack_impact)
@@ -269,22 +270,20 @@ class DeferredBotImpactTests(unittest.TestCase):
             fixture.bot_runtime.BotRuntime._apply_bot_landing_impact,bot)
         def integrate(s,*args):
             bot._apply_bot_landing_impact(s,18.,True)
-            if deferred:
-                self.assertEqual([],paid)
-                self.assertEqual('admit',book.verdict(['bot',27],18.,True,.05))
+            self.assertEqual([],paid)
+            self.assertEqual('admit',book.verdict(['bot',27],18.,True,.05))
             return False
         bot._integrate_vertical_motion=integrate
         return bot,state,book,paid
 
-    def test_deferred_and_immediate_damage_commit_once_after_hp_spend(self):
-        for deferred in (False,True):
-            with self.subTest(deferred=deferred),contextlib.redirect_stdout(io.StringIO()):
-                bot,state,book,paid=self.scene(deferred=deferred)
-                fixture.bot_runtime.BotRuntime._update_vertical_motion_impl(bot,state,.05)
-                self.assertEqual([18.],paid)
-                self.assertEqual('already_charged_this_descent',
-                                 book.verdict(['bot',27],18.,True,.05))
-                self.assertEqual({('bot',27)},book.charged)
+    def test_deferred_damage_commits_once_after_hp_spend(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            bot,state,book,paid=self.scene()
+            fixture.bot_runtime.BotRuntime._update_vertical_motion_impl(bot,state,.05)
+        self.assertEqual([18.],paid)
+        self.assertEqual('already_charged_this_descent',
+                         book.verdict(['bot',27],18.,True,.05))
+        self.assertEqual({('bot',27)},book.charged)
 
     def test_rejected_pose_discards_damage_and_dedup_commit(self):
         bot,state,book,paid=self.scene(accepted=False)
@@ -314,7 +313,7 @@ class StockFeedbackEntryTests(unittest.TestCase):
         original=dict(Panel.__dict__)
         bound_show,bound_hide=panel.onShow,panel.onHide
         runtime=fixture._runtime()
-        battle=fixture.BattleRuntime(runtime)
+        battle=with_runtime(fixture.BattleRuntime(), runtime)
         battle._avatar=runtime.bigworld.avatar
         battle._avatar.playerVehicleID=10
         battle._synchronise_player_identity(10)

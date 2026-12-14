@@ -91,7 +91,7 @@ class BotUpdateCollectionRegressionTest(unittest.TestCase):
     """Check manual reclamation after controlled update batches.
 
     The Python 3 fixture exercises two batches of 200 updates with four Bots and a
-    human player on the non-fixed-control path while retaining the runtime.
+    human player through the native simulation while retaining the runtime.
     Keep the zero-garbage regression separately: manual reclamation is not
     permission to hide new producer cycles. Also check that teardown's sweep
     reaches a fixed point, keeps live actor state and leaves automatic GC
@@ -106,16 +106,15 @@ import contextlib, gc, io, sys, json
 from pathlib import Path
 root=Path(sys.argv[1])
 sys.path[:0]=[str(root/'tests'),str(root/'server'),str(root/'src/res/scripts/client')]
-from unittest import mock
 import test_port_0922_bot_runtime as driver
 import effective_params_fixture as fixture
-from gui.mods.offline_lan_0922 import gc_sweep
+import native_host
+from gui.mods.offline_lan_0922 import gc_sweep, native_math
+native_math._backend, native_math._attempted = native_host.backend(), True
 
 case = driver.BotRuntimeTests('run')
 case.setUp()
-with mock.patch.object(case.module.native_simulation.NativeSimulation,
-                       'create', return_value=None):
-    runtime = case._roster_runtime()
+runtime = case._roster_runtime()
 player = fixture.wire_player(5)
 player.setdefault('team', 1)
 player.setdefault('position', [0.0, 0.0, 0.0])

@@ -14,21 +14,29 @@ PREDICTION_SECONDS = 0.05
 MAX_TIMED_PREDICTION_SECONDS = 0.2
 MAX_INITIAL_TIMED_INTERVAL_US = int(
     MAX_TIMED_PREDICTION_SECONDS * 1000000.0)
-# With the QPC worker clock fixed, unloaded authority gaps are normally
-# 40-50 ms and top out around 66 ms. Start with 90 ms of confirmed history;
-# the adaptive observed-delay term can still rise to roughly 99 ms for that
-# worst gap plus one 30 Hz snapshot exposure. A fully engaged 22-bot worker
-# can later produce isolated 100-200 ms gaps, which the material-growth gate
-# below absorbs when observed. Regular traffic still settles near 60-90 ms
-# instead of retaining the old 110-170 ms startup cushion.
+# The LAN server publishes replica snapshots at this rate
+# (lan_battle_server.REPLICA_SNAPSHOT_HZ); a contract test keeps them equal.
+REPLICA_SNAPSHOT_HZ = 15.0
+# Timed presentation covers Bot samples. The hidden worker publishes one
+# sample per control step: every 100 ms when its frames divide the 0.1 s
+# control period, otherwise at the first frame that completes it (120 ms at
+# 25 fps, 133 ms at 15 fps), and less often when it is saturated. The server
+# exposes them in 15 Hz snapshots. The observed delay is one sample interval
+# plus one snapshot exposure, so regular traffic settles near 167 ms at
+# 10 Hz, 200 ms at 7.5 Hz and 233 ms at 6 Hz. Start with 90 ms of confirmed
+# history; the warm-up intervals below grow it to the observed delay, and
+# the material-growth gate absorbs longer gaps when they appear.
 # Authority, hit resolution, local-player input and the confirmed-only
 # presentation cursor are unchanged.
 INITIAL_TIMED_DELAY_US = 90000.0
 MIN_TIMED_DELAY_US = 60000.0
 TIMED_DELAY_DECAY_RATIO = 0.005
-# Normal 30 Hz jitter still needs its existing high-water decay. Accelerate
-# only the excess left by a stalled producer; keep the ordinary 60-99 ms
-# cushion intact so recurring short gaps do not cause playback holds.
+# A cushion above TIMED_STALL_RECOVERY_FLOOR_US sheds its excess over the
+# observed delay at this faster ratio, meant for what a stalled producer
+# leaves; below the floor the slow ratio keeps recurring short gaps from
+# causing playback holds. The floor was set above the 60-99 ms cushion of
+# 30 Hz snapshots. Today's ordinary cushion, about 167 ms at 10 Hz, is above
+# it, so ordinary jitter takes the faster ratio as well.
 TIMED_STALL_RECOVERY_RATIO = 0.06
 TIMED_CONFIRMED_CATCHUP_RATE = 0.10
 # Render callbacks must catch the packet-wise target decay within one frame.
@@ -44,9 +52,12 @@ TIMED_STALL_RECOVERY_FLOOR_US = 120000.0
 # one visible hold.  Material producer stalls still grow the buffer on the
 # first packet that proves the old high-water mark was insufficient.
 TIMED_DELAY_GROW_DEADBAND_US = 15000.0
-# A producer interval above 100 ms is a real authority stall, not ordinary
-# 30 Hz snapshot exposure.  Grow even when the hold that just occurred has
-# already raised the measured output latency close to the new ideal value.
+# An observed producer interval of at least 100 ms grows the buffer at once,
+# even when the hold that just occurred has already raised the measured
+# output latency close to the new ideal value. The threshold was set as a
+# real authority stall for 30 Hz snapshots and faster producers. The
+# worker's ordinary interval is now 100 ms at 10 Hz and longer when its
+# frames do not divide its control period, so ordinary intervals reach it.
 TIMED_DELAY_GROW_STALL_US = 100000.0
 # Build the confirmed-history high-water mark from the first few live source
 # intervals before playback has consumed the initial cushion.  This avoids a
@@ -221,10 +232,10 @@ class SnapshotSync(object):
         if (timed and previous is not None and
                 previous_sample_time_us is not None and
                 sample_time_us > previous_sample_time_us):
-            # Use the authority receipt interval, not the tick on which a
-            # 30 Hz server snapshot happened to expose the new revision.
-            # Quantising an 18 Hz producer to those ticks alternates a steady
-            # velocity between one- and two-tick estimates.
+            # Use the authority sample interval, not the snapshot that
+            # happened to expose the new revision. 15 Hz snapshots of a 10 Hz
+            # producer alternate one- and two-snapshot spans, which would
+            # alternate a steady velocity between two estimates.
             delta = max(0.000001, min(
                 (sample_time_us - previous_sample_time_us) / 1000000.0,
                 MAX_TIMED_PREDICTION_SECONDS))
@@ -290,9 +301,10 @@ class SnapshotSync(object):
                     if (source_interval_us > TIMED_DELAY_GROW_STALL_US and
                             exposure_us > TIMED_DELAY_GROW_STALL_US):
                         # A stalled producer can delay both clocks together.
-                        # Keep its full interval plus one 30 Hz exposure;
-                        # adding that same stall twice retains needless lag.
-                        exposure_us = 1000000.0 / 30.0
+                        # Keep its full interval plus one replica snapshot
+                        # exposure; adding that same stall twice retains
+                        # needless lag.
+                        exposure_us = 1000000.0 / REPLICA_SNAPSHOT_HZ
                     cadence = record.pop('_coalesced_timing', None)
                     observed_interval_us = source_interval_us
                     if isinstance(cadence, dict):
@@ -499,11 +511,11 @@ class SnapshotSync(object):
                   if record['target'] is not None else None)
         # A network snapshot only changes the interpolation target.  Emitting
         # the already-drawn ``current`` pose here makes the presentation write
-        # that same matrix between two render-frame ``advance`` calls.  At a
-        # 20-30 Hz authority cadence those repeated writes insert a stationary
-        # frame on every 30 Hz server snapshot and make otherwise smooth bots
-        # visibly judder.  The first pose still has to materialise the entity;
-        # after that, ``advance`` is the sole remote pose producer.
+        # that same matrix between two render-frame ``advance`` calls.  Those
+        # repeated writes would insert a stationary frame on every 15 Hz server
+        # snapshot and make otherwise smooth bots visibly judder.  The first
+        # pose still has to materialise the entity; after that, ``advance`` is
+        # the sole remote pose producer.
         current_pose = (dict(record['current'])
                         if snapped and record['current'] is not None else None)
         self._emit({'type': 'update', 'entity': key, 'kind': kind,

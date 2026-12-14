@@ -5,13 +5,14 @@ import json
 import math
 from pathlib import Path
 import sys
-import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 from gui.mods.offline_lan_0922 import prebaked_navigation as pn
 from gui.mods.offline_lan_0922.ai.navigation import TerrainGrid, NAVIGABLE_WATER_DEPTH
+import bot_descriptor_resolvers
+import native_host
 
 
 class WaterPolicyTests(unittest.TestCase):
@@ -23,7 +24,7 @@ class WaterPolicyTests(unittest.TestCase):
             self.assertEqual(1.2, NAVIGABLE_WATER_DEPTH)
             self.assertEqual(NAVIGABLE_WATER_DEPTH, fixture.module.BOT_WATER_AVOID_DEPTH)
             self.assertEqual(NAVIGABLE_WATER_DEPTH, baker.SHALLOW_WATER_THRESHOLD)
-            self.assertEqual(NAVIGABLE_WATER_DEPTH, baker._legacy_baker().WATER_DEPTH_LIMIT)
+            self.assertEqual(NAVIGABLE_WATER_DEPTH, baker.navgrid.WATER_DEPTH_LIMIT)
         finally:
             fixture.tearDown()
 
@@ -45,19 +46,13 @@ class WaterPolicyTests(unittest.TestCase):
                     for x in range(265,307):
                         self.assertTrue(grid.hull_pose_clear((x,-15.,189.),yaw,3.2,width), (x,yaw,width))
 
-    def test_old_profile_identity_remains_accepted_by_rebuilt_grid(self):
-        import hashlib,subprocess
-        graph=json.loads((ROOT/'navgraphs/84_winter.json').read_bytes())
-        old=subprocess.check_output(['git','show','f317c4e6:navgraphs/84_winter.json'],cwd=ROOT)
-        self.assertIn(hashlib.sha256(old).hexdigest(),graph['navigation_previous_sha256s'])
-
 
 class ArtilleryProofDiagnosticsTests(unittest.TestCase):
     def setUp(self):
         import test_port_0922_bot_runtime as harness
         self.fixture=harness.BotRuntimeTests();self.fixture.setUp()
         self.module=self.fixture.module
-        self.runtime=self.module.BotRuntime(1)
+        self.runtime=native_host.bot_runtime(self, self.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers())
         self.runtime.round_id=2
         self.runtime.states[29]={'id':29}
 

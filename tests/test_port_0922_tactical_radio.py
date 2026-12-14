@@ -1,4 +1,3 @@
-import importlib.util
 from pathlib import Path
 import pickle
 import struct
@@ -14,7 +13,6 @@ CLIENT_SCRIPTS = ROOT / 'src' / 'res' / 'scripts' / 'client'
 sys.path.insert(0, str(CLIENT_SCRIPTS))
 
 from gui.mods.offline_lan_0922 import tactical_radio
-from gui.mods.offline_lan_0922.account_rpc.server import FakeServer
 from gui.mods.offline_lan_0922.entities.avatar_server import AvatarServerBridge
 
 
@@ -594,18 +592,6 @@ class RadioMailboxIntegrationTests(unittest.TestCase):
         self.assertEqual(44, sender.requests[-1]['cell_index'])
         self.assertFalse(bridge.destroy())
         self.assertFalse(bridge.receive_team_command_ack(41, True, [9002]))
-
-    def test_account_mailbox_delegates_only_when_adapter_is_scoped(self):
-        calls = []
-        adapter = types.SimpleNamespace(
-            handle_client_action=lambda *args: calls.append(args) or True)
-        player = types.SimpleNamespace()
-        server = FakeServer(lambda: player, callback=lambda *args: None,
-                            context={'battle_radio': adapter})
-
-        self.assertTrue(server.messenger_onActionByClient_chat2(
-            25, 4, _args()))
-        self.assertEqual([(25, 4, _args())], calls)
 
 
 if __name__ == '__main__':

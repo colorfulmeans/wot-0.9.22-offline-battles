@@ -1,6 +1,5 @@
 """Actual Tk gestures and storage fences for the fixed-endpoint editor."""
 import copy
-import json
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +9,7 @@ import unittest
 from unittest import mock
 
 import bot_tactics_store as storage
+import bot_tactics_labels as labels
 import bot_tactics_ui as ui
 
 
@@ -24,7 +24,7 @@ class RouteControlsTests(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
         self.editor = ui.BotTacticsEditor(self.root, store=self.store)
         e = self.editor
-        e.map_var.set(storage.MAP_LABELS['08_ruinberg']); e.change_map()
+        e.map_var.set(labels.map_label('08_ruinberg', 'zh')); e.change_map()
         e.route_class_var.set('heavyTank'); e.change_route_class()
         e.symmetry_var.set(False); e.book.select(1); self.root.update()
 
@@ -67,7 +67,7 @@ class RouteControlsTests(unittest.TestCase):
     def test_asymmetric_maps_cannot_enable_symmetry_or_change_terminal_on_save(self):
         e = self.editor
         for name in ('100_thepit','63_tundra','95_lost_city'):
-            e.map_var.set(storage.MAP_LABELS[name]); e.change_map(); e.new_route()
+            e.map_var.set(labels.map_label(name, 'zh')); e.change_map(); e.new_route()
             self.assertTrue(e.symmetry_check.instate(['disabled']))
             points=copy.deepcopy(e._selected()['points'])
             e.symmetry_var.set(True); e.change_symmetry()
@@ -86,7 +86,7 @@ class RouteControlsTests(unittest.TestCase):
 
     def test_shared_geometry_resets_enabled_variants_and_preserves_disabled_status(self):
         e=self.editor;e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['11_murovanka']);e.change_map()
+        e.map_var.set(labels.map_label('11_murovanka', 'zh'));e.change_map()
         e.route_class_var.set('all');e.change_route_class();e.selection=('builtin','central_field')
         e.selected_point=1;e._refresh_items()
         rows=e.entry()['default_routes'];enabled=next(r for r in rows if r['team']==1 and r['id']=='central_field' and r.get('class_tag')=='lightTank')
@@ -112,7 +112,7 @@ class RouteControlsTests(unittest.TestCase):
 
     def test_copy_asymmetric_approach_keeps_old_terminal_as_intermediate(self):
         e=self.editor; e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['95_lost_city']); e.change_map()
+        e.map_var.set(labels.map_label('95_lost_city', 'zh')); e.change_map()
         e.route_class_var.set('lightTank'); e.change_route_class()
         key=next(k for k in e.items.get_children() if k.startswith('builtin:'))
         e.items.selection_set(key); e.select_item()
@@ -122,7 +122,7 @@ class RouteControlsTests(unittest.TestCase):
         e.save(False); self.errors.assert_not_called()
 
     def test_offset_spawn_new_route_and_copy_end_at_enemy_objective(self):
-        e=self.editor;e.map_var.set(storage.MAP_LABELS['63_tundra']);e.change_map()
+        e=self.editor;e.map_var.set(labels.map_label('63_tundra', 'zh'));e.change_map()
         e.new_route();graph=e.graph_cache[e.map_name]
         self.assertEqual(graph['spawn_anchors'][0],e._selected()['points'][0][:2])
         self.assertTrue(ui.route_geometry.same_point(graph['objective_bases'][1],e._selected()['points'][-1]))
@@ -130,7 +130,7 @@ class RouteControlsTests(unittest.TestCase):
         e.duplicate_item();e.save(False);self.errors.assert_not_called()
 
     def test_symmetric_map_keeps_both_spawn_anchors_even_with_offset_base_center(self):
-        e=self.editor;e.map_var.set(storage.MAP_LABELS['13_erlenberg']);e.change_map()
+        e=self.editor;e.map_var.set(labels.map_label('13_erlenberg', 'zh'));e.change_map()
         e.new_route();graph=e.graph_cache[e.map_name]
         self.assertTrue(ui.route_geometry.symmetry_allowed(graph))
         self.assertEqual(graph['spawn_anchors'][0],e._selected()['points'][0][:2])
@@ -140,7 +140,7 @@ class RouteControlsTests(unittest.TestCase):
 
     def test_team_switch_clears_connection_edit_state_and_drawing_is_team_scoped(self):
         e=self.editor;e.adopt(storage.contract.default_profile('Editable'))
-        e.map_var.set(storage.MAP_LABELS['63_tundra']);e.change_map()
+        e.map_var.set(labels.map_label('63_tundra', 'zh'));e.change_map()
         e.route_class_var.set('total');e.change_route_class()
         e.selection=('builtin','village@heavyTank');e.network_mode='defense';e.selected_point=1
         e.redraw()
@@ -167,25 +167,6 @@ class SharedRouteDataTests(unittest.TestCase):
         row['points'].insert(1,row['points'][-1][:])
         self.assertEqual('waypoint_unusable',storage.runtime.validate_route(grid,row))
 
-    def test_legacy_enemy_spawn_endpoint_migrates_once_without_changing_interior(self):
-        import bot_tactics_geometry as geometry
-        with tempfile.TemporaryDirectory() as temp:
-            store=storage.Store(temp);profile=storage.contract.default_profile('Legacy ends')
-            graph=storage.graph_data('63_tundra')
-            row=next(r for r in profile['maps']['63_tundra']['default_routes'] if r['team']==1 and r.get('class_tag','all')=='all')
-            row['points'][-1]=graph['spawn_anchors'][1]+[0]
-            old=copy.deepcopy(row['points']);store.profile_path(profile['name']).parent.mkdir(parents=True)
-            store.profile_path(profile['name']).write_text(storage.contract.dumps(profile))
-            result=store.read(profile['name'])
-            updated=next(r for r in result['maps']['63_tundra']['default_routes'] if r['team']==1 and r['id']==row['id'] and r.get('class_tag','all')=='all')
-            self.assertEqual(old[:-1],updated['points'][:-1])
-            self.assertTrue(geometry.same_point(graph['objective_bases'][1],updated['points'][-1]))
-            self.assertEqual(result,store.read(profile['name']))
-            geometry.validate(result,storage.contract,storage.graph_data)
-            invalid=copy.deepcopy(result)
-            bad=next(r for r in invalid['maps']['63_tundra']['default_routes'] if r['team']==1 and r['id']==row['id'] and r.get('class_tag','all')=='all')
-            bad['points'][-1]=old[-1]
-            with self.assertRaises(storage.contract.TacticsError):store.save(invalid)
     def test_old_default_with_retired_identity_refreshes_before_validation(self):
         with tempfile.TemporaryDirectory() as temp:
             store=storage.Store(temp)
@@ -196,11 +177,9 @@ class SharedRouteDataTests(unittest.TestCase):
             self.assertEqual(storage.contract.default_profile(),store.active())
 
     def test_restored_rear_guard_keeps_fixed_endpoints_and_disabled_rows_have_no_waits(self):
-        from gui.mods.offline_lan_0922.ai.maps import TACTICAL_MAPS
         profile=storage.contract.default_profile()
         for team in (1,2):
-            self.assertIn('rear_guard',[r['id'] for r in TACTICAL_MAPS['04_himmelsdorf']['routes'][team]])
-            self.assertIn('rear_guard',[r['id'] for r in storage.graph_data('04_himmelsdorf')['routes'][str(team)]])
+            self.assertIn('rear_guard',[r['id'] for r in storage.contract.baseline_routes('04_himmelsdorf')[str(team)]])
         graph=storage.graph_data('04_himmelsdorf')
         restored=[r for r in profile['maps']['04_himmelsdorf']['default_routes'] if r['id']=='rear_guard' and r.get('class_tag','all')=='all']
         self.assertEqual(2,len(restored))

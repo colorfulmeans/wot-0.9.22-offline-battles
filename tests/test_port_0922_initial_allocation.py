@@ -12,6 +12,11 @@ from test_port_0922_spg_initial_positions import _graph, _states
 from gui.mods.offline_lan_0922 import bot_tactics as cfg, bot_tactics_runtime as planning
 from gui.mods.offline_lan_0922 import initial_allocation as lottery, spg_positions
 import test_port_0922_bot_tactics_editor as editor_tests
+import native_host
+
+
+def setUpModule():
+    native_host.install_module(module=spg_positions.native_math)
 
 
 def actors(count=3, tag='lightTank'):
@@ -19,8 +24,8 @@ def actors(count=3, tag='lightTank'):
             for team in (1, 2) for slot in range(count)]
 
 
-def lanes(capacity=3, priorities=(5,5,5), symmetric=True):
-    return dict((team, [dict(id='lane_%d'%i, capacity=capacity,
+def lanes(priorities=(5,5,5), symmetric=True):
+    return dict((team, [dict(id='lane_%d'%i,
                             waypoints=[(team*10+i,team*20+i,0)],
                             class_priorities={'lightTank':p},
                             class_weights={'lightTank':1}, _allocation_symmetric=symmetric)
@@ -63,7 +68,7 @@ class InitialRouteLotteryTests(unittest.TestCase):
         self.assertGreater(len(set(p[100]['id'] for p in results)),1)
 
     def test_priority_breaks_equal_load_and_overflow_keeps_authored_lanes(self):
-        plans,outcomes,usage=self.assign(lanes(1,(9,5,5)),actors(10))
+        plans,outcomes,usage=self.assign(lanes((9,5,5)),actors(10))
         self.assertEqual('lane_0',plans[100]['id'])
         for team in (1,2):
          self.assertEqual(3,len(set(plans[team*100+i]['id'] for i in range(3))))
@@ -164,7 +169,7 @@ class InitialRouteLotteryTests(unittest.TestCase):
             self.assertEqual({},usage)
 
     def test_class_variants_have_independent_capacity(self):
-        catalog=lanes(1)
+        catalog=lanes()
         for team in (1,2):
             catalog[team]=catalog[team][:1]
             catalog[team][0]['class_weights']['heavyTank']=1
@@ -202,8 +207,8 @@ class InitialRouteLotteryTests(unittest.TestCase):
                     self.assertIsNotNone(plans[team*100+index*10+3])
                     self.assertTrue(all(plans[team*100+index*10+j] is not None for j in range(3)))
 
-    def test_disabled_classes_and_spg_do_not_consume_front_lane_capacity(self):
-        catalog=lanes(1)
+    def test_spg_does_not_consume_front_lane_capacity(self):
+        catalog=lanes()
         for team in (1,2):
             catalog[team]=catalog[team][:1]
             catalog[team][0]['class_weights']['SPG']=1
@@ -212,8 +217,6 @@ class InitialRouteLotteryTests(unittest.TestCase):
         plans,unused,usage=self.assign(catalog,states)
         self.assertTrue(all(plans[s['id']] is None if s['profile']['class_tag']=='SPG'
                             else plans[s['id']] is not None for s in states))
-        catalog[1][0]['_editor_disabled_classes']=['lightTank']
-        self.assertIsNone(self.assign(catalog,actors(1))[0][100])
 
     def test_random_global_state_and_input_are_not_mutated(self):
         catalog=lanes();saved=copy.deepcopy(catalog);before=random.getstate()
@@ -226,16 +229,11 @@ class InitialRouteLotteryTests(unittest.TestCase):
         plans,unused,unused_usage=self.assign(states=states)
         self.assertTrue(all(p is None for p in plans.values()))
 
-    def test_sparse_deletion_mask_does_not_disable_other_vehicle_classes(self):
-        catalog=lanes(5)
-        for team in (1,2):
-            catalog[team]=catalog[team][:1]
-            catalog[team][0]['class_weights']={'heavyTank':0.0}
-            catalog[team][0]['_editor_disabled_classes']=['heavyTank']
-        plans,unused,usage=self.assign(catalog,actors(2,'mediumTank'))
-        self.assertTrue(all(route is not None for route in plans.values()))
-        self.assertEqual({(t,'lane_0','mediumTank'):2 for t in (1,2)},usage)
-        self.assertTrue(all(route is None for route in self.assign(catalog,actors(1,'heavyTank'))[0].values()))
+    def test_team_without_any_route_leaves_its_tanks_without_one(self):
+        catalog=lanes();catalog[1]=[]
+        plans,outcomes,unused=self.assign(catalog,actors(1,'heavyTank'))
+        self.assertIsNone(plans[100]);self.assertEqual('full_or_unusable_routes_auto',outcomes[100])
+        self.assertIsNotNone(plans[200])
 
     def test_custom_symmetric_mirror_identity_and_capacity(self):
         raw=profile();graph=_graph();states=_states(graph,3)
@@ -374,13 +372,13 @@ class RuntimeLotteryTests(unittest.TestCase):
     tearDown = editor_tests.RealRuntimeIntegrationTests.tearDown
     def runtime(self):
         runtime = editor_tests.RealRuntimeIntegrationTests.runtime(self)
-        # This suite proves allocation/handoff, not the x86 engine lifetime.
+        # This suite proves allocation, not the x86 engine lifetime.
         # Windows hosts must use the same engine-free boundary as Linux CI.
         runtime._ensure_native_simulation = mock.Mock()
         return runtime
     message = editor_tests.RealRuntimeIntegrationTests.message
 
-    def test_fresh_round_draw_is_shared_with_both_spg_allocators_and_handoff_does_not_draw(self):
+    def test_fresh_round_draw_is_shared_with_both_spg_allocators(self):
         rt=self.runtime();message=self.message()
         implementation=self.module.bot_tactics_runtime.assign_manual_positions
         source_impl=self.module.spg_positions.assign_initial_positions
@@ -389,28 +387,24 @@ class RuntimeLotteryTests(unittest.TestCase):
                 mock.patch.object(self.module.spg_positions,'assign_initial_positions',wraps=source_impl) as source, \
                 contextlib.redirect_stdout(io.StringIO()):
             entropy.return_value.getrandbits.return_value=178
-            published=rt.battle_start(message)[0]
+            rt.battle_start(message)
             self.assertEqual(178,manual.call_args.kwargs['allocation_seed'])
             self.assertEqual(178,source.call_args.kwargs['allocation_seed'])
-            restored=dict(message,bot_manifest=published['bots'])
-            rt._prepare_user_routes(restored,True)
-            rt._prepare_initial_spg_positions(restored,True)
             entropy.return_value.getrandbits.assert_called_once_with(64)
             self.assertEqual(1,manual.call_count);self.assertEqual(1,source.call_count)
-            rt._prepare_user_routes(message,False)
+            rt._prepare_user_routes(message)
             self.assertEqual(2,entropy.return_value.getrandbits.call_count)
 
-    def test_handoff_preserves_empty_route_and_exact_published_geometry(self):
-        rt=self.runtime();message=self.message()
-        with contextlib.redirect_stdout(io.StringIO()):
-            published=rt.battle_start(message)[0]
-            heavy=next(b for b in published['bots'] if b['id']==12)
-            heavy['route']['waypoints'][0]['x']+=2
-            expected=heavy['route']['waypoints'][0]['x']
-            rt._prepare_user_routes(dict(message,bot_manifest=published['bots']),True)
-            self.assertEqual(expected,rt.states[12]['route']['waypoints'][0][0])
-            heavy['route']['waypoints']=[]
-            rt._prepare_user_routes(dict(message,bot_manifest=published['bots']),True)
-            self.assertIsNone(rt.states[12]['route'])
-            self.assertIsNone(rt.adapter.director.agents[12]['route'])
-            self.assertEqual([],rt._manifest_entry(rt.states[12])['route']['waypoints'])
+    def test_training_room_allocates_the_standard_routes_and_spg_plans(self):
+        published={}
+        for mode in ('regular','training'):
+            rt=self.runtime();message=dict(self.message(),battle_mode=mode)
+            with mock.patch.object(self.module.random,'SystemRandom') as entropy, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                entropy.return_value.getrandbits.return_value=178
+                published[mode]=dict((bot['id'],bot) for bot in rt.battle_start(message)[0]['bots'])
+        for mode in ('regular','training'):
+            self.assertEqual('launcher_manual_v1',published[mode][11]['spg_initial']['source'])
+            self.assertEqual('user_west',published[mode][12]['route']['id'])
+        self.assertEqual(published['regular'][11]['spg_initial'],published['training'][11]['spg_initial'])
+        self.assertEqual(published['regular'][12]['route'],published['training'][12]['route'])

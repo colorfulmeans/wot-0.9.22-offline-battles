@@ -8,6 +8,7 @@ Trace references deliberately last through game.fini, after mod cleanup.
 from __future__ import print_function
 import sys
 import time
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 _EXIT_HOOKS = []
 _TRACE_ID = 0
@@ -48,7 +49,7 @@ def _wrap(owner, attribute, label, on_return=None):
                 try:
                     _log('EXIT_TRACE', 'player_fini_notified=%s' % on_return())
                 except Exception as error:
-                    _log('EXIT_TRACE', 'finish_signal_failed=%s' % error)
+                    _log('EXIT_TRACE', 'finish_signal_failed=%s' % _error_text(error))
 
     try:
         setattr(owner, attribute, traced)
@@ -90,14 +91,6 @@ def install_exit_trace():
     if count:
         _log('EXIT_TRACE', 'installed=%s player_fini_notification=True' % count)
     return count
-
-
-def remove_exit_trace():
-    """Test/explicit teardown only; do not remove halfway through native fini."""
-    while _EXIT_HOOKS:
-        owner, name, original, traced = _EXIT_HOOKS.pop()
-        if getattr(owner, name, None) is traced:
-            setattr(owner, name, original)
 
 
 def observe_replay_pump(client, operation):

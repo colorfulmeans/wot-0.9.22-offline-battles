@@ -58,6 +58,20 @@ def planar_pair(first, second):
                 tuple(second.get('stack_carrier') or ()) == first_key)
 
 
+def stacked_pairs(bodies):
+    """Return the (low id, high id) roster pairs that are not planar_pair."""
+    if not any(body.get('stack_carrier') for body in bodies):
+        return ()
+    ids = dict(((body.get('kind', 'bot'), body.get('network_id', body['id'])),
+                body['id']) for body in bodies)
+    pairs = set()
+    for body in bodies:
+        carrier = ids.get(tuple(body.get('stack_carrier') or ()))
+        if carrier is not None and carrier != body['id']:
+            pairs.add((min(body['id'], carrier), max(body['id'], carrier)))
+    return tuple(sorted(pairs))
+
+
 def settled_carrier(params, ground, pseudo_ground, solved, position, yaw,
                     sample_pitch, sample_roll, hits, trace=None):
     """Match native roof witnesses to contacts used by the admitted solver.

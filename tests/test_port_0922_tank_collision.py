@@ -528,26 +528,23 @@ class TankCollisionTests(unittest.TestCase):
         self.assertGreater(event['damage_to_other'], event['damage_to_self'])
 
         cooling_down = tank_collision.resolve_tank(
-            heavy, (light,), now=10.5, ram_cooldowns=first['cooldowns'],
+            heavy, (light,), now=10.5,
             active_ram_contacts=first['contacts'])
         still_overlapping = tank_collision.resolve_tank(
-            heavy, (light,), now=10.76, ram_cooldowns=first['cooldowns'],
+            heavy, (light,), now=10.76,
             active_ram_contacts=first['contacts'])
         harmless_overlap = tank_collision.resolve_tank(
             dict(heavy, vx=2.0), (light,), now=10.8,
-            ram_cooldowns=first['cooldowns'],
             active_ram_contacts=still_overlapping['contacts'])
         reaccelerated_overlap = tank_collision.resolve_tank(
             heavy, (light,), now=11.0,
-            ram_cooldowns=first['cooldowns'],
             active_ram_contacts=harmless_overlap['contacts'])
         separated_light = dict(light, x=20.0)
         separated = tank_collision.resolve_tank(
             heavy, (separated_light,), now=10.05,
-            ram_cooldowns=first['cooldowns'],
             active_ram_contacts=first['contacts'])
         ready_again = tank_collision.resolve_tank(
-            heavy, (light,), now=10.1, ram_cooldowns=first['cooldowns'],
+            heavy, (light,), now=10.1,
             active_ram_contacts=separated['contacts'])
 
         self.assertEqual((), cooling_down['ram_events'])
@@ -566,7 +563,6 @@ class TankCollisionTests(unittest.TestCase):
         light['vx'] = 20.0
         impact = tank_collision.resolve_tank(
             light, (heavy,), now=10.1,
-            ram_cooldowns=touching['cooldowns'],
             active_ram_contacts=touching['contacts'])
 
         self.assertEqual((), touching['ram_events'])

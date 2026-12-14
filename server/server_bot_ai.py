@@ -7,7 +7,6 @@ contract. Enemy data is accepted only through ``report_contacts``; players and
 bot state are used to validate identities, never to invent a target position.
 """
 
-import copy
 import math
 import os
 import sys
@@ -22,7 +21,7 @@ if _CLIENT_SCRIPT_ROOT not in sys.path:
 from gui.mods.offline_lan_0922 import bot_gunnery
 from gui.mods.offline_lan_0922 import spg_positions, bot_tactics
 from gui.mods.offline_lan_0922 import capture_orders
-from server_route_recovery import RouteRecoveryMixin, ROUTE_ATTEMPT_SECONDS, MIN_ROUTE_AFFINITY
+from server_route_recovery import RouteRecoveryMixin, MIN_ROUTE_AFFINITY
 from server_route_tasks import RouteTasksMixin
 from server_empty_ammo import EmptyAmmoMixin
 from gui.mods.offline_lan_0922 import empty_ammo
@@ -59,10 +58,6 @@ CLOSE_THREAT_DISTANCE = 50.0
 CLOSE_THREAT_SCORE_BONUS = 100.0
 CLOSE_THREAT_FOCUS_LIMIT = 4
 ROUTE_REBALANCE_SECONDS = 180.0
-# Cover the next scheduled evaluation, including one server-tick boundary.
-ROUTE_LEASE_SECONDS = ROUTE_REBALANCE_SECONDS + 1.0
-WRECK_ROUTE_WAIT_SECONDS = ROUTE_ATTEMPT_SECONDS
-WRECK_ROUTE_AVOID_SECONDS = 120.0
 MAX_BASE_DEFENDERS = 3
 BASE_DEFENSE_RELEASE_SECONDS = 3.0
 MIN_ROUTE_CLASS_AFFINITY = MIN_ROUTE_AFFINITY
@@ -88,8 +83,6 @@ NEAREST_TARGET_SCORE_PER_METRE = 0.12
 HUMAN_TARGET_SCORE_BONUS = 60.0
 # How much of the ranking the most nearly dead contact is worth.
 TARGET_HEALTH_SCORE_SPAN = 28.0
-CROSSFIRE_MIN_ANGLE = math.radians(55.0)
-CROSSFIRE_MAX_DISTANCE = 360.0
 TEAM_ORDER_COMMANDS = frozenset((
     "ATTACK", "BACKTOBASE", "HELPME", "FOLLOWME", "TURNBACK",
     "HELPMEEX", "STOP", "ATTACKENEMY", "SUPPORTMEWITHFIRE",
@@ -142,21 +135,6 @@ def _route_point_reached(bx, bz, waypoints, index, route_limit, previous=None):
         previous)
 
 
-def _bot_rating(raw):
-    """Return one manifest entry's competence rating.
-
-    An entry carrying neither field predates the rating.  It keeps this
-    project's original behaviour - every Bot executing every tactic - rather
-    than silently becoming a 34 percent Bot because the plumbing failed.
-    """
-    if "skill_rating" in raw:
-        return bot_gunnery.normalize_rating(raw.get("skill_rating"))
-    skill = raw.get("skill")
-    if skill in bot_gunnery.SKILL_TIERS:
-        return bot_gunnery.rating_for_skill(skill)
-    return 1.0
-
-
 def _order_signature(order):
     """Return the strategic fields which advance the order revision."""
     signature = dict(order or {})
@@ -192,7 +170,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         self._route_recoveries = {}
         self._recovery_route_visits = {}
         self._wreck_route_progress = {}
-        self._wreck_route_avoid = {}
         self._route_assignments = {}
         self._route_assignment_receipts = {}
         self._route_balance_receipts = {}
@@ -213,6 +190,11 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         self._capture_arrivals = {}
         self._artillery_anchors = {}
         self._recent_hits = {}
+        # Inputs of the current planning: how long before it the server
+        # received the reload each Bot's stored state holds, and the time to
+        # the next planning.
+        self._state_ages = {}
+        self._planning_interval = 0.0
 
     def reset(self, round_id=None):
         """Start a clean round.
@@ -233,7 +215,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         self._route_recoveries = {}
         self._recovery_route_visits = {}
         self._wreck_route_progress = {}
-        self._wreck_route_avoid = {}
         self._route_assignments = {}
         self._route_assignment_receipts = {}
         self._route_balance_receipts = {}
@@ -265,8 +246,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         one hit - so a Bot hesitates instead of being uniformly incapable,
         and the answer still cannot flip inside one manoeuvre.
 
-        Nothing is stored.  An order rebuilt on the next tick, or by a
-        replacement authority after a failover, reaches the same answer.
+        Nothing is stored.  An order rebuilt on the next tick reaches the
+        same answer.
         """
         if capability in bot_gunnery.LATCHED_CAPABILITIES:
             occasion = ()
@@ -341,10 +322,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             previous = self._contacts[observing_team].get(contact_key)
             if visible:
                 position = _point(raw)
-                threatened = raw.get("threatened_bot_ids")
-                threatened = (self._bot_id_list(threatened)
-                              if isinstance(threatened, (list, tuple))
-                              else None)
                 self._contacts[observing_team][contact_key] = {
                     "id": target_id,
                     "target_kind": target_kind,
@@ -360,17 +337,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                         raw.get("shootable_by_bot_ids")),
                     "pending_lane_by_bot_ids": self._bot_id_list(
                         raw.get("pending_lane_by_bot_ids")),
-                    # Positive incoming-fire evidence. None means this pair
-                    # was not sampled; an empty list is still not a global
-                    # proof that the team is safe.
-                    "threatened_bot_ids": threatened,
                 }
-                if "radio_recipients" in raw:
-                    self._contacts[observing_team][contact_key]["radio_bot_until"] = {
-                        _integer(row.get("id")): _number(now) + max(
-                            0.0, min(10.0, _number(row.get("time_left"))))
-                        for row in raw["radio_recipients"]
-                        if isinstance(row, dict) and row.get("kind") == "bot"}
+                self._contacts[observing_team][contact_key]["radio_bot_until"] = {
+                    _integer(row.get("id")): _number(now) + max(
+                        0.0, min(10.0, _number(row.get("time_left"))))
+                    for row in raw["radio_recipients"]
+                    if isinstance(row, dict) and row.get("kind") == "bot"}
                 accepted += 1
                 if accepted_visibility is not None:
                     accepted_contact = {
@@ -388,23 +360,17 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                         "shootable_by_bot_ids": self._bot_id_list(
                             raw.get("shootable_by_bot_ids")),
                     }
-                    if threatened is not None:
-                        accepted_contact["threatened_bot_ids"] = list(
-                            threatened)
                     # Preserve the validated recipient schema even with the
                     # historical tactical policy. Do not turn radio leases
                     # back into a team-wide or self-spot-only presentation.
-                    if "radio_recipients" in raw:
-                        accepted_contact["radio_recipients"] = [
-                            dict(row) for row in raw["radio_recipients"]]
+                    accepted_contact["radio_recipients"] = [
+                        dict(row) for row in raw["radio_recipients"]]
                     accepted_visibility.append(accepted_contact)
             elif previous is not None:
                 previous["visible"] = False
                 previous["shootable_by_bot_ids"] = []
                 previous["pending_lane_by_bot_ids"] = []
-                previous["threatened_bot_ids"] = []
-                if "radio_recipients" in raw or "radio_bot_until" in previous:
-                    previous["radio_bot_until"] = {}
+                previous["radio_bot_until"] = {}
                 accepted += 1
                 if accepted_visibility is not None:
                     accepted_visibility.append({
@@ -418,10 +384,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                         "visible_by_bot_ids": [],
                         "visible_by_player_ids": [],
                         "shootable_by_bot_ids": [],
-                        "threatened_bot_ids": [],
+                        "radio_recipients": [],
                     })
-                    if "radio_recipients" in raw:
-                        accepted_visibility[-1]["radio_recipients"] = []
         return accepted
 
     @staticmethod
@@ -612,10 +576,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         # replace autonomous tactics. Combat radio still cannot cancel a local
         # survival action or an urgent base response.
         protected_modes = (
-            "base_defense", "low_health_retreat", "low_health_defend",
-            "magazine_reload_retreat", "magazine_reload_hold",
-            "under_fire_withdraw", "under_fire_hold",
-            "crossfire_withdraw", "crossfire_hold",
+            "base_defense", "magazine_reload_retreat", "magazine_reload_hold",
         )
         if ((order.get("combat_mode") in protected_modes or order.get('defense_base_id')) and
                 command not in TEAM_ORDER_NAVIGATION_COMMANDS):
@@ -722,7 +683,18 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         return order
 
     def build_orders(self, manifest, bot_states, players, now,
-                     defense=None, team_orders=None):
+                     defense=None, team_orders=None, state_ages=None,
+                     planning_interval=0.0, settle_shells=None):
+        """Return this planning's orders and their revision.
+
+        ``state_ages`` gives, by Bot id, how long before ``now`` the server
+        received the reload that Bot's stored state holds, and
+        ``planning_interval`` is the time until the next planning.
+        ``settle_shells`` lets the room's ammunition policy settle each
+        order's shell before the revision is decided.
+        """
+        self._state_ages = dict(state_ages or {})
+        self._planning_interval = _number(planning_interval)
         radii = dict((row['id'], _number(row.get('profile', {}).get(
             'parking_radius'), math.hypot(3.5, 1.7))) for row in manifest or ())
         self._wait_bodies = [dict(row, parking_kind='bot',
@@ -737,8 +709,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         defenders = self._update_base_defense(
             bots, contacts, defense, now)
         self._cover_reservations = set()
-        team_axes = dict((team, self._team_base_axis(team, bots))
-                         for team in (1, 2))
         capture_targets = dict((team, self._capture_target(defense, team))
                                for team in (1, 2))
         team_order_by_bot = self._team_orders_by_bot(team_orders, bots)
@@ -747,7 +717,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         for team in (1, 2):
             team_bots = sorted((bot for bot in bots if bot["team"] == team),
                                key=lambda value: value["id"])
-            team_axis = team_axes[team]
             protected_ids = set(defenders.get(team, {}))
             # Pressure transfer must never retire an active capture hold.
             # Include physical arrivals before this tick creates their hold,
@@ -781,7 +750,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 order = self._order_for(
                     bot, index, len(team_bots), assignments.get(bot["id"]),
                     self._contacts_for_bot(bot, contacts[team], now), now,
-                    defenders.get(team, {}).get(bot["id"]), team_axis,
+                    defenders.get(team, {}).get(bot["id"]),
                     team_bots, capture_targets[team],
                     not self._contacts_for_bot(bot, contacts[team], now),
                     active_capture=('bot', bot['id']) in
@@ -830,14 +799,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 balance.update(observed_at=now, candidate=next((dict(row) for row in checks
                     if row['bot'] == bot['id']), None))
                 order['route_assignment']['balance'] = balance
-                lease = self._route_assignments.get(bot['id']) or {}
-                if _number(lease.get('until')) > 0.0:
-                    order['route_assignment']['lease'] = dict(
-                        until=_number(lease['until']),
-                        check=dict(lease.get('_lease_check') or {}),
-                        observation=dict(lease.get('_lease_observation') or {}))
                 orders.append(order)
         orders.sort(key=lambda value: value["id"])
+        if settle_shells is not None:
+            # The shell is part of the order revision. Settle it first, or a
+            # shell change waits for the periodic order replay.
+            settle_shells(orders)
         payload = {"orders": orders}
         signature_orders = [_order_signature(order) for order in orders]
         signature_payload = {"orders": signature_orders}
@@ -846,37 +813,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             self._last_order_signature = signature_payload
         self._last_orders = payload
         return {"revision": self.revision, "orders": orders}
-
-    def debug_summary(self, now):
-        """Return low-volume evidence for contact -> order diagnostics."""
-        result = {"teams": {}}
-        orders = ((self._last_orders or {}).get("orders") or [])
-        for team in (1, 2):
-            known = 0
-            visible = 0
-            for contact in self._contacts.get(team, {}).values():
-                if _number(now) - _number(contact.get("last_seen")) > CONTACT_TTL_SECONDS:
-                    continue
-                known += 1
-                if contact.get("visible"):
-                    visible += 1
-            team_orders = [order for order in orders
-                           if _integer(order.get("team")) == team]
-            modes = {}
-            for order in team_orders:
-                mode = str(order.get("combat_mode") or "unknown")
-                modes[mode] = modes.get(mode, 0) + 1
-            result["teams"][team] = {
-                "contacts": known,
-                "visible": visible,
-                "orders": len(team_orders),
-                "targeted": sum(order.get("target_id") is not None
-                                for order in team_orders),
-                "fire": sum(bool(order.get("fire_allowed"))
-                            for order in team_orders),
-                "modes": modes,
-            }
-        return result
 
     @staticmethod
     def known_targets(bot_states, players):
@@ -913,7 +849,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         return result
 
     def clear_observations(self):
-        """Discard authority-owned tactical observations after a failover."""
+        """Discard authority-owned tactical observations on authority change."""
         self._contacts = {1: {}, 2: {}}
         self._affordances = {}
         self._cover_states = {}
@@ -946,7 +882,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             if owner is None or departed or (changed and not claim.get('departing')):
                 self._wait_claims.pop(key, None)
         for states in (self._route_recoveries, self._recovery_route_visits,
-                       self._wreck_route_progress, self._wreck_route_avoid):
+                       self._wreck_route_progress):
             for bot_id in list(states):
                 if bot_id not in live_bots:
                     del states[bot_id]
@@ -1015,9 +951,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
 
     @staticmethod
     def _contact_known_to(contact, bot_id, now=None):
-        """Missing metadata is legacy input; an explicit empty lease is not."""
-        if "radio_bot_until" not in contact:
-            return True
+        """Only an unexpired radio lease makes a contact known to a Bot."""
         until = contact["radio_bot_until"].get(bot_id)
         return until is not None and (now is None or until > _number(now))
 
@@ -1035,13 +969,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 if target is None or not target.get("alive") or _number(now) - contact["last_seen"] > CONTACT_TTL_SECONDS:
                     stale.append(target_key)
                 else:
-                    if "radio_bot_until" in contact:
-                        contact["radio_bot_until"] = {
-                            identity: until for identity, until in
-                            contact["radio_bot_until"].items() if until > _number(now)}
-                        contact["shootable_by_bot_ids"] = [identity for identity in
-                            contact.get("shootable_by_bot_ids", ())
-                            if identity in contact["radio_bot_until"]]
+                    contact["radio_bot_until"] = {
+                        identity: until for identity, until in
+                        contact["radio_bot_until"].items() if until > _number(now)}
+                    contact["shootable_by_bot_ids"] = [identity for identity in
+                        contact.get("shootable_by_bot_ids", ())
+                        if identity in contact["radio_bot_until"]]
                     result[team].append(dict(contact))
             for target_key in stale:
                 del self._contacts[team][target_key]
@@ -1060,7 +993,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 "id": bot_id,
                 "team": _integer(raw.get("team")),
                 "slot": _integer(raw.get("slot")),
-                "rating": _bot_rating(raw),
+                "rating": raw["skill_rating"],
                 "spg_initial": spg_positions.canonical_plan(
                     raw.get("spg_initial"), vehicle=raw.get("vehicle"), team=raw.get("team"), tactics=tactics),
                 "profile": raw.get("profile") if isinstance(raw.get("profile"), dict) else {},
@@ -1581,8 +1514,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 bot.get("route"), dict) else {}
         waypoints = route.get("waypoints")
         if not isinstance(waypoints, list) or not waypoints:
-            # Legacy manifests without a usable corridor retain the direct
-            # capture behaviour instead of leaving the vehicle stranded.
+            # Only a tank whose team has no usable route has no corridor to
+            # complete; it captures the base directly.
             return True
         if target is not None:
             if self._inside_base(bot, target):return True
@@ -1823,6 +1756,37 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         return True
 
     @staticmethod
+    def _weapon_ready_by(bot, horizon, age):
+        """Return whether this Bot's gun is loaded within ``horizon`` seconds.
+
+        ``age`` is how long ago the server received this reload, so that much
+        of it has already run. A reload that ends in time is applied as the
+        worker applies it: a reload the worker started between two rounds of
+        a magazine (``ammo_magazine_started``) keeps the loaded shell, and any
+        other reload loads the staged next shell. Every other check is
+        ``_weapon_ready``'s, so a destroyed gun is never predicted to recover.
+        """
+        if BotPlanner._weapon_ready(bot):
+            return True
+        state = bot.get("state") if isinstance(bot.get("state"), dict) else {}
+        reload_time = _number(state.get("reload_time"))
+        if (reload_time <= 0.0 or
+                reload_time - _number(age) > _number(horizon)):
+            return False
+        loaded = dict(state, ammo_reload_pending=False, reload_time=0.0)
+        if not state.get("ammo_magazine_started"):
+            # The magazine refills from the next shell's stock.
+            loaded["shell_index"] = state.get("next_shell_index")
+            loaded.pop("clip", None)
+        return BotPlanner._weapon_ready(dict(bot, state=loaded))
+
+    def _ready_before_next_planning(self, bot):
+        """Return whether this Bot's gun is loaded before the next planning."""
+        return self._weapon_ready_by(
+            bot, self._planning_interval,
+            self._state_ages.get(bot["id"], 0.0))
+
+    @staticmethod
     def _magazine_has_followup(bot):
         """Return whether an exposed magazine or burst still has a next shot."""
         state = bot.get("state") if isinstance(bot.get("state"), dict) else {}
@@ -1877,38 +1841,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             score += health_fraction * max(
                 0.0, 1.0 - target_distance / 220.0) * 0.35
         return round(_clamp(score, 0.0, 1.0), 3)
-
-    @staticmethod
-    def _crossfire_risk(bot, contacts):
-        """Estimate exposure only from explicit enemy-to-bot firing lanes."""
-        bx = _number(bot["state"].get("x"))
-        bz = _number(bot["state"].get("z"))
-        bearings = []
-        for contact in contacts:
-            if (not contact.get("visible") or
-                    bot["id"] not in (
-                        contact.get("threatened_bot_ids", ()) or ())):
-                continue
-            dx = _number(contact.get("position", {}).get("x")) - bx
-            dz = _number(contact.get("position", {}).get("z")) - bz
-            distance = math.hypot(dx, dz)
-            if distance <= 1.0 or distance > CROSSFIRE_MAX_DISTANCE:
-                continue
-            bearings.append(math.atan2(dx, dz))
-        if len(bearings) < 2:
-            # Unknown and incomplete pair sampling is not evidence of safety.
-            return None
-        best = 0.0
-        for first_index, first in enumerate(bearings):
-            for second in bearings[first_index + 1:]:
-                separation = abs((first - second + math.pi) %
-                                 (math.pi * 2.0) - math.pi)
-                if separation < CROSSFIRE_MIN_ANGLE:
-                    continue
-                best = max(best, _clamp(
-                    (separation - CROSSFIRE_MIN_ANGLE) /
-                    math.radians(90.0), 0.0, 1.0))
-        return round(best, 3)
 
     def _previous_target_order(self, bot_id, focus):
         target_key = (focus.get("target_kind"), focus.get("id"))
@@ -2016,15 +1948,13 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             current["since"] = _number(now)
         return preferred
 
-    def _apply_retreat_order(self, order, bot, retreat_point, face_point,
-                             now, moving_mode, hold_mode):
-        """Drive one withdrawal to an explicit arrival or timeout terminal."""
+    def _apply_retreat_order(self, order, bot, retreat_point, face_point, now):
+        """Drive one empty-magazine withdrawal to an arrival or timeout terminal."""
         bot_id = bot["id"]
         target = _point(retreat_point)
         state = bot.get("state") if isinstance(bot.get("state"), dict) else {}
         retreat = self._retreat_states.get(bot_id)
         if (isinstance(retreat, dict) and
-                retreat.get("moving_mode") == moving_mode and
                 isinstance(retreat.get("target_point"), dict)):
             # Route progress can change while the Bot is withdrawing.  Freeze
             # the first graph-safe endpoint so the command cannot reverse on
@@ -2039,16 +1969,13 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             (fire_range <= 0.0 or
              math.hypot(face["x"] - bx, face["z"] - bz) <= fire_range * 1.15))
         local_threat = local_threat or self._recent_hit(bot_id, now) is not None
-        if (not isinstance(retreat, dict) or
-                retreat.get("moving_mode") != moving_mode):
+        if not isinstance(retreat, dict):
             retreat = {
-                "moving_mode": moving_mode,
                 "target_point": dict(target),
                 "phase": "withdraw",
                 "best_distance": distance,
                 "last_progress_at": _number(now),
                 "face": dict(face),
-                "hold_mode": hold_mode,
             }
             self._retreat_states[bot_id] = retreat
         elif (distance + RETREAT_PROGRESS_EPSILON <
@@ -2060,7 +1987,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 return order
             self._retreat_states.pop(bot_id, None)
             return self._apply_retreat_order(
-                order, bot, retreat_point, face_point, now, moving_mode, hold_mode)
+                order, bot, retreat_point, face_point, now)
         if retreat.get("phase") != "hold" and (
                 distance <= RETREAT_ARRIVAL_RADIUS or
                 _number(now) - _number(retreat.get("last_progress_at")) >=
@@ -2081,14 +2008,14 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             # Keep the established combat mode so the worker continues its
             # normal cover-refresh eligibility.  The explicit phase marks
             # this as a terminal defensive hold rather than an endless drive.
-            order["combat_mode"] = moving_mode
-            order["tactical_phase"] = hold_mode
+            order["combat_mode"] = "magazine_reload_retreat"
+            order["tactical_phase"] = "magazine_reload_hold"
             order["move_position"] = dict(retreat["anchor"])
             order["face_position"] = dict(retreat["face"])
             order["throttle_override"] = 0.0
             order["stable_hull_face"] = True
         else:
-            order["combat_mode"] = moving_mode
+            order["combat_mode"] = "magazine_reload_retreat"
             order["tactical_phase"] = "withdraw"
             order["move_position"] = target
             order["throttle_override"] = None
@@ -2180,7 +2107,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                     visible=bool(contact.get('visible')),
                     local_lane=bot['id'] in contact.get('shootable_by_bot_ids', ()),
                     last_seen=contact.get('last_seen'),
-                    radio_until=(contact.get('radio_bot_until') or {}).get(bot['id']),
+                    radio_until=contact['radio_bot_until'].get(bot['id']),
                     position=dict(contact.get('position') or {}),
                     known=id(contact) in known, reason='not_known_to_bot')
                 observation['candidates'].append(row)
@@ -2246,6 +2173,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         # sub-metre motion between two similar enemies flips the order every
         # server tick and repeatedly cancels the client's private A* search.
         for bot in bots:
+            observation = self._target_decisions[bot['id']]
             bot_candidates = sorted(
                 by_bot.get(bot["id"], ()), key=lambda value: value[0])
             previous = self._target_assignments.get(bot["id"])
@@ -2407,6 +2335,35 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             key = (contact.get("target_kind"), contact["id"])
             assigned[bot["id"]] = contact
             self._target_assignments[bot["id"]] = self._new_target_lease(bot, key, now)
+        # A gun loaded before the next planning is cleared to fire by this
+        # order, but only with the focus capacity current shooters left: its
+        # movement lease becomes a reservation of the same target while that
+        # target has room. Like a current shooter, artillery needs its lane.
+        upcoming = []
+        for bot in bots:
+            leased = assigned.get(bot["id"])
+            if (leased is None or not leased.get("movement_lease") or
+                    not self._ready_before_next_planning(bot)):
+                continue
+            key = (leased.get("target_kind"), leased["id"])
+            candidate = next((candidate for candidate in by_bot.get(
+                bot["id"], ()) if (candidate[2].get("target_kind"),
+                                   candidate[2]["id"]) == key), None)
+            if candidate is not None and bot["id"] in candidate[2].get(
+                    "shootable_by_bot_ids", ()):
+                upcoming.append(candidate[:4])
+        for (unused_sort_key, bot, contact, distance) in sorted(
+                upcoming, key=lambda value: value[0]):
+            key = (contact.get("target_kind"), contact["id"])
+            if self._focus_saturated(
+                    reservations, key, contact, distance):
+                self._target_decisions[bot['id']]['focus_refusals'].append(dict(
+                    target=key, distance=distance, health=contact.get('health'),
+                    limit=self._focus_limit(contact, distance),
+                    reservation=dict(reservations.get(key) or {}), stage='predicted_ready'))
+                continue
+            self._reserve_focus(reservations, key, bot, contact)
+            assigned[bot["id"]] = contact
         for bot in bots:
             if bot["id"] not in assigned:
                 self._target_assignments.pop(bot["id"], None)
@@ -2432,73 +2389,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 result[route_id] = route
         return result
 
-    @staticmethod
-    def _team_base_axis(team, bots):
-        """Infer one direction-neutral own/enemy axis from uploaded routes.
+    def _artillery_anchor(self, bot):
+        """Return the SPG's initial plan, or the position it holds without one.
 
-        Baked routes start at their team's own base, so the opposing team's
-        route starts provide the cleanest enemy-base endpoint. If no opposing
-        bot exists, the farthest own-route endpoint is the conservative fallback
-        because a local rear-guard route may end near its own base. The
-        calculation is invariant under map rotation and reflection.
-        """
-        starts = {1: [], 2: []}
-        own_ends = []
-        for bot in bots:
-            route = bot.get("route") if isinstance(bot.get("route"), dict) else {}
-            waypoints = route.get("waypoints")
-            if not isinstance(waypoints, list) or len(waypoints) < 2:
-                continue
-            bot_team = _integer(bot.get("team"))
-            if bot_team not in (1, 2):
-                continue
-            starts[bot_team].append(_point(waypoints[0]))
-            if bot_team == team:
-                own_ends.append(_point(waypoints[-1]))
-        own_starts = starts.get(team, ())
-        if not own_starts or not own_ends:
-            return None
-        own = {
-            "x": round(sum(value["x"] for value in own_starts) /
-                       len(own_starts), 3),
-            "y": round(sum(value["y"] for value in own_starts) /
-                       len(own_starts), 3),
-            "z": round(sum(value["z"] for value in own_starts) /
-                       len(own_starts), 3),
-        }
-        enemy_starts = starts.get(3 - team, ())
-        if enemy_starts:
-            enemy_ends = enemy_starts
-        else:
-            distances = [math.hypot(value["x"] - own["x"],
-                                    value["z"] - own["z"])
-                         for value in own_ends]
-            farthest = max(distances)
-            # Average equally distant through-route endpoints instead of
-            # breaking a geometric tie with ids or world-axis signs.
-            threshold = max(1.0, farthest * 0.02)
-            enemy_ends = [value for value, distance in
-                          zip(own_ends, distances)
-                          if farthest - distance <= threshold]
-        enemy = {
-            "x": round(sum(value["x"] for value in enemy_ends) /
-                       len(enemy_ends), 3),
-            "y": round(sum(value["y"] for value in enemy_ends) /
-                       len(enemy_ends), 3),
-            "z": round(sum(value["z"] for value in enemy_ends) /
-                       len(enemy_ends), 3),
-        }
-        if math.hypot(enemy["x"] - own["x"],
-                      enemy["z"] - own["z"]) < 1.0:
-            return None
-        return own, enemy
-
-    def _artillery_anchor(self, bot, team_axis):
-        """Prefer the canonical sourced initial plan; otherwise keep legacy.
-
-        The authority resolves community areas against the loaded #1513 graph
-        before publishing the manifest. A missing plan explicitly keeps the
-        old rear-route fallback; neither path proves a clear firing arc.
+        The authority resolves parking areas against the loaded #1513 graph
+        before publishing the manifest. An SPG without a plan holds where it
+        first received an artillery order. Neither proves a clear firing arc.
         """
         initial = spg_positions.canonical_plan(bot.get("spg_initial"), tactics=self.tactics)
         if initial is not None:
@@ -2506,73 +2402,16 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             # actual #1513 graph. It is independent of ordinary route catalogues.
             return {"point": dict(initial["point"]), "face": dict(initial["face"]),
                     "index": 0, "parking_radius": initial["radius"]}
-        route = bot.get("route") if isinstance(bot.get("route"), dict) else {}
-        waypoints = route.get("waypoints")
-        route_signature = (
-            str(route.get("id") or ""),
-            tuple((_number(value.get("x")), _number(value.get("y")),
-                   _number(value.get("z")))
-                  for value in waypoints)
-            if isinstance(waypoints, list) else (),
-        )
         cached = self._artillery_anchors.get(bot["id"])
-        if (isinstance(cached, dict) and
-                cached.get("route_signature") == route_signature):
-            return {
-                "point": dict(cached["point"]),
-                "face": dict(cached["face"]),
-                "index": cached["index"],
-            }
-        if not isinstance(waypoints, list) or not waypoints:
+        if not isinstance(cached, dict):
             position = _point(bot.get("state"))
-            result = {
-                "point": position,
-                "face": position,
-                "index": 0,
-            }
-            self._artillery_anchors[bot["id"]] = dict(
-                result, route_signature=route_signature)
-            return result
-        points = [_point(value) for value in waypoints]
-        if team_axis is None:
-            own = points[0]
-            enemy = points[-1]
-        else:
-            own, enemy = team_axis
-        axis_x = enemy["x"] - own["x"]
-        axis_z = enemy["z"] - own["z"]
-        axis_length = math.hypot(axis_x, axis_z)
-        if axis_length < 1.0:
-            own = points[0]
-            enemy = points[-1]
-            axis_x = enemy["x"] - own["x"]
-            axis_z = enemy["z"] - own["z"]
-            axis_length = max(1.0, math.hypot(axis_x, axis_z))
-        axis_squared = axis_length * axis_length
-        desired_radius = _clamp(axis_length * 0.16, 35.0, 120.0)
-        candidates = []
-        for point_index, point in enumerate(points):
-            offset_x = point["x"] - own["x"]
-            offset_z = point["z"] - own["z"]
-            radius = math.hypot(offset_x, offset_z)
-            progress = (offset_x * axis_x + offset_z * axis_z) / axis_squared
-            outside_rear = max(0.0, progress - 0.30,
-                               -0.12 - progress)
-            base_overlap = max(0.0, desired_radius * 0.35 - radius)
-            score = (outside_rear * axis_length * 8.0 +
-                     base_overlap * 5.0 +
-                     abs(radius - desired_radius) +
-                     abs(progress - 0.12) * axis_length * 0.20)
-            candidates.append((score, point_index, point))
-        unused_score, point_index, point = min(candidates)
-        result = {
-            "point": dict(point),
-            "face": dict(enemy),
-            "index": point_index,
+            cached = {"point": position, "face": position, "index": 0}
+            self._artillery_anchors[bot["id"]] = cached
+        return {
+            "point": dict(cached["point"]),
+            "face": dict(cached["face"]),
+            "index": cached["index"],
         }
-        self._artillery_anchors[bot["id"]] = dict(
-            result, route_signature=route_signature)
-        return result
 
     @staticmethod
     def _nearest_route(contact, catalog):
@@ -2603,15 +2442,10 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             bot=bot['id'],
             previous_route=str(previous or ''), route=str(current or ''),
             reason=reason, position=_point(bot.get('state') or {}))
-        previous_lease = self._route_assignments.get(bot['id']) or {}
-        if _number(previous_lease.get('until')) > 0.0:
-            self._route_assignment_receipts[bot['id']]['previous_lease'] = dict(
-                until=_number(previous_lease['until']),
-                check=dict(previous_lease.get('_lease_check') or {}),
-                observation=dict(previous_lease.get('_lease_observation') or {}))
+        previous_assignment = self._route_assignments.get(bot['id']) or {}
         receipt = self._route_assignment_receipts[bot['id']]
         cursor = self._route_states.get(bot['id']) or {}
-        route = previous_lease.get('route') or bot.get('route') or {}
+        route = previous_assignment.get('route') or bot.get('route') or {}
         points = route.get('waypoints') or []
         index = _integer(cursor.get('index'), -1)
         point = dict(points[index]) if 0 <= index < len(points) else None
@@ -2621,8 +2455,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                       if point is not None else None))
         if evidence is not None:
             receipt['selection'] = evidence
-        # A lease can expire and be replaced again within the same server
-        # update. Preserve each immutable event, not only the last decision.
+        # An assignment can be replaced again within the same server update.
+        # Preserve each immutable event, not only the last decision.
         event = dict(receipt)
         receipt['history'] = list(old.get('history') or [])[-7:] + [event]
         receipt['history_dropped'] = max(0, receipt['sequence'] - len(receipt['history']))
@@ -2631,7 +2465,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                           protected_ids=()):
         """Evaluate pressure assignments and their releases once per minute."""
         if _number(now) < _number(self._next_route_rebalance.get(team)):
-            self._observe_route_leases(bots, now, 'rebalance_not_due', evaluation=False)
             return
         self._next_route_rebalance[team] = _number(now) + ROUTE_REBALANCE_SECONDS
         protected_ids = set(protected_ids).union(self._previous_combat)
@@ -2640,14 +2473,13 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             if authored is not None and authored['policy'] == 'fixed':
                 protected_ids.add(bot['id'])
         catalog = self._route_catalog(bots)
-        # An unexpired pressure assignment is itself a live route owner.
+        # An ordered task assignment is itself a live route owner.
         # Losing the last original donor must not erase its recipient's road.
         retained_routes = []
         for bot in bots:
             assignment = self._route_assignments.get(bot['id']) or {}
             route = assignment.get('route')
-            if ((assignment.get('ordered_task') or assignment.get('radio_scoped') and
-                    _number(assignment.get('until')) > _number(now)) and
+            if (assignment.get('ordered_task') and
                     isinstance(route, dict) and route.get('waypoints')):
                 route_id = str(route.get('id') or '')
                 if route_id and route_id not in catalog:
@@ -2678,37 +2510,22 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             assigned_route = assigned.get("route") if isinstance(assigned, dict) else None
             assigned_id = (str(assigned_route.get("id") or "")
                            if isinstance(assigned_route, dict) else "")
-            assigned_until = _number(assigned.get("until")) if isinstance(assigned, dict) else 0.0
-            knowledge_lost = bool(
-                isinstance(assigned, dict) and assigned.get("radio_scoped") and
-                not any(self._nearest_route(contact, catalog) == assigned_id
-                        for contact in self._contacts_for_bot(bot, contacts, now)))
-            if (knowledge_lost or assigned_id not in catalog or
-                    assigned_route != catalog.get(assigned_id) or
-                    (assigned_until > 0.0 and assigned_until <= _number(now))):
+            if (assigned_id not in catalog or
+                    assigned_route != catalog.get(assigned_id)):
                 if assigned is not None:
                     self._record_route_assignment(bot, now, assigned_id, route_id,
-                        'radio_knowledge_lost' if knowledge_lost else
-                        ('lease_expired' if assigned_until > 0.0 and
-                         assigned_until <= _number(now) else 'catalog_reset'),
+                        'catalog_reset',
                         evidence=dict(evaluated_at=_number(now),
-                            assigned_until=assigned_until, knowledge_lost=knowledge_lost,
-                            knowledge_contacts=[dict(contact=copy.deepcopy(contact),
-                                nearest_route=self._nearest_route(contact, catalog))
-                                for contact in self._contacts_for_bot(bot, contacts, now)],
                             catalog_contains_route=assigned_id in catalog,
                             catalog_route_matches=assigned_route == catalog.get(assigned_id),
                             retained_assignment_routes=list(retained_routes),
                             invalidation_causes=[cause for cause, applies in (
-                                ('radio_knowledge_lost', knowledge_lost),
                                 ('catalog_missing', assigned_id not in catalog),
                                 ('catalog_changed', assigned_id in catalog and
-                                 assigned_route != catalog.get(assigned_id)),
-                                ('lease_expired', assigned_until > 0.0 and
-                                 assigned_until <= _number(now))) if applies]))
+                                 assigned_route != catalog.get(assigned_id))) if applies]))
                 if route_id in catalog:
                     self._route_assignments[bot["id"]] = {
-                        "route": catalog[route_id], "until": 0.0,
+                        "route": catalog[route_id],
                     }
                 else:
                     self._route_assignments.pop(bot["id"], None)
@@ -2716,7 +2533,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         if len(catalog) < 2:
             self._route_balance_receipts[team] = dict(sampled_at=_number(now),
                 outcome='catalog_has_no_alternative', candidates=[])
-            self._observe_route_leases(bots, now, 'catalog_has_no_alternative')
             return
         balance = dict(sampled_at=_number(now), outcome='no_known_pressure',
                        selected_bot=None, candidates=[])
@@ -2736,15 +2552,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         for identity,value in pressure.items():totals[family(identity)]=totals.get(family(identity),0.)+value
         pressure=dict((identity,totals[family(identity)]) for identity in pressure)
         if not pressure or max(pressure.values()) <= 0.0:
-            self._observe_route_leases(bots, now, 'no_known_pressure')
-            for bot in bots:
-                if bot['id'] in self._route_recoveries:
-                    continue
-                assignment = self._route_assignments.get(bot['id']) or {}
-                if _number(assignment.get('until')) > 0.0:
-                    assignment['_lease_observation'] = dict(
-                        evaluated_at=_number(now), outcome='no_known_pressure',
-                        until=_number(assignment['until']))
             return
         # SPGs stage behind a lane and do not provide its front-line coverage.
         # Counting them here made a road look defended while also preventing
@@ -2789,7 +2596,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             route=self._nearest_route(contact, catalog),
             health=contact.get('health'), max_health=contact.get('max_health'),
             visible=contact.get('visible'),
-            radio_bot_until=dict(contact.get('radio_bot_until') or {}),
+            radio_bot_until=dict(contact['radio_bot_until']),
             known_by=[bot['id'] for bot in bots
                       if self._contact_known_to(contact, bot['id'], now)])
             for contact in contacts]
@@ -2800,55 +2607,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 bot, self._contacts_for_bot(bot, contacts, now)),
             position=_point(bot['state'])) for bot in bots
             if str(bot.get('profile', {}).get('class_tag') or '') != 'SPG']
-        self._observe_route_leases(bots, now,
-            'pressure_already_covered' if target_score <= 0.0 else 'pressure_evaluated',
-            target_route=target_route, target_pressure=pressure[target_route],
-            target_contributors=counts[target_route], target_score=target_score)
-        target_record = catalog[target_route]
-        # Re-evaluation happens before a temporary assignment expires. Renew
-        # the same pressured route in place so its waypoint index survives;
-        # only a real route change clears progress below.
-        for bot in bots:
-            if bot['id'] in self._route_recoveries or bot['id'] in self._travel_tasks:
-                continue
-            knows_target = any(family(self._nearest_route(contact, catalog)) == family(target_route)
-                               for contact in self._contacts_for_bot(bot, contacts, now))
-            assignment = self._route_assignments.get(bot["id"])
-            route = assignment.get("route") if isinstance(assignment, dict) else None
-            own_id = str((route or {}).get('id') or '')
-            knows_own = any(self._nearest_route(contact, catalog) == own_id
-                            for contact in self._contacts_for_bot(bot, contacts, now))
-            own_score = pressure.get(own_id, 0.0) - counts.get(own_id, 0) * 0.45
-            # Test whether this deployment is still needed AFTER it leaves.
-            # Counting the donor as its own replacement made covered lanes
-            # expire to default and immediately borrow the same vehicle back.
-            own_contribution = int(self._route_line_contributor(bot,
-                self._contacts_for_bot(bot, contacts, now)) and
-                str(bot.get('profile', {}).get('class_tag') or '') != 'SPG')
-            departure_score = own_score + own_contribution * 0.45
-            if isinstance(assignment, dict) and _number(assignment.get('until')) > 0.0:
-                assignment['_lease_observation'] = dict(
-                    evaluated_at=_number(now), target_route=target_route,
-                    own_route=own_id, own_pressure=pressure.get(own_id, 0.0),
-                    target_pressure=pressure[target_route],
-                    own_contributors=counts.get(own_id, 0),
-                    target_contributors=counts[target_route],
-                    knows_target=knows_target, knows_own=knows_own, own_score=own_score,
-                    own_contribution=own_contribution, departure_score=departure_score,
-                    until=_number(assignment['until']),
-                    outcome=('pressure_already_covered' if target_score <= 0.0 else
-                             'no_target_contact' if not knows_target else
-                             'different_pressure_target'))
-            # Another lane winning this evaluation does not end a still
-            # needed deployment. Preserve its cursor rather than expire to
-            # the default lane and borrow the same hull back at the next evaluation.
-            # Donor scoring below can still make a real reassignment.
-            if (isinstance(route, dict) and
-                    knows_own and departure_score > 0.0 and
-                    _number(assignment.get("until")) > 0.0):
-                assignment["until"] = _number(now) + ROUTE_LEASE_SECONDS
-                assignment['_lease_observation'].update(
-                    outcome='renewed', until=assignment['until'])
         if target_score <= 0.0:
             balance['outcome'] = 'pressure_already_covered'
             return
@@ -2924,12 +2682,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                     if class_affinity < MIN_ROUTE_CLASS_AFFINITY:
                         check['outcome'] = 'class_affinity_too_low'
                         continue
-            route_roles = target_record.get("role_weights")
-            role_affinity = 0.0
-            if isinstance(route_roles, dict):
-                role_affinity = sum(
-                    _number(value) * _number(route_roles.get(name))
-                    for name, value in roles.items())
             mobility = max(_number(roles.get("support")),
                            _number(roles.get("flanker")),
                            _number(roles.get("scout")))
@@ -2937,12 +2689,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             score = (mobility * 2.0 + personality["adaptability"] -
                      _number(roles.get("brawler")) * 0.65 -
                      pressure.get(current_id, 0.0) * 0.7 +
-                     class_affinity * 1.8 + role_affinity * 1.2)
+                     class_affinity * 1.8)
             candidates.append((score, -bot["id"], bot))
             check.update(score=score, tie_break=-bot['id'],
                 mobility=mobility, adaptability=personality['adaptability'],
                 brawler=_number(roles.get('brawler')), current_pressure=pressure.get(current_id, 0.0),
-                class_affinity=class_affinity, role_affinity=role_affinity)
+                class_affinity=class_affinity)
         if not candidates:
             return
         donor = max(candidates)[2]
@@ -2960,278 +2712,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         destination=self._task_class_route(catalog[target_route],donor,catalog)
         self._task_begin(donor, 'pressure', target_route=destination, now=now)
 
-    def _observe_route_leases(self, bots, now, outcome, evaluation=True, **values):
-        """Record early exits without renewing leases or altering allocation."""
-        for bot in bots:
-            if bot['id'] in self._route_recoveries or bot['id'] in self._travel_tasks:
-                continue
-            lease = self._route_assignments.get(bot['id']) or {}
-            if _number(lease.get('until')) <= 0.0:
-                continue
-            receipt = dict(values, evaluated_at=_number(now), outcome=outcome,
-                until=_number(lease['until']))
-            lease['_lease_check'] = dict(receipt)
-            if evaluation:
-                lease['_lease_observation'] = receipt
-
-    def _reroute_automatic_goal(self, order, bot, manifest, now):
-        """Bound each blocked gate attempt; skip once before changing lanes."""
-        bot_id = bot['id']
-        state = bot['state']
-        route_id = str(order.get('route_id') or '')
-        if ((order.get('combat_mode') in ('support_hold', 'base_defense', 'advance_contact') or
-                order.get('defense_base_id')) and
-                not order.get('team_command') and self._route_donor_eligible(bot)):
-            # An intermittent tactical hold pauses the same gate attempt;
-            # resuming it is not evidence that the previous exit succeeded.
-            progress = self._wreck_route_progress.get(bot_id)
-            if progress is not None:
-                progress.setdefault('paused_at', _number(now))
-                order['route_attempt'] = dict(route_id=progress['key'][0],
-                    route_index=progress['key'][1],action='pause_'+order['combat_mode'],
-                    elapsed=round(progress['paused_at']-progress['since'],3))
-            return
-        if (order.get('combat_mode') not in ('route', 'advance', 'parking_approach', 'base_capture',
-                                            'withdraw', 'under_fire_withdraw', 'low_health_retreat') or
-                order.get('team_command') or
-                (order.get('throttle_override') is not None and
-                 _number(order.get('throttle_override')) <= 0.0) or
-                not self._route_donor_eligible(bot)):
-            self._wreck_route_progress.pop(bot_id, None)
-            return
-        # Normal advance carries a positive travel override. It is still the
-        # same authored gate attempt, with the original retry/skip budget.
-        point = _point(state)
-        goal = _point(order.get('move_position') or {})
-        physical_block = bool(state.get('route_wreck_blocked'))
-        distance = math.hypot(goal['x'] - point['x'], goal['z'] - point['z'])
-        route = (self._route_assignments.get(bot_id) or {}).get('route') or bot.get('route') or {}
-        waypoints = route.get('waypoints') or []
-        # A one-point automatic objective has no next macro gate. A local
-        # connector eleven metres away cannot consume that destination.
-        arrival = max(1.5 if len(waypoints) <= 1 else ROUTE_ARRIVAL_RADIUS,
-                      _number(order.get('arrival_radius')))
-        trace = dict(route_id=route_id, route_index=order.get('route_index'),
-                     distance=round(distance, 3), arrival=arrival,
-                     physical_block=physical_block, action='attempt', elapsed=0.)
-        order['route_attempt'] = trace
-        # Completed arrivals, intentional holds and unowned poses are not
-        # failed travel. Native geometry refusal need not be a wreck receipt.
-        if not physical_block and (not state.get('world_pose') or
-                distance <= arrival):
-            trace['action'] = 'arrived_or_unowned'
-            self._wreck_route_progress.pop(bot_id, None)
-            return
-        key = (route_id, order.get('route_index'))
-        progress = self._wreck_route_progress.get(bot_id)
-        if progress is None or progress['key'] != key:
-            progress = None
-        if progress is None:
-            self._wreck_route_progress[bot_id] = {
-                'key': key, 'goal': goal, 'since': _number(now),
-                'best_distance': distance,
-                'origin': dict(point), 'physical_block': physical_block}
-            trace.update(attempt_started_at=_number(now), reset_reason='new_gate')
-            return
-        # A receipt describes the current blocker, not a new gate attempt.
-        # Contact flicker must not renew an unmoved tank's twenty-second lease.
-        previous_block = progress.get('physical_block')
-        progress['physical_block'] = physical_block
-        trace['previous_physical_block'] = previous_block
-        trace['blocker_changed'] = previous_block != physical_block
-        paused_at = progress.pop('paused_at', None)
-        if paused_at is not None:
-            progress['since'] += max(0., _number(now) - paused_at)
-            trace['resumed_after_pause'] = max(0., _number(now) - paused_at)
-        trace.update(attempt_started_at=progress['since'],
-            attempt_origin=dict(progress.get('origin', point)))
-        # A movable corpse may remain in the corridor throughout a successful
-        # push. Keep the same half-metre progress quantum as the local motor;
-        # do not classify continuing contact as twenty seconds of no progress.
-        # The high-water mark belongs to the gate, so reversing and returning
-        # to the same place cannot buy another attempt.
-        best_distance = progress.setdefault('best_distance', math.hypot(
-            goal['x'] - progress['origin']['x'],
-            goal['z'] - progress['origin']['z']))
-        progress_goal = progress['goal']
-        progress_distance = math.hypot(progress_goal['x'] - point['x'],
-                                       progress_goal['z'] - point['z'])
-        improvement = best_distance - progress_distance
-        trace.update(best_distance=round(best_distance, 3),
-                     improvement=round(improvement, 3),
-                     progress_goal=dict(progress_goal),
-                     progress_distance=round(progress_distance, 3))
-        if physical_block and improvement >= 0.5:
-            progress.update(since=_number(now), origin=dict(point),
-                            best_distance=progress_distance)
-            trace.update(action='physical_progress_renewed', elapsed=0.,
-                         attempt_started_at=_number(now), attempt_origin=dict(point))
-            return
-        if not physical_block:
-            origin = progress.get('origin', point)
-            net = math.hypot(point['x'] - origin['x'], point['z'] - origin['z'])
-            toward = math.hypot(goal['x'] - origin['x'], goal['z'] - origin['z']) - distance
-            if net >= 6.0 and toward >= 4.0:
-                progress.update(since=_number(now), origin=dict(point), goal=goal,
-                                best_distance=min(best_distance, distance))
-                return
-        # A moving recovery orbit still has a finite attempt budget. Only
-        # consuming the gate or clearing the physical blocker ends this attempt.
-        trace['elapsed'] = round(_number(now) - progress['since'], 3)
-        if _number(now) - progress['since'] < WRECK_ROUTE_WAIT_SECONDS:
-            return
-        route_state = self._route_states.get(bot_id) or {}
-        index = _integer(order.get('route_index'))
-        if order.get('combat_mode') == 'parking_approach':
-            # The small parking place is optional. Decline it first and use
-            # its ordinary parent gate, including when it is the last gate.
-            route_state.setdefault('parking_completed', set()).add(index)
-            route_state.setdefault('parking_skipped', set()).add(index)
-            route_state.pop('parking_phase', None)
-            route_state.pop('parking_slot', None)
-            for claim_key, claim in list(self._wait_claims.items()):
-                if claim['bot_id'] == bot_id and claim_key[:3] == (bot['team'], route_id, index):
-                    self._wait_claims.pop(claim_key, None)
-            self._route_states[bot_id] = route_state
-            new_id, new_index, move, anchor, join = self._route(bot, now)
-            order.update(route_id=new_id, route_index=new_index,
-                         combat_mode='route', parking_phase=None,
-                         parking_slot=None, arrival_radius=None,
-                         move_position=move, face_position=dict(move),
-                         route_anchor=anchor, route_join=join,
-                         parking_skip_reason='blocked_approach_timeout')
-            self._apply_authored_route_order(order, bot, move, now)
-            trace.update(action='skip_parking', next_route=new_id, next_index=new_index)
-            self._wreck_route_progress[bot_id] = {
-                'key': (new_id, new_index), 'goal': _point(move),
-                'since': _number(now), 'origin': dict(point),
-                'physical_block': physical_block}
-            return
-        if route_state.get('blocked_skip_to') != index and index + 1 < len(waypoints):
-            next_index = index + 1
-            route_state.update(index=next_index, blocked_skip_to=next_index,
-                               join_index=next_index, join_anchor=dict(point))
-            # Abandon the blocked gate's parking lease as well as its geometry.
-            route_state.setdefault('parking_completed', set()).add(index)
-            route_state.pop('parking_phase', None)
-            route_state.pop('parking_slot', None)
-            for claim_key, claim in list(self._wait_claims.items()):
-                if claim['bot_id'] == bot_id and claim_key[:3] == (bot['team'], route_id, index):
-                    self._wait_claims.pop(claim_key, None)
-            self._route_states[bot_id] = route_state
-            new_id, new_index, move, anchor, join = self._route(bot, now)
-            order.update(route_id=new_id, route_index=new_index,
-                         combat_mode='route', parking_phase=None,
-                         parking_slot=None, arrival_radius=None,
-                         move_position=move, face_position=dict(move),
-                         route_anchor=anchor, route_join=join,
-                         route_point_skip_reason='blocked_timeout',
-                         previous_route_index=index)
-            self._apply_authored_route_order(order, bot, move, now)
-            trace.update(action='skip_gate', next_route=new_id, next_index=new_index)
-            self._wreck_route_progress[bot_id] = {
-                'key': (new_id, new_index), 'goal': _point(move),
-                'since': _number(now), 'origin': dict(point),
-                'physical_block': physical_block}
-            return
-        avoided = self._wreck_route_avoid.setdefault(bot_id, {})
-        avoided[route_id] = _number(now) + WRECK_ROUTE_AVOID_SECONDS
-        catalog = self._route_catalog([
-            raw for raw in manifest or ()
-            if _integer(raw.get('team')) == bot['team']])
-        candidates = []
-        retry_candidates = []
-        entry_receipts = []
-        class_tag = str(bot.get('profile', {}).get('class_tag') or '')
-        for candidate_id, route in sorted(catalog.items()):
-            entry_receipt = dict(route=candidate_id, outcome='eligible')
-            entry_receipts.append(entry_receipt)
-            if candidate_id == route_id:
-                entry_receipt['outcome'] = 'current_route'
-                continue
-            config = bot_tactics.route_config(
-                self.tactics, self.tactics_map, candidate_id, bot['team'])
-            if config is not None and not bot_tactics.matches(config, bot):
-                entry_receipt['outcome'] = 'class_mismatch'
-                continue
-            affinity = _number((route.get('class_weights') or {}).get(
-                class_tag), 0.5)
-            if affinity < MIN_ROUTE_CLASS_AFFINITY:
-                entry_receipt.update(outcome='class_affinity', affinity=affinity)
-                continue
-            points = route['waypoints']
-            entry = min(range(len(points)), key=lambda i: math.hypot(
-                _number(points[i].get('x')) - point['x'],
-                _number(points[i].get('z')) - point['z']))
-            while entry < len(points) - 1 and math.hypot(
-                    _number(points[entry].get('x')) - point['x'],
-                    _number(points[entry].get('z')) - point['z']) < 30.0:
-                entry += 1
-            # Different route names may share the same failed next gate.
-            # Do not call that an alternative exit.
-            if math.hypot(_number(points[entry].get('x')) - goal['x'],
-                          _number(points[entry].get('z')) - goal['z']) < 16.0:
-                entry_receipt.update(outcome='same_failed_gate', entry=entry,
-                                     point=_point(points[entry]))
-                continue
-            nearest = min(math.hypot(
-                _number(p.get('x')) - point['x'],
-                _number(p.get('z')) - point['z'])
-                for p in route['waypoints'])
-            candidate = (-affinity, nearest, candidate_id, route, entry)
-            entry_receipt.update(entry=entry,
-                point=_point(points[entry]), affinity=affinity,
-                nearest_distance=nearest,
-                entry_distance=math.hypot(_number(points[entry].get('x')) - point['x'],
-                                          _number(points[entry].get('z')) - point['z']),
-                retry_after=_number(avoided.get(candidate_id)))
-            if _number(avoided.get(candidate_id)) > _number(now):
-                retry_candidates.append((_number(avoided[candidate_id]), candidate))
-            else:
-                candidates.append(candidate)
-        # Changing route names does not clear the physical pocket. Respect
-        # failed-route leases even when every alternative has been tried;
-        # local checked recovery continues while the earliest lease expires.
-        trace['entry_selection'] = dict(sampled_at=_number(now), origin=dict(point),
-            policy='existing_affinity_then_nearest_route_point', candidates=entry_receipts)
-        if not candidates and retry_candidates:
-            trace['retry_after'] = min(value[0] for value in retry_candidates)
-        if not candidates:
-            trace['action'] = 'no_alternative'
-            # No suitable alternative: keep the physical hold, never force
-            # through a wreck or repeat a route-switch storm each tick.
-            progress['since'] = _number(now)
-            return
-        chosen = min(candidates, key=lambda value: value[:3])
-        route, entry = chosen[3:]
-        self._record_route_assignment(bot, now, route_id, route.get('id'), 'wreck_stall')
-        self._route_assignment_receipts[bot_id]['entry_selection'] = dict(
-            sampled_at=_number(now), origin=dict(point),
-            policy='existing_affinity_then_nearest_route_point',
-            candidates=entry_receipts, selected_route=str(route.get('id')),
-            selected_index=entry, selected_point=_point(route['waypoints'][entry]))
-        self._route_assignments[bot_id] = {
-            'route': route, 'until': 0.0}
-        # Join the evaluated entry from the current hull position, rather than
-        # restoring a stale failed cursor from an earlier visit to this lane.
-        saved = self._route_history.get(bot_id, {}).get(str(route.get('id'))) or {}
-        self._route_states[bot_id] = dict(
-            route_id=str(route.get('id')), index=entry, join_index=entry,
-            join_anchor=dict(point),
-            parking_completed=set(saved.get('parking_completed', ())),
-            parking_skipped=set(saved.get('parking_skipped', ())))
-        self._wreck_route_progress.pop(bot_id, None)
-        new_id, index, move, anchor, join = self._route(bot, now)
-        order.update(route_id=new_id, route_index=index,
-                     combat_mode='route', parking_phase=None,
-                     parking_slot=None, arrival_radius=None,
-                     move_position=move, face_position=dict(move),
-                     route_anchor=anchor, route_join=join,
-                     route_switch_reason='wreck_stall' if physical_block else 'no_route_progress',
-                     previous_route_id=route_id)
-        trace.update(action='switch_route', next_route=new_id, next_index=index)
-        self._apply_authored_route_order(order, bot, move, now)
-
     def _route(self, bot, now):
         if bot['id'] in self._travel_tasks:
             return self._task_position(bot, now)
@@ -3243,14 +2723,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             route = bot.get("route") if isinstance(bot.get("route"), dict) else {}
         waypoints = route.get("waypoints") if isinstance(route.get("waypoints"), list) else []
         if not waypoints:
-            route_ids = ("left_flank", "center_line", "right_flank")
-            route_id = route_ids[(bot["slot"] + bot["id"]) % len(route_ids)]
-            side = -1.0 if route_id == "left_flank" else (1.0 if route_id == "right_flank" else 0.0)
-            direction = 1.0 if bot["team"] == 1 else -1.0
-            point = {"x": round(side * 115.0, 3), "y": 0.0,
-                     "z": round(direction * 18.0, 3)}
-            return route_id, 0, point, point, False
-        route_id = str(route.get("id") or "uploaded_route")
+            # Only an SPG, or a tank whose team has no ordinary route at all,
+            # has no waypoints. Its artillery or capture order replaces this
+            # hold at the current position; no lane is invented.
+            position = _point(bot.get("state"))
+            return None, 0, position, dict(position), False
+        route_id = str(route.get("id") or "")
         authored = bot_tactics.route_config(
             self.tactics, self.tactics_map, route_id, bot['team'], waypoints)
         scripted = not bot.get('empty_ammo') and authored is not None and (not authored.get('default') or
@@ -3282,9 +2760,9 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                          position=_point(bot['state']), nearest=nearest,
                          speed=_number(bot['state'].get('speed')),
                          yaw=_number(bot['state'].get('yaw')), skipped=[])
-            # Route point zero is the team's own flag. The actual line-up starts
-            # in front of it, so do not order every deployed tank to turn around
-            # and visit its own base before it may advance toward the enemy flag.
+            # Route point zero is the team's fixed start endpoint. The line-up
+            # stands around it, so do not order every deployed tank to turn
+            # back to it before it may advance along the route.
             if nearest == 0 and len(waypoints) > 1:
                 index = 1
                 entry['skipped'].append(dict(index=0, reason='spawn_flag'))
@@ -3294,18 +2772,16 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                               _number(waypoints[index].get("z")) - bz) <= ROUTE_ARRIVAL_RADIUS):
                 entry['skipped'].append(dict(index=index, reason='inside_arrival_disk'))
                 index += 1
-            # Bot snapshots carry hull yaw in the same shared frame as uploaded
-            # routes. Skip only a truly rear-facing connector; a side road remains a
+            # Bot snapshots carry hull yaw in the same shared frame as route
+            # waypoints. Skip only a truly rear-facing connector; a side road remains a
             # valid lane opening and must not be flattened into the next macro point.
             #
             # A parked hull's yaw is a parking orientation, not a travel
             # direction, so there is nothing for a connector to be "behind" yet.
-            # Applying the filter at the spawn discarded the authored first
-            # connector on 246 of the 1230 shipped spawn slots across 33 of the
-            # 41 baked maps - a median of 58 m away - and sent those tanks
-            # straight at a farther macro point instead of down the reviewed
-            # lane. Turning in place is cheap; leaving the authored egress is
-            # not.
+            # Applying the filter at the spawn would discard a route's first
+            # connector and send the tank straight at a farther point instead of
+            # down the lane. Turning in place is cheap; leaving the authored
+            # egress is not.
             # Positive longitudinal speed proves that hull yaw is the current
             # route direction. Negative speed is a temporary reverse recovery,
             # not a request to abandon the nearest connector behind that yaw.
@@ -3322,7 +2798,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                     entry['skipped'].append(dict(index=index,
                         reason='behind_moving_hull', bearing=bearing, delta=delta))
                     index += 1
-            # User point zero is an instruction, not a baked base connector.
+            # A scripted route's point zero is an instruction, not a start
+            # endpoint to skip.
             if not history and scripted:
                 index = 0
                 entry['source'] = 'first_scripted_instruction'
@@ -3515,14 +2992,23 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                         fire_allowed=order['fire_allowed'])
 
     def _wait_place_occupied(self, bot_id, place, radius, height):
-        """Physical occupancy includes humans, with distinct identity domains."""
+        """Physical occupancy includes humans, with distinct identity domains.
+
+        A human without a collision shape has no collision body this round
+        and occupies no place, as on the worker.
+        """
         for body in getattr(self, '_wait_bodies', ()):
             if (body.get('parking_kind') == 'bot' and body.get('id') == bot_id or
                     body.get('world_pose') is not True):
                 continue
             shape = body.get('collision_shape')
-            other_radius = (math.hypot(shape[0], shape[1]) if shape else
-                _number(body.get('parking_radius'), math.hypot(3.5, 1.7)))
+            if shape:
+                other_radius = math.hypot(shape[0], shape[1])
+            elif body.get('parking_kind') == 'human':
+                continue
+            else:
+                # build_orders sets parking_radius on every Bot body.
+                other_radius = body['parking_radius']
             if (abs(_number(body.get('y')) - height) <= max(3.0, radius) and
                     math.hypot(place[0]-_number(body.get('x')),
                                place[1]-_number(body.get('z'))) < radius + other_radius + 0.5):
@@ -3986,10 +3472,10 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             order["throttle_override"] = None
         return True
 
-    def _apply_artillery_order(self, order, bot, team_axis):
+    def _apply_artillery_order(self, order, bot):
         self._engage_anchors.pop(bot["id"], None)
         self._cover_states.pop(bot["id"], None)
-        anchor = self._artillery_anchor(bot, team_axis)
+        anchor = self._artillery_anchor(bot)
         point = anchor["point"]
         state = bot.get("state") if isinstance(bot.get("state"), dict) else {}
         distance = math.hypot(point["x"] - _number(state.get("x")),
@@ -4011,8 +3497,15 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         order["target_kind"] = contact.get("target_kind")
         order["aim_position"] = dict(contact["position"])
         order["face_position"] = dict(contact["position"])
-        order["fire_allowed"] = bool(
-            fire_allowed and BotPlanner._weapon_ready(bot))
+        # The worker gets a new order only after the next planning, so a gun
+        # loaded before then is cleared to fire now. Permission is not a
+        # trigger: the worker's own reload gate stays the only gate that
+        # decides the moment of fire. A movement lease holds no focus
+        # capacity and keeps the current readiness.
+        ready = (BotPlanner._weapon_ready(bot)
+                 if contact.get("movement_lease")
+                 else self._ready_before_next_planning(bot))
+        order["fire_allowed"] = bool(fire_allowed and ready)
         # One engagement is one shell decision. Re-rolling per tick would
         # leave a Bot swapping rounds in front of the same tank.
         order["shell_index"] = BotPlanner._shell_index(
@@ -4055,9 +3548,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         # Adjacent stationary combat modes share one target-relative anchor.
         # Without this, support_hold and engage use different hull policies
         # and a one-metre range wobble turns into visible left/right pivots.
-        if (order.get("combat_mode") not in (
-                    "engage", "support_hold", "low_health_retreat",
-                    "under_fire_withdraw", "crossfire_withdraw") or
+        if (order.get("combat_mode") not in ("engage", "support_hold") or
                 _number(order.get("throttle_override"), 1.0) != 0.0 or
                 not order.get("fire_allowed") or
                 not self._may_angle_hull(profile) or
@@ -4085,17 +3576,23 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         order["move_position"] = dict(anchor["position"])
         order["face_position"] = point
         order["hull_angle_degrees"] = degrees
-        # Current workers ignore this marker.  It is intentionally included in
-        # the wire order so the live-pose overlay can preserve this server-
-        # leased hull heading while still updating the turret aim position.
+        # The worker's live-pose overlay keeps this server-leased hull heading
+        # while it still updates the turret aim position.
         order["stable_hull_face"] = True
 
     def _order_for(self, bot, index, count, focus, contacts, now,
-                   travel_override=None, team_axis=None, team_bots=None,
+                   travel_override=None, team_bots=None,
                    capture_target=None, no_known_enemies=False, active_capture=False):
         route_id, route_index, move, route_anchor, route_join = self._route(bot, now)
         retreat_point = self._retreat_point(bot, route_anchor)
         profile = dict(bot["profile"])
+        # A tank whose team has no ordinary route takes the enemy base.
+        routeless = (route_id is None and capture_target is not None and
+                     bot["id"] not in self._travel_tasks and
+                     bot["id"] not in self._route_recoveries and
+                     str(profile.get("class_tag") or "") != "SPG")
+        if routeless:
+            move = dict(capture_target["point"])
         desired_range = max(10.0, _number(profile.get("desired_range"), 180.0))
         fire_range = max(desired_range, _number(profile.get("fire_range"), 500.0))
         personality = self._personality(bot["id"])
@@ -4113,13 +3610,9 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
         retreat = self._retreat_states.get(bot['id'])
         retreat_before = dict(retreat or {})
         retreat_release = None
-        if retreat is not None and (
-                retreat.get('moving_mode') != 'magazine_reload_retreat' or
-                not magazine_reload or active_capture):
+        if retreat is not None and (not magazine_reload or active_capture):
             retreat_release = ('active_capture_reload' if active_capture else
-                'magazine_ready_or_exhausted'
-                if retreat.get('moving_mode') == 'magazine_reload_retreat' else
-                'retreat_trigger_removed')
+                               'magazine_ready_or_exhausted')
             self._retreat_states.pop(bot['id'], None)
         order = {
             "id": bot["id"],
@@ -4152,7 +3645,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             selection=dict(self._target_decisions.get(bot['id']) or
                 dict(at=now, outcome='direct_order_call', candidates=[], selected=None)),
             focus=(focus.get('target_kind'), focus['id']) if focus is not None else None,
-            recent_hit=dict(recent_hit or {}), withdraw_after_hit=False,
+            recent_hit=dict(recent_hit or {}),
             withdrawal=dict(reason='empty_magazine_only',
                 magazine_followup=magazine_followup, magazine_reload=magazine_reload,
                 active_capture=bool(active_capture),
@@ -4198,7 +3691,9 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 self._set_target(
                     order, bot, focus, profile, personality,
                     bool(focus.get("visible")))
-            self._apply_artillery_order(order, bot, team_axis)
+            self._apply_artillery_order(order, bot)
+            # TURNBACK returns an SPG to its own artillery position.
+            order["_turnback_position"] = dict(order["route_anchor"])
             self._firing_holds.pop(bot["id"], None)
             return order
 
@@ -4213,8 +3708,7 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             return order
 
         if magazine_reload and (focus is not None or
-                (self._retreat_states.get(bot['id']) or {}).get('moving_mode') ==
-                'magazine_reload_retreat'):
+                                bot['id'] in self._retreat_states):
             if focus is not None:
                 self._set_target(order, bot, focus, profile, personality, False)
                 # Return to an already proved cover position before using
@@ -4229,23 +3723,18 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             self._cover_states.pop(bot['id'], None)
             self._apply_retreat_order(order, bot, retreat_point,
                 focus['position'] if focus is not None else
-                self._retreat_states[bot['id']]['face'], now,
-                'magazine_reload_retreat', 'magazine_reload_hold')
+                self._retreat_states[bot['id']]['face'], now)
             self._firing_holds.pop(bot['id'], None)
             return order
 
         if focus is None:
             self._engage_anchors.pop(bot["id"], None)
             self._combat_states.pop(bot["id"], None)
-            retreat = self._retreat_states.get(bot['id'])
-            if retreat is not None and retreat.get('phase') in ('withdraw', 'hold'):
-                self._apply_retreat_order(order, bot, retreat['target_point'],
-                    retreat['face'], now, retreat['moving_mode'], retreat['hold_mode'])
-                self._firing_holds.pop(bot['id'], None)
-                return order
             self._cover_states.pop(bot["id"], None)
             self._retreat_states.pop(bot["id"], None)
             self._firing_holds.pop(bot["id"], None)
+            if routeless:
+                self._apply_base_capture_order(order, bot, capture_target)
             return order
 
         observers = focus.get("shootable_by_bot_ids")
@@ -4253,19 +3742,12 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                                  bot["id"] in (observers or ()))
         self._set_target(
             order, bot, focus, profile, personality, locally_shootable)
-        retreat = self._retreat_states.get(bot['id'])
-        if retreat is not None and retreat.get('phase') == 'withdraw':
-            self._apply_retreat_order(order, bot, retreat['target_point'],
-                focus['position'], now, retreat['moving_mode'], retreat['hold_mode'])
-            self._firing_holds.pop(bot['id'], None)
-            return order
         bx = _number(state.get("x"))
         bz = _number(state.get("z"))
         distance = math.hypot(focus["position"]["x"] - bx,
                               focus["position"]["z"] - bz)
         if distance > fire_range:
             order["fire_allowed"] = False
-        dominant = str(profile.get("dominant_role") or "support")
         roles = profile.get("roles") if isinstance(profile.get("roles"), dict) else {}
         far_limit = desired_range * (1.08 + personality["caution"] * 0.18)
         close_limit = desired_range * (0.48 + personality["aggression"] * 0.10)
@@ -4315,7 +3797,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             personality["initiative"] * 0.30 +
             support_score * (0.35 + personality["teamwork"] * 0.25) -
             personality["caution"] * 0.55)
-        threshold = 0.24 if dominant == "brawler" else 0.34
+        # Heavy tanks, the brawler class, press a distant contact sooner.
+        threshold = 0.24 if profile.get("class_tag") == "heavyTank" else 0.34
         far_mode = ("advance_contact" if advance_score >= threshold
                     else "support_hold")
         range_mode = self._stable_range_mode(
@@ -4333,8 +3816,8 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 # Keep a distant contact as an aiming target while travelling
                 # the assigned lane. Switching to the enemy's position and
                 # back to the route repeatedly resets local navigation progress.
-                order["combat_mode"] = "advance" if route_id else "advance_contact"
-                order["move_position"] = dict(move if route_id else focus["position"])
+                order["combat_mode"] = "advance"
+                order["move_position"] = dict(move)
                 order["throttle_override"] = 1.0
             elif range_mode == "support_hold":
                 order["combat_mode"] = "support_hold"
@@ -4385,9 +3868,6 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
                 self._engage_anchors[bot["id"]] = anchor_state
             order["move_position"] = dict(anchor_state["position"])
             # Only the geometry-backed cover state machine may order a peek.
-            # Periodic open-ground jiggle looked like a stuck-physics
-            # oscillation and could reverse a tank toward an unprobed cliff or
-            # traffic queue.
             order["throttle_override"] = 0.0
         self._apply_stationary_angling(
             order, bot, profile, personality)
@@ -4483,5 +3963,4 @@ class BotPlanner(EmptyAmmoMixin, RouteTasksMixin, RouteRecoveryMixin):
             "patience": round(0.25 + ((value >> 16) % 56) / 100.0, 3),
             "initiative": round(0.25 + ((value >> 20) % 61) / 100.0, 3),
             "adaptability": round(0.30 + ((value >> 4) % 51) / 100.0, 3),
-            "jiggle": round(0.18 + ((value >> 6) % 65) / 100.0, 3),
         }

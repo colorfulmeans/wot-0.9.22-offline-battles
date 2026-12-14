@@ -446,7 +446,6 @@ EXPECTED_ABI = {
         # Appends the battle-booster slot, so an equipment payload is four
         # wide while the published garage holds three regular slots.
         'VehicleEquipment.getConsumablesIntCDs': ('self', 'default'),
-        '_VehicleConsumables.getIntCDs': ('self', 'default'),
         '_VehicleConsumables.getInstalledItems': ('self',),
     },
     'scripts/client/gui/shared/gui_items/processors/module.pyc': {

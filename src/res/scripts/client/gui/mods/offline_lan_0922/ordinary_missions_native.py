@@ -10,6 +10,7 @@ except ImportError:
 
 from gui.mods.offline_lan_0922 import ordinary_missions as policy
 from gui.mods.offline_lan_0922.ui_i18n import as_text
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 _cache = {}
 _errors = set()
@@ -268,8 +269,8 @@ def sync(snapshot, now=None):
             progress[policy.quest_id(daily['day'], key)] = {'progress': {None: values}}
         return {'eventsData': {EVENT_CLIENT_DATA.QUEST: _cache[digest]}, 'quests': progress}
     except Exception as error:
-        identity = (text, str(error))
+        identity = (text, _error_text(error))
         if identity not in _errors:
-            print('[Offline LAN 0.9.22] NATIVE MISSIONS unavailable day=%d error=%s' % (daily['day'], error))
+            print('[Offline LAN 0.9.22] NATIVE MISSIONS unavailable day=%d error=%s' % (daily['day'], _error_text(error)))
             _errors.add(identity)
         return {}

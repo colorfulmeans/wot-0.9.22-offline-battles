@@ -32,9 +32,6 @@ struct GunState {
     double aiming_elapsed=0., dispersion=0., motion_dispersion_squared=0.;
     explicit GunState(const GunConfig &);
     bool adopt(const GunConfig &);
-    void restore(std::int64_t fire_seq, double dispersion_factor,
-                 bool has_reload, double remaining, double duration,
-                 double factor, bool has_clip, int restored_clip, int restored_size);
     void tick(double dt);
     void tick_dispersion(double dt, double move, double rotation, double turret,
                          double factor, double aim_factor);
@@ -55,7 +52,7 @@ struct AmmoState {
     int loaded=0, next=0;
     bool reload_pending=false, plan_pending=true;
     void validate(int shell_count) const;
-    int fallback() const;
+    int rejected() const;
     int available(int requested) const;
     bool stage(int requested, bool ready, bool full);
     bool can_fire(bool continuing=false) const;
@@ -160,7 +157,7 @@ struct ActorState {
 class Store {
 public:
     void install(ActorKey, const GunConfig &, const AmmoState &,
-                 std::int64_t fire_seq, double dispersion_factor);
+                 std::int64_t fire_seq);
     bool remove(ActorKey);
     ActorState &at(ActorKey);
     const ActorState &at(ActorKey) const;

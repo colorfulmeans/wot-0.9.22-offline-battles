@@ -57,9 +57,6 @@ class Engine(object):
 
 
 class Owner(object):
-    def _bot_visibility_async(self, *args):
-        raise AssertionError('legacy pair callback must not be called')
-
     def _optional_feature_enabled(self, name):
         return False
 
@@ -71,10 +68,6 @@ class Owner(object):
 
     def _turret_server_time_ms(self):
         return 4200
-
-# Model the exact production bound-method recognition, without importing the
-# engine runtime into this focused, engine-free owner contract.
-getattr(Owner._bot_visibility_async, 'im_func', Owner._bot_visibility_async).__module__ = 'gui.mods.offline_lan_0922.battle_runtime'
 
 
 class VisibilityFrameTests(unittest.TestCase):
@@ -97,11 +90,12 @@ class VisibilityFrameTests(unittest.TestCase):
         self.owner._native_visibility_owner = (4, 3, 9)
         self.source = dict(id=1, position=(3., 0., 0.), yaw=.2)
         self.target = dict(id=2, position=(90., 0., 0.), yaw=.4)
-        self.runtime = Box(visibility_async_probe=self.owner._bot_visibility_async,
+        self.runtime = Box(sight_owner=self.owner,
                            states={1: self.source, 2: self.target})
         self.control = Box(runtime=self.runtime, _sources={(1, 1): self.source,
                             (1, 2): self.target}, _templates={(1, 1): self.source,
-                            (1, 2): dict(self.target, position=(80., 0., 0.))}, _now=1.)
+                            (1, 2): dict(self.target, position=(80., 0., 0.))}, _now=1.,
+                           _visibility_frontier=None)
         self.module_name = 'gui.mods.offline_lan_0922.native_engine_query'
         self.old_module = sys.modules.get(self.module_name)
         fake = types.ModuleType(self.module_name)
@@ -182,13 +176,6 @@ class VisibilityFrameTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             frontier.bind()
 
-    def test_custom_bound_probe_retains_legacy_contract_seam(self):
-        class Other(object):
-            def probe(self):
-                pass
-        self.runtime.visibility_async_probe = Other().probe
-        self.assertIsNone(subject.bind_visibility(self.control))
-
     def test_requests_are_reported_once_and_service_replacement_resets_delta(self):
         self.bind()
         self.backend.requests = 7
@@ -262,24 +249,6 @@ class VisibilityFrameTests(unittest.TestCase):
         revisions[0] = 1  # Earlier pair's real engine/contact callback.
         frontier.binding[6]()
         self.assertEqual(seen, [0, 1])
-
-    def test_snapshot_merges_legacy_and_frontier_without_losing_owner_work(self):
-        from gui.mods.offline_lan_0922.native_visibility import NativeVisibility
-        self.service.frontier_active = True
-        self.service.submitted, self.service.completed, self.service.cancelled = 3, 2, 1
-        self.service.jobs = {'legacy': object()}
-        self.service.worker_seconds, self.service.max_completion_age = .5, .1
-        self.service.cancellation_reasons = {'identity': 1, 'custom': 2}
-        self.backend.vis_frontier_snapshot = lambda context: (5, 4, 3, 1, .7, .3,
-                                                              (1, 2, 0, 0, 0, 0, 0), 9)
-        instance = NativeVisibility.__new__(NativeVisibility)
-        instance.__dict__.update(self.service.__dict__)
-        result = instance.snapshot()
-        self.assertEqual((result['submitted'], result['completed'], result['cancelled'],
-                          result['pending'], result['frontier_requests']), (8, 6, 4, 2, 9))
-        self.assertAlmostEqual(result['worker_seconds'], 1.2)
-        self.assertEqual(result['max_completion_age'], .3)
-        self.assertEqual(result['cancellation_reasons'], {'identity': 2, 'fire': 2, 'custom': 2})
 
 
 if __name__ == '__main__':

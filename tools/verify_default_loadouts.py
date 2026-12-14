@@ -1,6 +1,5 @@
 """Read-only exact-client audit of every special default fitting and round."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import sys

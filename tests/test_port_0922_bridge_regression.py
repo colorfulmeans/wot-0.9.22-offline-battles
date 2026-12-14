@@ -8,6 +8,12 @@ import unittest
 from unittest import mock
 
 import test_port_0922_battle_runtime as runtime_tests
+from runtime_bundle_fixture import with_runtime
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 
 class BridgeTipRegressionTests(unittest.TestCase):
@@ -40,7 +46,7 @@ class BridgeTipRegressionTests(unittest.TestCase):
 
     def test_idle_tip_is_recorded_at_existing_cadence_without_native_probes(self):
         runtime = runtime_tests._runtime()
-        battle = runtime_tests.BattleRuntime(runtime)
+        battle = with_runtime(runtime_tests.BattleRuntime(), runtime)
         now = [10.0]
         battle._clock = lambda: now[0]
         battle._local_support_rise_blocked = False
@@ -79,7 +85,7 @@ class BridgeTipRegressionTests(unittest.TestCase):
                 for initial_roll in rolls:
                     with self.subTest(hz=hz, side=side, roll=initial_roll):
                         runtime = runtime_tests._runtime()
-                        battle = runtime_tests.BattleRuntime(runtime)
+                        battle = with_runtime(runtime_tests.BattleRuntime(), runtime)
                         battle._avatar = runtime.bigworld.avatar
                         battle._local_fall_armed = True
                         battle._local_roll = initial_roll

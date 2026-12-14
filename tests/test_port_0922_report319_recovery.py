@@ -1,19 +1,16 @@
 """Windows319 failures at partial tips, repeated exits and adjacent roofs."""
 import unittest
-import types
 from unittest import mock
 
-from test_port_0922_navigation import TerrainNavigator
-from gui.mods.offline_lan_0922 import vehicle_stack
-from gui.mods.offline_lan_0922 import tank_collision
-import test_port_0922_battle_runtime as battle_fixture
-import test_port_0922_vehicle_physics as physics_fixture
-from gui.mods.offline_lan_0922 import vehicle_physics
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 
 
 class IncompleteEndpointTests(unittest.TestCase):
     def scene(self):
-        nav = TerrainNavigator(lambda *args: -14.73, lambda *args: False)
+        nav = TerrainNavigator(lambda *args: -14.73, lambda *args: False,
+                               baked_graph=baked_flat_graph(
+                                   ((-94.896, 0., -168.3943), (30., 0., 18.2)),
+                                   height=-14.73))
         nav.grid.segment_clear = lambda *args: True
         nav.grid.segment_penalty = lambda *args: 0.
         return nav

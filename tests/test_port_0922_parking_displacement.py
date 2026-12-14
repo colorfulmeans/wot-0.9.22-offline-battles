@@ -6,8 +6,13 @@ import test_port_0922_wait_parking as waits
 import test_port_0922_spg_initial_positions as spgs
 import test_port_0922_withdrawal_runtime as withdrawal
 import test_port_0922_bot_runtime as harness
-from test_port_0922_server_bot_ai import _state, _bot, _route, _contact
-from server_bot_ai import BotPlanner
+from test_port_0922_server_bot_ai import _state, _contact
+import bot_descriptor_resolvers
+import native_host
+
+
+def setUpModule():
+    native_host.install_module(module=spgs.positions.native_math)
 
 
 class WaitDisplacementTests(unittest.TestCase):
@@ -93,22 +98,22 @@ class SPGDisplacementTests(unittest.TestCase):
     tearDown = spgs.InitialPositionIntegrationTests.tearDown
     _runtime = spgs.InitialPositionIntegrationTests._runtime
     _fixture_bot = spgs.InitialPositionIntegrationTests._fixture_bot
-    def test_replacement_closes_region_after_sustained_failure_not_first_occupancy(self):
+    def test_stalled_deployment_closes_region_after_twenty_seconds_not_first_failure(self):
         runtime=self._runtime()
         initial=dict(zone='home',catalog='test',cell=0,map='08_ruinberg',source='launcher_manual_v1',
                      point=dict(x=0.,y=0.,z=50.),radius=12.,vehicle='test')
-        state=dict(id=1,team=1,_spg_initial=initial,
-                   _spg_replacement_zone=(1,'home'))
+        state=dict(id=1,team=1,_spg_initial=initial)
         runtime._spg_mode_slots={(1,'home'):dict(owner=1,disabled=False,plan=initial)}
         for now in (0.,10.,19.9):
-            self.assertIs(initial,runtime._retry_spg_deployment(state,initial,50.,now,occupied=[(0,0,50)]))
+            self.assertFalse(runtime._spg_deployment_stalled(state,initial,50.,now))
             self.assertFalse(runtime._spg_mode_slots[(1,'home')]['disabled'])
-        self.assertIsNone(runtime._retry_spg_deployment(state,initial,50.,20.,occupied=[(0,0,50)]))
+        self.assertTrue(runtime._spg_deployment_stalled(state,initial,50.,20.))
         self.assertTrue(runtime._spg_mode_slots[(1,'home')]['disabled'])
         self.assertIsNone(runtime._spg_mode_slots[(1,'home')]['owner'])
         self.assertNotIn('_spg_initial',state)
+        self.assertEqual('waiting',state['_spg_deployment'])
 
-    def test_occupied_manual_zone_tries_same_zone_before_another(self):
+    def test_occupied_position_queues_then_holds_in_place_after_twenty_seconds(self):
         runtime = self._runtime()
         runtime.baked_graph = spgs._graph()
         cfg, planning = self.module.bot_tactics, self.module.bot_tactics_runtime
@@ -128,24 +133,26 @@ class SPGDisplacementTests(unittest.TestCase):
         runtime._contact_players = [human]
         with mock.patch.object(runtime, '_player_collision_profile', return_value={'shape': (1.7, 3.5, -.8, 2.)}):
             order = runtime._artillery_position_order(state, {'combat_mode': 'artillery_deploy'}, {}, 1)
-        self.assertEqual('home', state['_spg_initial']['zone'])
-        self.assertNotEqual(old['point'], state['_spg_initial']['point'])
-        self.assertIsNone(order['throttle_override'])
+            self.assertEqual('artillery_hold', order['combat_mode'])
+            self.assertEqual('occupied_parking_queue', state['_spg_position_event'])
+            self.assertEqual(old, state['_spg_initial'])
+            order = runtime._artillery_position_order(state, {'combat_mode': 'artillery_deploy'}, {}, 21.1)
+        self.assertNotIn('_spg_initial', state)
+        self.assertEqual('deployment_stalled_hold_in_place', state['_spg_position_event'])
+        self.assertEqual('artillery_hold', order['combat_mode'])
+        self.assertEqual(0., order['throttle_override'])
 
-    def test_no_free_parking_holds_and_rechecks_when_body_leaves(self):
+    def test_occupied_position_holds_and_resumes_when_body_leaves(self):
         runtime = self._runtime()
         plan, bot, state = self._fixture_bot(40)
         state.update(_spg_initial=plan, profile={'class_tag': 'SPG'})
         runtime.states = {11: state}
         runtime._contact_players = [dict(id=1, alive=True, world_pose=True, **plan['point'])]
-        with mock.patch.object(runtime, '_player_collision_profile', return_value={'shape': (1.7, 3.5, -.8, 2.)}), \
-                mock.patch.object(self.module.spg_positions, 'assign_initial_positions', return_value=({}, {})) as select:
+        with mock.patch.object(runtime, '_player_collision_profile', return_value={'shape': (1.7, 3.5, -.8, 2.)}):
             order = runtime._artillery_position_order(state, {'combat_mode': 'artillery_deploy', 'fire_allowed': True}, {}, 1)
             self.assertEqual('artillery_hold', order['combat_mode'])
             self.assertEqual(0, order['throttle_override'])
             self.assertTrue(order['fire_allowed'])
-            runtime._artillery_position_order(state, {'combat_mode': 'artillery_deploy'}, {}, 1.2)
-            self.assertEqual(1, select.call_count)
             runtime._contact_players = []
             order = runtime._artillery_position_order(state, {'combat_mode': 'artillery_deploy'}, {}, 2.1)
             self.assertEqual('artillery_deploy', order['combat_mode'])
@@ -169,25 +176,11 @@ class SPGDisplacementTests(unittest.TestCase):
         self.assertEqual('artillery_deploy', runtime._artillery_position_order(state, order, {}, 3.2)['combat_mode'])
 
 
-class RetreatEndpointTests(unittest.TestCase):
-    def test_legacy_low_health_endpoint_does_not_own_travel(self):
-        planner=BotPlanner()
-        state=_state(11,1,0,100);state['health']=200
-        bot=_bot(11,1,0,_route('road',[(0,0,False),(0,100,False),(0,200,False)]),'AT-SPG')
-        planner._route_states[11]=dict(route_id='road',index=1)
-        planner._apply_retreat_order({},dict(bot,state=state),dict(x=0,y=0,z=0),
-            dict(x=0,y=0,z=200),1,'low_health_retreat','low_health_defend')
-        for now in (8,9,25):
-            order=planner.build_orders([bot],[state],[],now)['orders'][0]
-            self.assertNotIn(order['combat_mode'],('low_health_retreat','low_health_defend'))
-            self.assertNotIn(11,planner._retreat_states)
-
-
 class OccupiedTravelPointTests(unittest.TestCase):
     def setUp(self):
         self.fixture = harness.BotRuntimeTests()
         self.fixture.setUp()
-        self.runtime = self.fixture.module.BotRuntime(1, baked_graph=harness._flat_open_graph())
+        self.runtime = native_host.bot_runtime(self, self.fixture.module.BotRuntime, 1, **bot_descriptor_resolvers.resolvers(), baked_graph=harness._flat_open_graph())
         from gui.mods.offline_lan_0922.ai.navigation import TerrainNavigator
         self.runtime.navigator = TerrainNavigator(lambda *args: 0., baked_graph=harness._flat_open_graph())
         self.runtime.states = {11: dict(id=11, team=1, x=0, y=0, z=0,
@@ -203,13 +196,13 @@ class OccupiedTravelPointTests(unittest.TestCase):
     def test_player_on_waypoint_uses_safe_temporary_goal_and_leaving_restores_it(self):
         self.runtime._contact_players = [dict(id=1, team=1, world_pose=True, x=0, y=0, z=20)]
         with mock.patch.object(self.runtime, '_player_collision_profile', return_value={'shape': (1.7, 3.5, -.8, 2.)}):
-            selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0))
+            selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0, half_length=3.5, half_width=1.7))
         self.assertNotEqual(self.goal, selected)
         self.assertGreater(abs(selected[0]), 8)
         self.assertTrue(self.runtime.states[11]['route_wreck_blocked'])
         self.assertEqual(self.goal, self.order['move_position'])
         self.runtime._contact_players = []
-        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=2.1, speed=0))
+        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=2.1, speed=0, half_length=3.5, half_width=1.7))
         self.assertEqual(self.goal, selected)
         self.assertFalse(self.runtime.states[11]['route_wreck_blocked'])
 
@@ -217,7 +210,7 @@ class OccupiedTravelPointTests(unittest.TestCase):
         self.runtime.states[12] = dict(id=12, team=1, alive=False, x=0, y=0, z=20,
             collision_shape=(1.7, 3.5, -.8, 2.), half_length=3.5, half_width=1.7)
         self.runtime._publish_static_hulls([])
-        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0))
+        selected = self.runtime._navigation_target(11, (0, 0, 0), self.goal, self.order, dict(now=1, speed=0, half_length=3.5, half_width=1.7))
         self.assertNotEqual(self.goal, selected)
         self.assertTrue(self.runtime.navigator.grid.dry_segment_clear((0, 0, 0), selected, 1))
         self.assertEqual(self.goal, self.order['move_position'])
@@ -240,15 +233,15 @@ class ShortRetreatRuntimeTests(unittest.TestCase):
                 ('reverse_withdraw', True, 1.), ('blocked', True, .2)):
             self.assertEqual((-.2, -.72, False), aim(
                 0, yaw, -.1, .1, -.2, -.72, mode, True,
-                combat_mode='under_fire_withdraw', movement_intent=True,
+                combat_mode='magazine_reload_retreat', movement_intent=True,
                 withdrawal_aim=allow))
 
     def test_fixed_gun_lays_and_fires_while_short_reverse_escape_progresses(self):
         runtime = self.contact_runtime((100, 0, 100), 'route')
-        runtime.visibility_probe = lambda *args: True
+        runtime.sight_owner.sees = lambda *args: True
         runtime.firing_lane_probe = lambda *args: True
         runtime._apply_orders(dict(bot_order_revision=2, bot_orders=[dict(
-            id=11, team=2, combat_mode='under_fire_withdraw', target_kind='human', target_id=2,
+            id=11, team=2, combat_mode='magazine_reload_retreat', target_kind='human', target_id=2,
             move_position=(0, 0, -20), aim_position=(20, 0, 100), face_position=(20, 0, 100),
             fire_range=500, fire_allowed=True, throttle_override=None)]))
         player = harness._admit_player(dict(id=2, team=1, alive=True, x=20, y=0, z=100))

@@ -7,8 +7,8 @@ class BotLineupProfilesTests(unittest.TestCase):
     def test_profile_persists_one_fully_qualified_team_slot(self):
         store, name = bot_lineup_profiles.create(
             bot_lineup_profiles.empty_store(), "City duel")
-        store = bot_lineup_profiles.set_assignment(
-            store, name, 2, 3, "germany:G81_Pz_IV_AusfH")
+        store = bot_lineup_profiles.replace_assignments(store, name, [{
+            "team": 2, "slot": 3, "vehicle": "germany:G81_Pz_IV_AusfH"}])
 
         self.assertEqual(
             [{"team": 2, "slot": 3,
@@ -18,8 +18,9 @@ class BotLineupProfilesTests(unittest.TestCase):
     def test_profile_persists_a_vehicle_and_a_skill_tier_together(self):
         store, name = bot_lineup_profiles.create(
             bot_lineup_profiles.empty_store(), "City duel")
-        store = bot_lineup_profiles.set_assignment(
-            store, name, 2, 3, "germany:G81_Pz_IV_AusfH", "veteran")
+        store = bot_lineup_profiles.replace_assignments(store, name, [{
+            "team": 2, "slot": 3, "vehicle": "germany:G81_Pz_IV_AusfH",
+            "skill": "veteran"}])
 
         self.assertEqual(
             [{"team": 2, "slot": 3,
@@ -29,8 +30,8 @@ class BotLineupProfilesTests(unittest.TestCase):
     def test_a_slot_may_pin_only_its_skill_tier(self):
         store, name = bot_lineup_profiles.create(
             bot_lineup_profiles.empty_store(), "City duel")
-        store = bot_lineup_profiles.set_assignment(
-            store, name, 1, 0, None, "rookie")
+        store = bot_lineup_profiles.replace_assignments(store, name, [{
+            "team": 1, "slot": 0, "skill": "rookie"}])
 
         self.assertEqual(
             [{"team": 1, "slot": 0, "skill": "rookie"}],

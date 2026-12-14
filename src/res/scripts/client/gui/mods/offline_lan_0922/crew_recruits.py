@@ -5,6 +5,7 @@ import json
 import os
 import re
 from gui.mods.offline_lan_0922 import crew_skills
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 NATIONS = ('ussr', 'germany', 'usa', 'china', 'france', 'uk', 'japan', 'czech', 'sweden', 'poland')
 ROLES = ('commander', 'gunner', 'driver', 'loader', 'radioman')
@@ -128,7 +129,7 @@ def deliver(snapshot, vehicles, tankmen, store, path, write_pending, report):
                     'passports': [base64.b64encode(raw).decode('ascii')]}]}]})
         except Exception as error:
             remaining.append(row)
-            report('crew request %s stays pending: %s' % (row['id'], error))
+            report('crew request %s stays pending: %s' % (row['id'], _error_text(error)))
             continue
         receipts.add(row['id'])
         working = staged

@@ -26,86 +26,11 @@ except ImportError:
     import pickle as _pickle
 
 from gui.mods.offline_lan_0922.tactical_radio import BattleRadioAdapter
+from gui.mods.offline_lan_0922.error_text import _error_text
 
 
 class AvatarBridgeError(RuntimeError):
     pass
-
-
-class DeferredAvatarServer(object):
-    """Exist before ``PlayerAvatar.onBecomePlayer`` and attach before spawn.
-
-    The stock Avatar asks for VOIP state and Avatar sync synchronously while
-    becoming the player.  Entity binding cannot exist until the Avatar itself
-    exists, so only those exact early requests are queued/accepted here.
-    """
-
-    def __init__(self):
-        self._target = None
-        self._pending = []
-
-    @property
-    def voipController(self):
-        return self
-
-    def attach(self, target):
-        if self._target is not None and self._target is not target:
-            raise AvatarBridgeError('Avatar server is already attached')
-        self._target = target
-        pending = self._pending
-        self._pending = []
-        for name, args in pending:
-            getattr(target, name)(*args)
-
-    def invalidateMicrophoneMute(self):
-        if self._target is not None:
-            return self._target.invalidateMicrophoneMute()
-        return None
-
-    def isReady(self):
-        return False
-
-    def isVOIPEnabled(self):
-        return False
-
-    def isVivox(self):
-        return False
-
-    def isYY(self):
-        return False
-
-    def isPlayerSpeaking(self, account_dbid):
-        return False
-
-    def switchObserverFPV(self, enabled):
-        if self._target is not None:
-            return self._target.switchObserverFPV(enabled)
-        return None
-
-    def setClientReady(self):
-        return self._defer('setClientReady', ())
-
-    def autoAim(self, vehicle_id):
-        return self._defer('autoAim', (vehicle_id,))
-
-    def doCmdStr(self, *args):
-        return self._defer('doCmdStr', args)
-
-    def doCmdIntArr(self, *args):
-        return self._defer('doCmdIntArr', args)
-
-    def _defer(self, name, args):
-        if self._target is not None:
-            return getattr(self._target, name)(*args)
-        self._pending.append((name, args))
-        return None
-
-    def __getattr__(self, name):
-        target = self._target
-        if target is None:
-            raise AttributeError(
-                'Avatar server is not attached for mailbox %s' % name)
-        return getattr(target, name)
 
 
 class AvatarServerBridge(object):
@@ -278,7 +203,7 @@ class AvatarServerBridge(object):
         if self._destroyed:
             return False
         vehicle_id = int(vehicle_id)
-        message = str(error)
+        message = _error_text(error)
         self._vehicle_enter_states[vehicle_id] = ('failed', message)
         if vehicle_id != self._vehicle_id:
             return True
@@ -401,7 +326,7 @@ class AvatarServerBridge(object):
                     self._initial_period, self._initial_period_seconds)
         except Exception as error:
             self._client_ready = False
-            self._ready_publish_error = str(error)
+            self._ready_publish_error = _error_text(error)
             raise
         self._ready_requested = False
         if callable(self._on_ready):

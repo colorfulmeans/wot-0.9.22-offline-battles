@@ -21,8 +21,6 @@ except ImportError:
 
 DEFAULT_MEMBER = "scripts/item_defs/vehicles/ussr/R11_MS-1.xml"
 DEFAULT_FIELD = "speedLimits/forward"
-DEFAULT_NATION = "ussr"
-DEFAULT_VEHICLE = "R11_MS-1"
 ALL_FILTER = "All"
 
 # The stock #1513 class tags in retail tech-tree order, with the label the
@@ -537,49 +535,6 @@ class VehicleEditorWindow(object):
             return "冲突：" + message[len("Conflict:"):].lstrip()
         return message
 
-    def _selector_row(self, frame, row, label, variable, hint, button=None,
-                      editable=False):
-        tk = self._tk
-        self._widget(tk.Label, frame, text=label, anchor="w").grid(
-            row=row, column=0, sticky="w")
-        box = self._ttk.Combobox(
-            frame, textvariable=variable, values=(), width=76,
-            state="normal" if editable else "readonly")
-        box.grid(row=row, column=1, columnspan=1 if button else 2,
-                 sticky="we", padx=(8, 8 if button else 0))
-        if button:
-            text, command = button
-            self._widget(tk.Button, frame, text=text, command=command).grid(
-                row=row, column=2, sticky="e")
-        row += 1
-        self._widget(tk.Label, frame, text=hint, anchor="w").grid(
-            row=row, column=1, columnspan=2, sticky="w", padx=(8, 0),
-            pady=(0, 5))
-        return row + 1, box
-
-    def _filter_row(self, frame, row, hint, entries):
-        """Place the compact list filters and one shared hint on two rows."""
-        tk = self._tk
-        self._widget(tk.Label, frame, text=entries[0][0], anchor="w").grid(
-            row=row, column=0, sticky="w")
-        holder = tk.Frame(frame)
-        holder.grid(row=row, column=1, columnspan=2, sticky="w", padx=(8, 0))
-        boxes = []
-        for index, (label, variable, width) in enumerate(entries):
-            if index:
-                self._widget(tk.Label, holder, text=label, anchor="w").grid(
-                    row=0, column=2 * index, sticky="w", padx=(18, 0))
-            box = self._ttk.Combobox(
-                holder, textvariable=variable, values=(), width=width,
-                state="readonly")
-            box.grid(row=0, column=2 * index + 1, sticky="w", padx=(8, 0))
-            boxes.append(box)
-        row += 1
-        self._widget(tk.Label, frame, text=hint, anchor="w").grid(
-            row=row, column=1, columnspan=2, sticky="w", padx=(8, 0),
-            pady=(0, 5))
-        return row + 1, tuple(boxes)
-
     def _selection(self):
         record = self._field_by_label.get(self.field.get().strip())
         if record is None:
@@ -705,10 +660,6 @@ class VehicleEditorWindow(object):
             return self._t("The selected nation has no supported vehicles.")
         return self._t(
             "No vehicles match the selected nation, type and tier.")
-
-    def refresh_members(self):
-        """Compatibility alias for callers that refresh the editor."""
-        return self.refresh_catalog()
 
     def refresh_vehicles(self, unused_event=None):
         nation = self._selected_nation()

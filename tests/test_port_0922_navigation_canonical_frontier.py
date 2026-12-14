@@ -1,11 +1,12 @@
 """Canonical-path handoffs retain progress; model recorded 024540 light-tank loops."""
 import unittest
 from unittest import mock
-from test_port_0922_navigation import TerrainNavigator
+from test_port_0922_navigation import TerrainNavigator, baked_flat_graph
 
 class CanonicalFrontierTests(unittest.TestCase):
     def scene(self):
-        nav=TerrainNavigator(lambda *a: -12.,lambda *a: False)
+        nav=TerrainNavigator(lambda *a: -12.,lambda *a: False,baked_graph=baked_flat_graph(
+            ((-162.,0.,-244.6),(100.,0.,0.),(0.,0.,-100.),(28.9,0.,45.4)),height=-12.))
         state=dict(request_key=('route_join',30,'river_crossing',3),path_key='one',index=1)
         nav.bot_states[30]=state
         return nav,state

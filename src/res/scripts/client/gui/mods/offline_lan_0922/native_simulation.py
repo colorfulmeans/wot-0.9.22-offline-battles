@@ -1,8 +1,6 @@
 """Own one round's persistent native simulation inside the hidden worker."""
 from __future__ import print_function
 
-import sys
-
 from gui.mods.offline_lan_0922 import native_math
 
 
@@ -10,8 +8,7 @@ class NativeSimulation(object):
     """Share one native lifetime across perception and weapons.
 
     Python retains descriptors and main-thread engine adapters. The native
-    context retains only typed values. Navigation and motion retain the release
-    rules and use the independent native computation frontiers. It is retired before those adapters
+    context retains only typed values. It is retired before those adapters
     can belong to another round or authority.
     """
 
@@ -20,9 +17,7 @@ class NativeSimulation(object):
         self.round_id = int(runtime.round_id)
         self.generation = int(generation)
         self.handle = None
-        self.navigation = None
         self.control = None
-        self.motion = None
         self.weapons = None
         self._diagnostic_owner = None
         handle = backend.sim_open(self.round_id, self.generation)
@@ -36,10 +31,6 @@ class NativeSimulation(object):
             from gui.mods.offline_lan_0922.native_control_core import (
                 NativeControl)
             from gui.mods.offline_lan_0922.native_weapons import NativeWeapons
-            # Keep the 0.10.0 navigation, recovery and support owners. Their
-            # expensive searches, world geometry and contact roster already
-            # cross the native primitive frontiers; installing the older
-            # persistent navigation/motion laws would replace newer behavior.
             self.control = NativeControl(runtime, backend, self.handle)
             self.weapons = NativeWeapons(runtime, backend, self.handle)
             self.weapons.install_all()
@@ -51,12 +42,8 @@ class NativeSimulation(object):
     def create(cls, runtime, generation):
         backend = native_math._load()
         if backend is None or not hasattr(backend, 'sim_open'):
-            # Engine-free reference tests deliberately run the Python laws.
-            # The supported Windows package includes the matching extension;
-            # an older/missing binary is an installation failure, not another
-            # live simulation authority.
-            if sys.platform != 'win32':
-                return None
+            # The package ships the matching extension; a missing or older
+            # binary is an installation fault. Bots have no other simulation.
             raise RuntimeError('The matching native simulation is unavailable')
         return cls(runtime, backend, generation)
 
@@ -69,8 +56,7 @@ class NativeSimulation(object):
         self.handle = None
         failure = None
         try:
-            for stage in (self.weapons, self.motion, self.control,
-                          self.navigation):
+            for stage in (self.weapons, self.control):
                 detach = getattr(stage, 'detach', None)
                 if not callable(detach):
                     continue

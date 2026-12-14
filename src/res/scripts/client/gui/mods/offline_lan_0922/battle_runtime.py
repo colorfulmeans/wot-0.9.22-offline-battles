@@ -6,13 +6,12 @@ from gui.mods.offline_lan_0922.native_input_diagnostics import detailed_enabled
 
 import base64
 import bisect
-from gui.mods.offline_lan_0922 import ram_history, ram_motion
+from gui.mods.offline_lan_0922 import ram_motion
 import collections
 import copy
 import json
 import math
 import weakref
-import os
 import random
 import sys
 import time
@@ -20,13 +19,12 @@ import traceback
 from gui.mods.offline_lan_0922 import water_surfaces
 
 from gui.mods.offline_lan_0922.ai import maps as tactical_maps
-from gui.mods.offline_lan_0922.ai import planner as bot_planner
+from gui.mods.offline_lan_0922 import bot_lineup
 from gui.mods.offline_lan_0922.ai import tactical_geometry
-from gui.mods.offline_lan_0922.ai.driver import gun_yaw_limits, NAVIGATION_MAX_GRADE
+from gui.mods.offline_lan_0922.ai.driver import (
+    gun_yaw_limits, HULL_PROBE_HEIGHTS, NAVIGATION_MAX_GRADE)
 from gui.mods.offline_lan_0922.artillery_controller import \
     ArtilleryController
-from gui.mods.offline_lan_0922.authority_worker_probe import \
-    AuthorityWorkerProbe, write_probe_record
 from gui.mods.offline_lan_0922.battle_feedback import (
     SixthSenseController, VehicleStatePresenter, is_gold_shell)
 from gui.mods.offline_lan_0922 import battle_missions
@@ -50,8 +48,9 @@ from gui.mods.offline_lan_0922.entities.remote_vehicle import (
     _component_aim_angles, _native_ypr, _pose_components, collide_vehicle_at_matrix,
     encode_damage_sticker, pose_animation_writes,
     reset_pose_animation_writes,
-    vehicle_blast_probe_points_at_matrix, vehicle_target_bounds_at_matrix)
+    vehicle_blast_probe_points_at_matrix)
 from gui.mods.offline_lan_0922.entities.runtime import EntityPropertyBuilder
+from gui.mods.offline_lan_0922.error_text import _ascii_text, _error_text
 from gui.mods.offline_lan_0922.projectile_manager import InFlightProjectiles
 from gui.mods.offline_lan_0922.projectile_runtime import (
     PROJECTILE_BROADPHASE_RADIUS, PROJECTILE_MAX_SUBSTEP_SECONDS, lerp3,
@@ -67,7 +66,8 @@ from gui.mods.offline_lan_0922.worker_diagnostics import (
     WorkerCombatDiagnostics, timed, call as timed_call, observed_ray,
     observed_call, observed)
 from gui.mods.offline_lan_0922 import (
-    ballistics, burst_mechanics, combat_rules, critical_damage, descriptor_donation,
+    ballistics, burst_mechanics, combat_rules, credit_coefficients,
+    critical_damage, descriptor_donation,
     destructibles_compat, device_damage, effective_params,
     equipment_mechanics, gun_mechanics, hull_aiming,
     lan_client as lan_protocol,
@@ -85,9 +85,6 @@ from gui.mods.offline_lan_0922 import (
 # and makes copied local physics, authority bots and remote interpolation step
 # even while the renderer itself reports a healthy frame rate.
 FRAME_SECONDS = 0.0
-# Runtime profiling is observational. Its process-time clock never becomes
-# simulation time and never feeds the fixed-control or A* schedulers.
-PERFORMANCE_DIAGNOSTICS = True
 WORKER_NATIVE_PROBE_SECONDS = 5.0
 # Keep enough timing evidence for user-submitted logs without displacing
 # lifecycle failures and tracebacks with a twelve-line report every five
@@ -101,12 +98,6 @@ DIAGNOSTIC_TOP_FRAMES = 3
 DIAGNOSTIC_PERCENTILE_SAMPLES = 4096
 _WORKER_DIAGNOSTIC_FIELDS = (
     'alive_bot_ticks', 'suspension_param_failures',
-    'visibility_queue_depth',
-    'visibility_queue_max_depth', 'visibility_oldest_stale_age_ms',
-    'visibility_oldest_stale_max_age_ms', 'visibility_admitted',
-    'visibility_completed', 'visibility_deferred',
-    'visibility_selected_services', 'visibility_fire_services',
-    'visibility_new_services', 'visibility_ordinary_services',
     'shot_lane_pending_pairs', 'shot_lane_pending_max_pairs',
     'shot_lane_oldest_due_age_ms', 'shot_lane_oldest_due_max_age_ms',
     'shot_lane_completed_pairs',
@@ -130,9 +121,31 @@ SIGHT_COLLISION_FILTER_SECONDS = 0.25
 SPACE_VISIBILITY_CHECK_SECONDS = 0.50
 OPTIONAL_WARNING_TEXT_LIMIT = 160
 DESTRUCTIBLE_UNAVAILABLE_REASON_LIMIT = 160
+# A Bot roster failure names the human whose vehicle profile could not be
+# built, or the Bot slots, and the error.
+BOT_ROSTER_FAILURE_TEXT_LIMIT = 160
+BOT_ROSTER_UNAVAILABLE = 'the Bot roster is not available in this client'
+
 
 class _LiveSpaceVisibilityPending(Exception):
     """The mapped native space has not reached BigWorld.spaces yet."""
+
+
+class BotRosterUnavailable(RuntimeError):
+    """This client could not prepare the round's Bot roster.
+
+    The message keeps a fixed prefix that the UI recognises. ``text`` is the
+    bounded failure text; ``player_id`` is the human whose vehicle profile
+    failed, or None when the failure was in the Bot slots.
+    """
+
+    def __init__(self, text=None, player_id=None):
+        message = BOT_ROSTER_UNAVAILABLE
+        if text:
+            message = '%s: %s' % (message, text)
+        RuntimeError.__init__(self, message)
+        self.text = text
+        self.player_id = player_id
 
 
 class _MutedShootingExtra(object):
@@ -359,67 +372,19 @@ def _format_xyz(value):
 
 
 _PORT_PACKAGE = 'gui.mods.offline_lan_0922'
-# Sizing these adds nothing and walking a string character by character is slow.
-_ATOMIC_TYPES = (bool, float, complex, bytes, bytearray)
 try:
     _INTEGER_TYPES = (int, long)
     _STRING_TYPES = (basestring,)
-    _ATOMIC_TYPES += (int, long, str, unicode)
 except NameError:
     _INTEGER_TYPES = (int,)
     _STRING_TYPES = (str,)
-    _ATOMIC_TYPES += (int, str)
-
-
-def _deep_size(value, seen=None):
-    """Approximate retained bytes, counting each object once.
-
-    ``seen`` is shared across a whole ranking so an object reachable from two
-    roots is charged to the first one only.  Instances are walked through
-    ``__dict__``, because most of this port's state hides behind objects
-    rather than behind bare containers.
-    """
-    if value is None:
-        return 0
-    if seen is None:
-        seen = set()
-    pending = [value]
-    total = 0
-    while pending:
-        item = pending.pop()
-        if item is None:
-            continue
-        marker = id(item)
-        if marker in seen:
-            continue
-        seen.add(marker)
-        try:
-            total += sys.getsizeof(item, 64)
-        except Exception:
-            total += 64
-        if isinstance(item, _ATOMIC_TYPES):
-            continue
-        if isinstance(item, dict):
-            pending.extend(item.keys())
-            pending.extend(item.values())
-            continue
-        if isinstance(item, (list, tuple, set, frozenset)):
-            pending.extend(item)
-            continue
-        if not _is_port_object(item):
-            continue
-        members = getattr(item, '__dict__', None)
-        if isinstance(members, dict):
-            pending.append(members)
-    return total
 
 
 def _release_layout_caches():
     """Drop the geometry caches, which are module state and outlive a round."""
     released = False
     for module_name, releases in (
-            ('internal_hit_layouts', ('clear_cache',
-                                      'clear_runtime_evidence')),
+            ('internal_hit_layouts', ('clear_cache',)),
             ('internal_geometry', ('clear_cache',))):
         module = sys.modules.get('%s.%s' % (_PORT_PACKAGE, module_name))
         if module is None:
@@ -433,20 +398,6 @@ def _release_layout_caches():
                 except Exception:
                     continue
     return released
-
-
-def _is_port_object(value):
-    """True for an instance of one of this port's own classes.
-
-    The walk stops at anything else on purpose.  A BigWorld entity, a native
-    model or a client module would drag the whole engine into the ranking, and
-    touching a native attribute merely to size it is not worth the risk.
-    """
-    try:
-        origin = getattr(type(value), '__module__', '')
-    except Exception:
-        return False
-    return isinstance(origin, str) and origin.startswith(_PORT_PACKAGE)
 
 
 _EMPTY_GROUND_FILTER = object()
@@ -1086,18 +1037,15 @@ class _FrameDiagnostics(object):
         bot_diagnostics = self._worker_runtime.get('bot_diagnostics') or {}
         lines.append(
             (prefix +
-             'worker control_steps=%s catchup=%s debt_callbacks=%s '
+             'worker control_steps=%s debt_callbacks=%s '
              'control_debt_ms=%s max_control_step_ms=%s '
              'astar_pending=%s astar_credit=%s astar_budget_remaining=%s '
              'astar_budget_exhausted=%s astar_completed=%s astar_failed=%s '
-             'visibility_queue_depth_max=%s/%s '
-             'visibility_oldest_ms_max=%s/%s '
              'shot_lane_pending_max=%s/%s '
              'shot_lane_oldest_due_ms_max=%s/%s '
              'shot_lane_completed_deferred=%s/%s '
              'pose_writes_skips=%s/%s aim_writes_skips=%s/%s\n') % (
                  control.get('control_steps'),
-                 control.get('catchup_callbacks'),
                  control.get('debt_callbacks'),
                  control.get('control_debt_ms'),
                  control.get('max_control_step_ms'),
@@ -1107,11 +1055,6 @@ class _FrameDiagnostics(object):
                  control.get('astar_budget_exhausted_callbacks'),
                  control.get('astar_completed'),
                  control.get('astar_failed'),
-                 bot_diagnostics.get('visibility_queue_depth'),
-                 bot_diagnostics.get('visibility_queue_max_depth'),
-                 bot_diagnostics.get('visibility_oldest_stale_age_ms'),
-                 bot_diagnostics.get(
-                     'visibility_oldest_stale_max_age_ms'),
                  bot_diagnostics.get('shot_lane_pending_pairs'),
                  bot_diagnostics.get('shot_lane_pending_max_pairs'),
                  bot_diagnostics.get('shot_lane_oldest_due_age_ms'),
@@ -1416,110 +1359,29 @@ class _DestructibleSweepHitTester(object):
         self.bbox = bbox
 
 
-def _trig_interval_extrema(cosine_factor, sine_factor, start, end):
-    """Return exact extrema of ``a*cos(angle) + b*sin(angle)`` on an interval."""
-    start = float(start)
-    end = float(end)
-    if end < start:
-        start, end = end, start
-    values = [
-        cosine_factor * math.cos(start) + sine_factor * math.sin(start),
-        cosine_factor * math.cos(end) + sine_factor * math.sin(end),
-    ]
-    stationary = math.atan2(sine_factor, cosine_factor)
-    first = int(math.ceil((start - stationary) / math.pi))
-    last = int(math.floor((end - stationary) / math.pi))
-    for offset in range(first, last + 1):
-        angle = stationary + offset * math.pi
-        values.append(
-            cosine_factor * math.cos(angle) +
-            sine_factor * math.sin(angle))
-    return min(values), max(values)
-
-
 def _destructible_rotation_interval_bbox(bbox, half_angle, pivot_offset=0.0):
     """Enclose every rotation of ``bbox`` within ``[-half_angle,+half_angle]``.
 
     The returned box is expressed in the midpoint hull frame.  Its horizontal
-    bounds are analytical extrema over all four original corners, so the cover
-    cannot open a gap between sampled yaws.  This is a swept-volume broadphase,
-    not a finite ray approximation.
+    bounds are the native analytical extrema over all four original corners,
+    so the cover cannot open a gap between sampled yaws.  This is a
+    swept-volume broadphase, not a finite ray approximation.  Returns None
+    when native rejected the input: the caller blocks that unproved turn.
     """
-    operation = getattr(native_math._load(), 'rotation_envelope', None)
-    if callable(operation):
-        result = native_math.call('rotation_envelope', bbox, half_angle, pivot_offset)
-        if result is not None:
-            return result
-    return _reference_rotation_interval_bbox(bbox, half_angle, pivot_offset)
-
-
-def _reference_rotation_interval_bbox(bbox, half_angle, pivot_offset=0.0):
-    minimum, maximum = bbox[:2]
-    half_angle = abs(float(half_angle))
-    horizontal_x = []
-    horizontal_z = []
-    for local_x in (float(minimum[0]), float(maximum[0])):
-        for local_z in (float(minimum[2]), float(maximum[2])):
-            low, high = _trig_interval_extrema(
-                local_x - pivot_offset, local_z, -half_angle, half_angle)
-            horizontal_x.extend((low + pivot_offset, high + pivot_offset))
-            low, high = _trig_interval_extrema(
-                local_z, pivot_offset - local_x, -half_angle, half_angle)
-            horizontal_z.extend((low, high))
-    return (
-        (min(horizontal_x), float(minimum[1]), min(horizontal_z)),
-        (max(horizontal_x), float(maximum[1]), max(horizontal_z)),
-    )
-
-
-def _contact_traverse_drive_intent(command, accepted_fraction):
-    """Spend drive traction only in proportion to accepted hull translation.
-
-    Vehicle contact can clip the requested translation to zero while the copied
-    longitudinal integrator still carries a non-zero internal road speed.  If
-    that stale/requested speed is charged as fully realised drive here,
-    ``contact_traverse`` can leave no track budget for A/D even though the
-    chassis has not moved.  Preserve the untouched case at fraction 1 and
-    release only the portion physically vetoed by another vehicle.
-    """
-    try:
-        fraction = max(0.0, min(1.0, float(accepted_fraction)))
-        return float(command) * fraction
-    except (TypeError, ValueError, OverflowError):
-        return float(command or 0.0)
-
-
-def _trig_linear_interval_minimum(a, b, start, end, drift):
-    """Exact min of a*cos(theta)+b*sin(theta)+drift*t on t in [0,1]."""
-    delta = end-start
-    values = [a*math.cos(start)+b*math.sin(start),
-              a*math.cos(end)+b*math.sin(end)+drift]
-    radius = math.hypot(a, b)
-    if abs(delta)*radius <= 1.0e-15:
-        return min(values)
-    rhs = -drift/(delta*radius)
-    if -1.0 <= rhs <= 1.0:
-        phase = math.atan2(-a, b)
-        alpha = math.acos(rhs)
-        lo, hi = min(start, end), max(start, end)
-        for root in (phase+alpha, phase-alpha):
-            first = int(math.ceil((lo-root)/(2.0*math.pi)))
-            last = int(math.floor((hi-root)/(2.0*math.pi)))
-            for cycle in range(first, last+1):
-                angle = root+cycle*2.0*math.pi
-                t = (angle-start)/delta
-                if 0.0 <= t <= 1.0:
-                    values.append(a*math.cos(angle)+b*math.sin(angle)+drift*t)
-    return min(values)
+    return native_math.call('rotation_envelope', bbox, half_angle, pivot_offset)
 
 
 def _rotation_departing_contact(position, bbox, start_yaw, end_yaw,
                                 pitch=0.0, roll=0.0, previous_contacts=None,
                                 translation=(0.0, 0.0), pivot_offset=0.0):
-    if not callable(getattr(native_math._load(), 'rotation_departure', None)):
-        return _reference_rotation_departing_contact(
-            position, bbox, start_yaw, end_yaw, pitch, roll,
-            previous_contacts, translation, pivot_offset)
+    """Permit only reduced penetration of a face already inside this body.
+
+    A replacement can appear inside an occupied hull. Probing its enclosing
+    yaw box then blocks both turn directions forever. The native corner sweep
+    proves that the end improves clearance and no intermediate corner goes
+    deeper than the start. A rejected proof keeps the hit blocking. The
+    caller recasts after this individual hit to retain every other wall.
+    """
     low, high = bbox[:2]
     pose_y = world_collision._hull_pose_y(pitch, roll)
     angles = (float(start_yaw), float(start_yaw) + _angle_delta(start_yaw, end_yaw))
@@ -1534,92 +1396,15 @@ def _rotation_departing_contact(position, bbox, start_yaw, end_yaw,
             (point.x, point.y, point.z), (normal.x, normal.y, normal.z),
             gradient)
         if result is None:
-            return _reference_rotation_departing_contact(
-                position, bbox, start_yaw, end_yaw, pitch, roll,
-                previous_contacts, translation, pivot_offset)(collision)
+            return False
         improves, inside = result
         if not improves or inside:
             return bool(improves)
-        # Preserve the lazy exact-footprint witness and its engine query order.
-        for old_point, old_normal in (previous_contacts()
-                if callable(previous_contacts) else ()):
-            alignment = (normal.x * old_normal.x + normal.y * old_normal.y +
-                         normal.z * old_normal.z)
-            difference = ((point.x - old_point.x) * normal.x +
-                          (point.y - old_point.y) * normal.y +
-                          (point.z - old_point.z) * normal.z)
-            if alignment >= 0.9999 and abs(difference) <= 0.001:
-                return True
-        return False
-    return departing
-
-
-def _reference_rotation_departing_contact(position, bbox, start_yaw, end_yaw,
-                                pitch=0.0, roll=0.0, previous_contacts=None,
-                                translation=(0.0, 0.0), pivot_offset=0.0):
-    """Permit only reduced penetration of a face already inside this body.
-
-    A replacement can appear inside an occupied hull. Probing its enclosing
-    yaw box then blocks both turn directions forever. Test the complete
-    analytical corner sweep against that contact plane: the end must improve
-    clearance, and no intermediate corner may go deeper than the start.
-    The caller recasts after this individual hit to retain every other wall.
-    """
-    low, high = bbox[:2]
-    pose_y = world_collision._hull_pose_y(pitch, roll)
-    end_yaw = float(start_yaw) + _angle_delta(start_yaw, end_yaw)
-    sine, cosine = math.sin(start_yaw), math.cos(start_yaw)
-    pivot_offset = float(pivot_offset or 0.0)
-
-    def departing(collision):
-        point, normal = collision[:2]
-        if normal.y < -0.2 or abs(pose_y[1]) < 0.1:
-            return False
-        dx, dy, dz = (point.x - position[0], point.y - position[1],
-                      point.z - position[2])
-        x, z = dx * cosine - dz * sine, dx * sine + dz * cosine
-        y = (dy - x * pose_y[0] - z * pose_y[2]) / pose_y[1]
-        inside = all(low[i] - 0.001 <= value <= high[i] + 0.001
-                     for i, value in enumerate((x, y, z)))
-        before, after, swept = [], [], []
-        plane_travel = translation[0]*normal.x + translation[1]*normal.z
-        # A non-centre track turn moves the chassis centre around the planted
-        # track.  Folding that exact arc into each corner's trigonometric
-        # coefficients lets an already occupied wall plane release when the
-        # track-pivot turn reduces penetration.  Previously pivot turns disabled
-        # this departing-contact proof entirely, so a hull that touched a wall
-        # could have both A/D directions vetoed forever.
-        pivot_constant = pivot_offset * (
-            normal.x * cosine - normal.z * sine)
-        for cx in (low[0], high[0]):
-            for cy in (low[1], high[1]):
-                for cz in (low[2], high[2]):
-                    # Rotating around local X=pivot_offset is equivalent to
-                    # rotating (cx-pivot_offset, cz) about the fixed pivot and
-                    # adding the pivot's world-plane constant.
-                    pivot_x = cx - pivot_offset
-                    a = normal.x * pivot_x + normal.z * cz
-                    b = normal.x * cz - normal.z * pivot_x
-                    height = normal.y * (cx * pose_y[0] +
-                                        cy * pose_y[1] + cz * pose_y[2])
-                    before.append(a * cosine + b * sine +
-                                  pivot_constant + height)
-                    after.append(a * math.cos(end_yaw) +
-                                 b * math.sin(end_yaw) + pivot_constant +
-                                 height + plane_travel)
-                    swept.append(_trig_linear_interval_minimum(
-                        a, b, start_yaw, end_yaw, plane_travel) +
-                        pivot_constant + height)
-        support_slide = (world_collision._drivable_surface(collision) and
-                         min(after) >= min(before) - 1.0e-8)
-        improves = ((min(after) > min(before) + 1.0e-8 or support_slide) and
-                    min(swept) >= min(before) - 1.0e-8)
-        if not improves or inside:
-            return improves
         # The enclosing interval lane can sit outside the old side while
         # still striking the same already-penetrated wall. Require another
         # native hit from the EXACT starting footprint to establish that
-        # contact plane. An outside point alone cannot grant passage.
+        # contact plane, preserving its lazy query order. An outside point
+        # alone cannot grant passage.
         for old_point, old_normal in (previous_contacts()
                 if callable(previous_contacts) else ()):
             alignment = (normal.x * old_normal.x + normal.y * old_normal.y +
@@ -1822,7 +1607,6 @@ def _load_runtime():
     import DataLinks
     import DestructiblesCache
     import Math
-    import Vehicular
     import constants
     import game
     import nations
@@ -1867,7 +1651,6 @@ def _load_runtime():
     runtime.constants = constants
     runtime.data_links = DataLinks
     runtime.destructibles_cache = DestructiblesCache
-    runtime.vehicular = Vehicular
     runtime.effect_material_calculation = EffectMaterialCalculation
     runtime.material_kinds = material_kinds
     runtime.encode_gun_angles = encodeGunAngles
@@ -1938,8 +1721,8 @@ class _LANInputSender(object):
         self.aim_yaw = float(vehicle_yaw) + float(turret_yaw)
         self.gun_pitch = float(gun_pitch)
         self.aim_pitch = (
-            float(getattr(self.owner, '_local_pitch', 0.0)) +
-            float(getattr(self.owner, '_local_siege_aim_pitch', 0.0)) +
+            float(self.owner._local_pitch) +
+            float(self.owner._local_siege_aim_pitch) +
             self.gun_pitch)
         self.aim_point = None
         return True
@@ -1972,9 +1755,8 @@ class _LANInputSender(object):
             self.aim_yaw = vehicle_yaw + turret_yaw
             self.gun_pitch = gun_pitch
             self.aim_pitch = (
-                float(getattr(self.owner, '_local_pitch', 0.0)) +
-                float(getattr(
-                    self.owner, '_local_siege_aim_pitch', 0.0)) +
+                float(self.owner._local_pitch) +
+                float(self.owner._local_siege_aim_pitch) +
                 gun_pitch)
             self.aim_point = None
             self.owner._echo_local_gun_angles(turret_yaw, gun_pitch)
@@ -2016,47 +1798,36 @@ class _LANInputSender(object):
 
     def send_current(self, siege_enabled=None):
         position, yaw = self.owner.local_pose()
-        ram_contacts_getter = getattr(
-            self.owner, 'local_ram_contacts', None)
-        ram_contacts = (ram_contacts_getter()
-                        if callable(ram_contacts_getter) else None)
-        destructible_contacts_getter = getattr(
-            self.owner, 'local_destructible_contacts', None)
-        destructible_contacts = (
-            destructible_contacts_getter()
-            if callable(destructible_contacts_getter) else None)
+        ram_contacts = self.owner.local_ram_contacts()
+        destructible_contacts = self.owner.local_destructible_contacts()
         keyword_args = {
-            'speed': getattr(self.owner, '_local_speed', 0.0),
-            'pitch': getattr(self.owner, '_local_pitch', 0.0),
-            'roll': getattr(self.owner, '_local_roll', 0.0),
+            'speed': self.owner._local_speed,
+            'pitch': self.owner._local_pitch,
+            'roll': self.owner._local_roll,
             'ram_contacts': ram_contacts,
-            'tank_pushes': list(getattr(
-                self.owner, '_local_contact_pushes', {}).values()),
-            'turret_pushes': list(getattr(
-                self.owner, '_local_turret_pushes', {}).values()),
+            'tank_pushes': list(self.owner._local_contact_pushes.values()),
+            'turret_pushes': list(self.owner._local_turret_pushes.values()),
             'destructible_contacts': destructible_contacts,
         }
-        if getattr(self.owner, '_local_wreck_active', False):
+        if self.owner._local_wreck_active:
             keyword_args['wreck_pose'] = True
-        up_cosine = getattr(self.owner, '_local_surface_up_cosine', None)
+        up_cosine = self.owner._local_surface_up_cosine
         if up_cosine is None:
             up_cosine = math.cos(keyword_args['pitch']) * math.cos(
                 keyword_args['roll'])
         keyword_args['up_cosine'] = max(
             -1.0, min(1.0, float(up_cosine)))
-        gun_state = getattr(self.owner, '_gun_state', None)
+        gun_state = self.owner._gun_state
         if (gun_state is not None and
-                getattr(self.owner, '_gun_last_tick', None) is not None):
+                self.owner._gun_last_tick is not None):
             # Every ordered input is a final client gun checkpoint, not a
             # sample from the preceding 100 ms HUD publication.  Consume the
             # complete wall-clock gap here so a delayed callback cannot donate
             # a stale reload and leave elapsed time for a future frame.
-            advance = getattr(self.owner, '_advance_local_gun_to', None)
-            server = getattr(self.owner, '_server', None)
-            resolve = getattr(self.owner, '_server_entity', None)
-            if (callable(advance) and server is not None and
-                    callable(resolve)):
-                gun_state = advance(resolve(server.vehicle_id))
+            server = self.owner._server
+            if server is not None:
+                gun_state = self.owner._advance_local_gun_to(
+                    self.owner._server_entity(server.vehicle_id))
         if gun_state is not None:
             keyword_args['shell_index'] = int(gun_state.shot_index)
             pending_shell = gun_state.pending_index
@@ -2072,15 +1843,12 @@ class _LANInputSender(object):
                 'clip_size': int(gun_state.clip_size),
                 'dispersion': float(gun_state.dispersion),
             }
-        estimator = getattr(self.owner, '_estimated_motion_time_us', None)
-        pose_time = (estimator(self.owner._clock())
-                     if callable(estimator) else None)
+        pose_time = self.owner._estimated_motion_time_us(self.owner._clock())
         if pose_time is not None:
             keyword_args['pose_time_us'] = pose_time
         if siege_enabled is not None:
             keyword_args['siege_enabled'] = bool(siege_enabled)
-        braking_for_siege = getattr(
-            self.owner, '_local_siege_braking', None) is not None
+        braking_for_siege = self.owner._local_siege_braking is not None
         forward, turn = self.forward, self.turn
         if braking_for_siege or siege_enabled is not None:
             forward, turn = 0.0, 0.0
@@ -2088,18 +1856,10 @@ class _LANInputSender(object):
             forward, turn, self.aim_yaw, self.gun_pitch,
             position, yaw, **keyword_args)
         if result:
-            enqueued = getattr(
-                self.owner, '_ram_contacts_enqueued', None)
-            if callable(enqueued):
-                enqueued()
-            enqueued = getattr(
-                self.owner, '_destructible_contacts_enqueued', None)
-            if destructible_contacts and callable(enqueued):
-                enqueued()
-            report_getter = getattr(
-                self.owner, 'local_damage_report', None)
-            report = (report_getter()
-                      if callable(report_getter) else None)
+            self.owner._ram_contacts_enqueued()
+            if destructible_contacts:
+                self.owner._destructible_contacts_enqueued()
+            report = self.owner.local_damage_report()
             repair_sender = getattr(
                 self.owner.client, 'send_track_repair', None)
             if (isinstance(report, dict) and report.get('tracks') and
@@ -2114,8 +1874,8 @@ class _LANInputSender(object):
 class BattleRuntime(object):
     """Own map, real Vehicle entities, snapshot smoothing and authority bots."""
 
-    def __init__(self, runtime=None):
-        self._runtime = runtime
+    def __init__(self):
+        self._runtime = None
         # Keep stable callable objects alive for the native #1513 data-link
         # setters.  Re-reading a bound method would create a temporary object.
         self._local_vehicle_speed_link = self._read_local_vehicle_speed
@@ -2135,6 +1895,9 @@ class BattleRuntime(object):
         self.client = None
         self.state = 'idle'
         self.error = None
+        # This round's failure: code, player and detail, decided once in
+        # _fail for battle_failed and the hidden worker's leave frame.
+        self.failure_record = None
         self._generation = 0
         self._callback_id = None
         self._ammo_callback_id = None
@@ -2151,6 +1914,7 @@ class BattleRuntime(object):
         self._damage_info_failure_reported = False
         self._optional_failures_reported = set()
         self._disabled_optional_features = set()
+        self._skipped_observation_reasons = set()
         self._team_chat_initialized = False
         self._avatar = None
         self._binding = None
@@ -2176,8 +1940,6 @@ class BattleRuntime(object):
         self._next_bot_manifest_retry = 0.0
         self._bot_manifest_retry_deadline = 0.0
         self._bot_manifest_retry_identity = None
-        self._worker_probe = None
-        self._worker_probe_attempted = False
         self._worker_frame_callbacks = 0
         self._worker_probe_authority_callbacks = 0
         self._worker_probe_bot_generated = 0
@@ -2186,24 +1948,23 @@ class BattleRuntime(object):
         self._worker_probe_bot_count = 0
         self._worker_probe_simulation_caps = 0
         self._worker_probe_control_steps = 0
-        self._worker_probe_catchup_callbacks = 0
         self._worker_probe_control_debt_callbacks = 0
         self._worker_probe_max_control_step = 0.0
         self._worker_probe_control_debt = 0.0
-        self._worker_probe_max_control_debt = 0.0
         self._worker_probe_astar_budget_exhausted = 0
         self._worker_probe_astar_max_pending = 0
         self._authority_pose_writes = 0
         self._authority_pose_skips = 0
         self._authority_aim_writes = 0
         self._authority_aim_skips = 0
-        self._frame_diagnostics = (
-            _FrameDiagnostics(
-                initial_window_seconds=DIAGNOSTIC_INITIAL_WINDOW_SECONDS,
-                cpu_clock=native_math.thread_cpu_seconds,
-                window_clock=lambda: (native_math.window_state()
-                    if not self._worker_mode else None))
-            if PERFORMANCE_DIAGNOSTICS else None)
+        # Runtime profiling is observational. Its process-time clock never
+        # becomes simulation time and never feeds the fixed-control or A*
+        # schedulers.
+        self._frame_diagnostics = _FrameDiagnostics(
+            initial_window_seconds=DIAGNOSTIC_INITIAL_WINDOW_SECONDS,
+            cpu_clock=native_math.thread_cpu_seconds,
+            window_clock=lambda: (native_math.window_state()
+                if not self._worker_mode else None))
         self._combat_diagnostics = None
         self._sixth_sense = None
         self._has_sixth_sense = False
@@ -2223,9 +1984,8 @@ class BattleRuntime(object):
         self._standard_space_visibility = None
         self._next_space_visibility_check = 0.0
         self._space_visibility_warning_reported = False
-        if self._frame_diagnostics is not None:
-            self._frame_diagnostics.enabled = True
-            self._frame_diagnostics.reset()
+        self._frame_diagnostics.enabled = True
+        self._frame_diagnostics.reset()
         self._local_position = (0.0, 0.0, 0.0)
         self._local_yaw = 0.0
         self._last_health = {}
@@ -2255,7 +2015,6 @@ class BattleRuntime(object):
         self._local_siege_edge_reports = 0
         self._local_push_x = 0.0
         self._local_push_z = 0.0
-        self._local_ram_cooldowns = {}
         self._local_ram_contacts = frozenset()
         self._local_contact_pushes = {}
         self._local_contact_impulses = {}
@@ -2264,7 +2023,6 @@ class BattleRuntime(object):
         self._collision_feedback = CollisionFeedback()
         self._local_contact_log_time = 0.0
         self._local_ram_seq = 0
-        self._local_ram_receipt = None
         self._local_ram_receipts = collections.OrderedDict()
         self._local_ram_admitted_seq = 0
         self._native_ram_contact_hook = None
@@ -2336,10 +2094,7 @@ class BattleRuntime(object):
         self._local_motion_cap_crushed = False
         self._local_motion_kinds = '-'
         self._local_motion_status = 'clear'
-        self._bot_motion_kinds = {}
         self._bot_tree_contacts_pending = {}
-        self._crush_reports = 0
-        self._next_crush_report = {}
         self._bot_lane_wreck_rows_cache = None
         self._destructible_verdict_reports = 0
         self._wreck_impact_reports = 0
@@ -2389,8 +2144,6 @@ class BattleRuntime(object):
         self._projectile_interface_capped_round = None
         self._decal_probe = None
         self._spotted_signature = None
-        self._local_spotting_cache = None
-        self._local_factors_cache = None
         self._remote_spotting_cache = {}
         self._local_still_since = None
         self._published_vision_radius = None
@@ -2416,6 +2169,8 @@ class BattleRuntime(object):
         self._spawn_overlap_done = set()
         self._spawn_overlap_retry = {}
         self._bot_vehicle_assignments = {}
+        # (bounded text, player id) of the last Bot roster failure.
+        self._bot_roster_failure = None
         self._spawn_cache = {}
         self._rules_state = {'bases': {}}
         self._ready_sent = False
@@ -2447,7 +2202,6 @@ class BattleRuntime(object):
         self._overturn_level = 0
         self._overturn_started = None
         self._outlined_engine_id = None
-        self._outlined_entity = None
         self._outlined_vehicle = None
         self._outlined_model = None
         self._outline_blocked = False
@@ -2474,7 +2228,6 @@ class BattleRuntime(object):
         self._projectile_visual_terminals = _RecentIdSet()
         self._projectile_resolution_acks = _RecentIdSet()
         self._projectile_terminal_data = {}
-        self._projectile_scene_stop_reasons = {}
         self._projectile_target_positions = {}
         self._projectile_position_history = []
         self._projectile_historic_pose_cache = None
@@ -2501,6 +2254,60 @@ class BattleRuntime(object):
         self._projectile_scan_count = 0
         self._projectile_candidate_count = 0
         self._artillery = None
+        self._team_chat_seen = {}
+        self._radio_seen = {}
+        self._radio_terminals = set()
+        self._radio_ally_contacts = set()
+        self._engine_audio_report_at = 0.0
+        self._spawn_slot_assignments = {}
+        self._equipment_result_logged_seq = 0
+        self._live_reload_sound = None
+        self._native_visibility = None
+        self._native_visibility_owner = None
+        self._native_world_query = None
+        self._motion_probe_epoch = None
+        self._ricochet_evidence_budget = None
+        self._destructible_result_cache_owner = None
+        self._stack_context = None
+        self._stack_round = object()
+        self._support_profile_round = None
+        self._support_profiles = None
+        self._stack_probe_times = None
+        self._stack_probe_log_at = -1.e30
+        self._impact_descent_round = None
+        self._stack_pressure_params = None
+        self._stack_pressure_sample_times = None
+        self._stack_log_times = None
+        self._stack_scan_log_at = -1.e30
+        self._stack_planar_log_at = -1.e30
+        self._local_stack_carrier = None
+        self._local_world_collision_trace = None
+        self._local_tree_diagnostics = None
+        self._local_tree_diagnostic_error = False
+        self._local_reaction_key = None
+        self._local_contact_start_position = None
+        self._local_contact_reaction_paid = False
+        self._contact_steer_log_time = 0.0
+        self._next_local_prop_support_report = 0.0
+        self._next_local_stall_report = 0.0
+        self._ram_contact_ray_trace = None
+        self._ram_surface_context = None
+        self._ram_geometry_log_budget = (None, 0)
+        self._ram_track_log_budget = (None, 0)
+        self._landing_contact_witnesses = ()
+        self._landing_contact_normal = (0., 1., 0.)
+        self._landing_contact_pose = None
+        self._last_world_impact_time = -1.0e30
+        self._local_support_tick_pose = None
+        self._local_support_rise_blocked = False
+        self._local_suspension_slide_motion_this_tick = False
+        self._local_suspension_pseudo_probe_trace = ()
+        self._next_local_edge_support_log = 0.0
+        self._next_local_abnormal_support_log = 0.0
+        self._local_support_decision_log_at = -1.e30
+        self._carrier_commit_log_at = -1.e30
+        self._local_attitude_chart_log_at = -1.e30
+        self._local_wreck_log_at = -1.e30
 
     def start(self, config, message=None, lan_client=None,
               on_local_leave=None):
@@ -2510,6 +2317,9 @@ class BattleRuntime(object):
             return False
         if lan_client is None:
             raise ValueError('LAN client is required')
+        # A missing or older native module is an installation fault. Refuse
+        # the round before any state changes; nothing replaces native code.
+        native_math.require()
         self._runtime = self._runtime or _load_runtime()
         self._config = dict(config or {})
         self._worker_mode = bool(self._config.get('worker_mode', False))
@@ -2521,18 +2331,10 @@ class BattleRuntime(object):
         self._replay_muzzle_count = 0
         self._replay_gun_signature = None
         self._replay_publishing = False
-        # Keep the bounded baseline sampler and the existing explicit profiler.
+        # The hidden worker keeps the bounded baseline combat sampler.
         self._combat_diagnostics = (
-            WorkerCombatDiagnostics(_PROFILE_CLOCK, detail_stride=8)
-            if os.environ.get('WOT_OFFLINE_COMBAT_PROFILE') == '1' else
-            (WorkerCombatDiagnostics.audit_sample(_PROFILE_CLOCK)
-             if self._worker_mode and
-             'WOT_OFFLINE_COMBAT_PROFILE' not in os.environ else None))
-        if self._worker_mode:
-            self._config['native_remote_vehicles'] = False
-            self._config['bot_track_animation'] = False
-        self._worker_probe = None
-        self._worker_probe_attempted = False
+            WorkerCombatDiagnostics.audit_sample(_PROFILE_CLOCK)
+            if self._worker_mode else None)
         self._worker_frame_callbacks = 0
         self._worker_probe_authority_callbacks = 0
         self._worker_probe_bot_generated = 0
@@ -2541,11 +2343,9 @@ class BattleRuntime(object):
         self._worker_probe_bot_count = 0
         self._worker_probe_simulation_caps = 0
         self._worker_probe_control_steps = 0
-        self._worker_probe_catchup_callbacks = 0
         self._worker_probe_control_debt_callbacks = 0
         self._worker_probe_max_control_step = 0.0
         self._worker_probe_control_debt = 0.0
-        self._worker_probe_max_control_debt = 0.0
         self._worker_probe_astar_budget_exhausted = 0
         self._worker_probe_astar_max_pending = 0
         self._authority_pose_writes = 0
@@ -2555,25 +2355,11 @@ class BattleRuntime(object):
         self._next_bot_manifest_retry = 0.0
         self._bot_manifest_retry_deadline = 0.0
         self._bot_manifest_retry_identity = None
-        area_destructibles = getattr(
-            self._runtime, 'area_destructibles', None)
-        destructibles_cache = getattr(
-            self._runtime, 'destructibles_cache', None)
-        debug_logging = bool(self._config.get('debug_logging', False))
-        if area_destructibles is not None and destructibles_cache is not None:
-            destructibles_compat.install(
-                area_destructibles, destructibles_cache)
-            from gui.mods.offline_lan_0922 import destructibles_sensor
-            destructibles_sensor.set_diagnostics(debug_logging)
-            self._destructibles = destructibles_sensor
-        else:
-            # Pure-logic tests inject no engine modules.  Production runtime
-            # construction above always supplies both exact #1513 modules.
-            self._destructibles = None
-        # Copy the 0.8.2 ordering: tuning must be applied before either the
-        # player or bot descriptor-derived physics parameters are created.
-        vehicle_physics.apply_tuning(self._config.get('physics_tuning'))
-        combat_rules.apply_he_tuning(self._config.get('he_tuning'))
+        destructibles_compat.install(
+            self._runtime.area_destructibles,
+            self._runtime.destructibles_cache)
+        from gui.mods.offline_lan_0922 import destructibles_sensor
+        self._destructibles = destructibles_sensor
         self._start_message = dict(message or {})
         self._detached_turret_rows = {}
         self._detached_turret_proposals = {}
@@ -2588,6 +2374,7 @@ class BattleRuntime(object):
         self._damage_info_failure_reported = False
         self._optional_failures_reported = set()
         self._disabled_optional_features = set()
+        self._skipped_observation_reasons = set()
         self._team_chat_initialized = False
         self._sixth_sense = None
         self._has_sixth_sense = False
@@ -2604,9 +2391,8 @@ class BattleRuntime(object):
         self._standard_space_visibility = None
         self._next_space_visibility_check = 0.0
         self._space_visibility_warning_reported = False
-        if self._frame_diagnostics is not None:
-            self._frame_diagnostics.enabled = True
-            self._frame_diagnostics.reset()
+        self._frame_diagnostics.enabled = True
+        self._frame_diagnostics.reset()
         self._last_health = {}
         self._client_ready_received = False
         self._local_descriptor = None
@@ -2633,7 +2419,6 @@ class BattleRuntime(object):
         self._local_siege_edge_reports = 0
         self._local_push_x = 0.0
         self._local_push_z = 0.0
-        self._local_ram_cooldowns = {}
         self._local_ram_contacts = frozenset()
         self._local_contact_pushes = {}
         self._local_contact_impulses = {}
@@ -2642,7 +2427,6 @@ class BattleRuntime(object):
         self._collision_feedback = CollisionFeedback()
         self._local_contact_log_time = 0.0
         self._local_ram_seq = 0
-        self._local_ram_receipt = None
         self._local_ram_receipts = collections.OrderedDict()
         self._local_ram_admitted_seq = 0
         self._local_ram_episode_contacts = frozenset()
@@ -2708,10 +2492,7 @@ class BattleRuntime(object):
         self._local_motion_cap_crushed = False
         self._local_motion_kinds = '-'
         self._local_motion_status = 'clear'
-        self._bot_motion_kinds = {}
         self._bot_tree_contacts_pending = {}
-        self._crush_reports = 0
-        self._next_crush_report = {}
         self._bot_lane_wreck_rows_cache = None
         self._destructible_verdict_reports = 0
         self._wreck_impact_reports = 0
@@ -2758,8 +2539,6 @@ class BattleRuntime(object):
         self._projectile_interface_budget = None
         self._projectile_interface_capped_round = None
         self._spotted_signature = None
-        self._local_spotting_cache = None
-        self._local_factors_cache = None
         self._remote_spotting_cache = {}
         self._remote_ram_profile_cache = {}
         self._local_still_since = None
@@ -2827,7 +2606,6 @@ class BattleRuntime(object):
         self._projectile_visual_terminals = _RecentIdSet()
         self._projectile_resolution_acks = _RecentIdSet()
         self._projectile_terminal_data = {}
-        self._projectile_scene_stop_reasons = {}
         self._projectile_target_positions = {}
         self._projectile_position_history = []
         self._projectile_historic_pose_cache = None
@@ -2862,16 +2640,15 @@ class BattleRuntime(object):
         self._vehicle_ready_deadline = 0.0
         self.state = 'creating_map'
         self.error = None
+        self.failure_record = None
         try:
             arena_type = self._standard_arena(self._config.get('map'))
             if arena_type is None:
                 raise RuntimeError('standard arena definition is unavailable')
             self._arena_type = arena_type
             self._arena_bounds = self._arena_bounds_from_type(arena_type)
-            graph_loader = getattr(
-                self._runtime, 'navigation_graph_loader',
-                prebaked_navigation.load_graph)
-            self._navigation_graph = graph_loader(self._config.get('map'))
+            self._navigation_graph = prebaked_navigation.load_graph(
+                self._config.get('map'))
             map_name = prebaked_navigation._short_map_name(
                 self._config.get('map'))
             if (map_name in prebaked_navigation.SUPPORTED_MAPS and
@@ -2888,34 +2665,25 @@ class BattleRuntime(object):
             if retired:
                 print('[Offline LAN 0.9.22] retired %d baked navigation cell(s)'
                       ' outside the %s arena rectangle' % (retired, map_name))
-            foliage_loader = getattr(
-                self._runtime, 'foliage_loader',
-                prebaked_foliage.load_foliage)
             try:
-                self._foliage = foliage_loader(self._config.get('map'))
+                self._foliage = prebaked_foliage.load_foliage(
+                    self._config.get('map'))
             except Exception as error:
                 self._foliage = None
                 self._warn_optional_failure(
                     'foliage camouflage', error)
-            if self._destructibles is not None:
-                catalog_loader = getattr(
-                    self._runtime, 'destructible_catalog_loader',
-                    prebaked_destructibles.load_catalog)
-                try:
-                    destructible_catalog = catalog_loader(
-                        self._config.get('map'))
-                    if destructible_catalog is None:
-                        raise RuntimeError(
-                            'validated destructible catalog is unavailable '
-                            'for %s' % map_name)
-                    self._destructibles.set_catalog(destructible_catalog)
-                except Exception as error:
-                    self._disable_destructibles_for_round(error)
+            try:
+                destructible_catalog = prebaked_destructibles.load_catalog(
+                    self._config.get('map'))
+                if destructible_catalog is None:
+                    raise RuntimeError(
+                        'validated destructible catalog is unavailable '
+                        'for %s' % map_name)
+                self._destructibles.set_catalog(destructible_catalog)
+            except Exception as error:
+                self._disable_destructibles_for_round(error)
             self._observe_destructibles_disabled(self._start_message)
-            self._spawn_planner = SpawnPlanner(
-                arena_type,
-                tactical_maps.get_tactical_map(self._config['map']),
-                self._navigation_graph)
+            self._spawn_planner = SpawnPlanner(self._navigation_graph)
             constants = self._runtime.constants
             local_identity = self._local_state()
             self._runtime.compatibility.set_battle_network_client(self.client)
@@ -3142,12 +2910,7 @@ class BattleRuntime(object):
 
         def add_standard_space_geometry(space_id, *args, **kwargs):
             self._prepare_standard_mapping_visibility(space_id)
-            call_with_mask = getattr(
-                self._runtime, 'call_with_standard_gameplay_mask', None)
-            if not callable(call_with_mask):
-                raise RuntimeError(
-                    '#1513 native mapping-mask boundary is unavailable')
-            return call_with_mask(
+            return self._runtime.call_with_standard_gameplay_mask(
                 original_add_mapping, (space_id,) + args, kwargs)
 
         setattr(loader_type, page_name, defer_battle_page)
@@ -3211,9 +2974,8 @@ class BattleRuntime(object):
         loader_dict = getattr(loader_type, '__dict__', {})
         original_loading = loader_dict.get('showBattleLoading')
         original_page = loader_dict.get('showBattlePage')
-        space_ids = getattr(self._runtime, 'gui_global_space_id', None)
-        if (not callable(original_loading) or not callable(original_page) or
-                space_ids is None):
+        space_ids = self._runtime.gui_global_space_id
+        if not callable(original_loading) or not callable(original_page):
             raise RuntimeError('battle GUI state boundaries are unavailable')
         lobby_id = space_ids.LOBBY
         loading_id = space_ids.BATTLE_LOADING
@@ -3350,13 +3112,8 @@ class BattleRuntime(object):
 
     def _standard_visibility_contract(self):
         """Return the selected gameplay bit and exact client/server masks."""
-        visibility = getattr(
-            self._runtime, 'client_visibility_flags', None)
-        gameplay_mask = getattr(
-            self._runtime, 'arena_visibility_mask', None)
-        if visibility is None or not callable(gameplay_mask):
-            raise RuntimeError(
-                '#1513 space visibility boundary is unavailable')
+        visibility = self._runtime.client_visibility_flags
+        gameplay_mask = self._runtime.arena_visibility_mask
         try:
             # These are unsigned 32-bit masks.  CLIENT_MASK is a Python long
             # in the 32-bit #1513 client and cannot be narrowed through int().
@@ -3464,11 +3221,7 @@ class BattleRuntime(object):
     @staticmethod
     def _bounded_failure_reason(error, limit=OPTIONAL_WARNING_TEXT_LIMIT):
         """Return one single-line diagnostic safe for logs and the wire."""
-        try:
-            message = str(error)
-        except Exception:
-            message = error.__class__.__name__
-        message = ' '.join(message.split())
+        message = ' '.join(_error_text(error).split())
         if not message:
             message = error.__class__.__name__
         return message[:max(1, int(limit))]
@@ -3534,25 +3287,14 @@ class BattleRuntime(object):
         return True
 
     def _optional_feature_enabled(self, feature):
-        disabled = getattr(self, '_disabled_optional_features', None)
-        if disabled is None:
-            disabled = set()
-            self._disabled_optional_features = disabled
-        return str(feature) not in disabled
+        return str(feature) not in self._disabled_optional_features
 
     def _warn_optional_failure(self, feature, error, disable=True):
         """Log one bounded warning per feature and round."""
         feature = str(feature)
-        disabled = getattr(self, '_disabled_optional_features', None)
-        if disabled is None:
-            disabled = set()
-            self._disabled_optional_features = disabled
         if disable:
-            disabled.add(feature)
-        reported = getattr(self, '_optional_failures_reported', None)
-        if reported is None:
-            reported = set()
-            self._optional_failures_reported = reported
+            self._disabled_optional_features.add(feature)
+        reported = self._optional_failures_reported
         if feature in reported:
             return False
         reported.add(feature)
@@ -3584,7 +3326,7 @@ class BattleRuntime(object):
                 except Exception as cleanup_error:
                     error = RuntimeError(
                         '%s; disable cleanup failed: %s' % (
-                            error, cleanup_error))
+                            _error_text(error), _error_text(cleanup_error)))
             self._warn_optional_failure(feature, error, disable=disable)
             return False
 
@@ -3621,13 +3363,10 @@ class BattleRuntime(object):
         sensor = self._destructibles
         self._destructibles = None
         if sensor is not None:
-            for name, args in (
-                    ('set_event_sink', (None,)),
-                    ('reset', ()),
-                    ('set_catalog', (None,))):
-                callback = getattr(sensor, name, None)
-                if not callable(callback):
-                    continue
+            for callback, args in (
+                    (sensor.set_event_sink, (None,)),
+                    (sensor.reset, ()),
+                    (sensor.set_catalog, (None,))):
                 try:
                     callback(*args)
                 except Exception:
@@ -3751,7 +3490,7 @@ class BattleRuntime(object):
         and no optional devices, so the battle would measure a different tank
         from the one the garage panel measures.
         """
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             from gui.mods.offline_lan_0922 import replay_presentation
             row = replay_presentation.recorded_player(self.client.reader.header)
             encoded = lan_protocol._canonical_vehicle_compact_descr(row.get('vehicle_compact_descr'))
@@ -3769,8 +3508,8 @@ class BattleRuntime(object):
             except Exception as error:
                 raise RuntimeError(
                     'the mounted vehicle descriptor is unreadable: %s' %
-                    error)
-        if not getattr(self, '_worker_mode', False):
+                    _error_text(error))
+        if not self._worker_mode:
             raise RuntimeError(
                 'the mounted vehicle descriptor does not match %s' %
                 vehicle_name)
@@ -3792,40 +3531,27 @@ class BattleRuntime(object):
                 outfit_provider=lambda unused_descriptor: (
                     self._garage_loadout_snapshot().get('outfit') or ''),
                 authority_entity_resolver=self._server_entity)
-            factory_type = (NativeRemoteVehicleFactory
-                            if self._config.get(
-                                'native_remote_vehicles', True)
-                            else RemoteVehicleFactory)
-            factory_kwargs = {
-                'camouflages': getattr(self._runtime, 'camouflages', None),
-                'vehicular': getattr(self._runtime, 'vehicular', None),
-                'data_links': getattr(self._runtime, 'data_links', None),
-                'enable_track_animation': self._config.get(
-                    'bot_track_animation', False),
-                # The visible client warms destroyed part resources before
-                # battle; the hidden worker never draws a wreck and retains
-                # its live collision compound instead.
-                'prewarm_wreck_resources': not self._worker_mode}
-            if factory_type is NativeRemoteVehicleFactory:
-                factory_kwargs.update({
-                    'binding': self._binding,
-                    'compatibility': self._runtime.compatibility,
-                    # SnapshotSync already supplies every guest pose on each
-                    # render frame. Authority Bots opt into interpolation per
-                    # entity after creation, so remote humans and live
-                    # authority handoffs never retain the wrong provider.
-                    'interpolate_motion': False,
-                    # Visible remote tanks retain their established model/gun
-                    # presentation. Only the hidden worker needs native
-                    # hydraulic matrices as authoritative collision geometry.
-                    'authority_geometry': self._worker_mode})
+            if self._worker_mode:
+                # The hidden worker owns client-only compounds for collision
+                # and projectile geometry; it never draws a wreck and keeps
+                # each live compound when its vehicle dies.
+                self._remote_factory = RemoteVehicleFactory(
+                    self._runtime.bigworld, self._runtime.math,
+                    self._runtime.model_assembler, self._avatar.spaceID,
+                    camouflages=self._runtime.camouflages)
+            else:
+                # Stock remote Vehicle entities provide native wheels,
+                # suspension, acceleration swing and engine audio. Copied LAN
+                # physics remains authoritative because #1513 has no legal
+                # remote pose setter.
+                self._remote_factory = NativeRemoteVehicleFactory(
+                    self._runtime.bigworld, self._runtime.math,
+                    self._runtime.model_assembler, self._avatar.spaceID,
+                    self._binding, self._runtime.compatibility,
+                    data_links=self._runtime.data_links)
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] native remote Vehicle presentation '
                     'enabled; copied LAN physics remains authoritative\n')
-            self._remote_factory = factory_type(
-                self._runtime.bigworld, self._runtime.math,
-                self._runtime.model_assembler, self._avatar.spaceID,
-                **factory_kwargs)
             self._remote_factory.prepare_descriptor(descriptor)
             def turret_log(what, error):
                 self._warn_optional_failure(what, error, disable=False)
@@ -3847,22 +3573,15 @@ class BattleRuntime(object):
             # Every unique destroyed-model prerequisite is submitted now in
             # this one startup callback; bot presentation staggering is a
             # separate later phase and never throttles this prewarm.
-            lineup_ready = self._prepare_bot_vehicle_assignments(descriptor)
-            if (self._start_message.get('bot_lineup') or
-                    self._start_message.get('bot_excluded_vehicles')) and \
-                    not lineup_ready:
-                raise RuntimeError(
-                    'the configured Bot roster is not available in this client')
+            # Every Bot slot needs its own vehicle; no slot borrows the
+            # player's vehicle when the roster cannot be prepared.
+            if not self._prepare_bot_vehicle_assignments(descriptor):
+                text, player_id = self._bot_roster_failure or (None, None)
+                raise BotRosterUnavailable(text, player_id)
             self._prepare_spawn_assignments()
             position, yaw = self._state_world_pose(local)
             self._local_position = position
             self._local_yaw = yaw
-            prewarm_enabled = getattr(
-                self._remote_factory, 'prewarm_wrecks_enabled', None)
-            if callable(prewarm_enabled) and prewarm_enabled():
-                for vehicle_name in sorted(set(
-                        self._bot_vehicle_assignments.values())):
-                    self._resolve_descriptor(vehicle_name)
             commands = self._runtime.account_commands
             self._server = AvatarServerBridge(
                 self._avatar, self._binding, builder, self._sender,
@@ -4032,9 +3751,6 @@ class BattleRuntime(object):
         try:
             if self.state != 'loading_entities':
                 return
-            if not self._wreck_prewarm_ready_for_startup():
-                self._schedule(0.05, self._finish_entity_startup)
-                return
             descriptor = self._local_descriptor
             if descriptor is None:
                 raise RuntimeError('player Vehicle descriptor is unavailable')
@@ -4091,16 +3807,11 @@ class BattleRuntime(object):
                 self._sync.snapshot(self._last_snapshot)
             self._bots = BotRuntime(
                 self.client.player_id,
-                descriptor_resolver=self._resolve_descriptor,
                 bot_descriptor_resolver=self._resolve_bot_fitted_descriptor,
                 player_descriptor_resolver=self._resolve_player_descriptor,
                 direction_probe=self._direction_probe,
                 vehicle_selector=self._select_bot_vehicle,
-                visibility_probe=self._bot_visibility,
-                visibility_async_probe=(self._bot_visibility_async
-                                        if self._worker_mode else None),
                 firing_lane_probe=self._bot_firing_lane,
-                incoming_lane_probe=self._bot_incoming_lane,
                 friendly_lane_probe=self._bot_friendly_firing_lane,
                 direct_launch_origin_probe=self._bot_direct_launch_origin,
                 direct_aim_point_probe=self._bot_aim_point,
@@ -4114,21 +3825,17 @@ class BattleRuntime(object):
                 spawn_resolver=self._formation_pose,
                 impact_contacts_resolver=self._bot_impact_module_contacts,
                 ground_probe=self._navigation_ground,
-                navigation_height_columns=(self._navigation_height_columns
-                    if self._worker_mode else None),
+                navigation_height_columns=self._navigation_height_columns,
                 # Use the player's near-body support layer for Bot height
                 # and attitude. The wider placement query can acquire an
                 # overhead bridge and turn every clear step into a rollback.
                 physics_ground_probe=self._support_column,
                 physics_ground_limit_probe=self._bot_support_column,
-                navigation_surface_probe=(self._navigation_surface_observation
-                    if self._worker_mode else None),
+                navigation_surface_probe=self._navigation_surface_observation,
                 obstacle_probe=self._navigation_obstacle,
-                bounds=getattr(self._spawn_planner, 'bounds', None),
                 arena_bounds=self._arena_bounds,
                 cover_probe=self._sample_bot_cover,
                 motion_resolver=self._resolve_bot_motion,
-                motion_report=self._report_bot_destructible_contact,
                 turret_motion_probe=self._turret_motion_is_clear,
                 wreck_rotation_probe=self._resolve_bot_rotation,
                 rotation_resolver=self._resolve_bot_rotation,
@@ -4140,15 +3847,8 @@ class BattleRuntime(object):
                 ram_contact_probe=self._bot_ram_contact_armor,
                 bot_equipment_resolver=(
                     self._default_bot_equipment_contracts),
-                destructible_body_scan=(
-                    self._scan_bot_destructible_body
-                    if self._worker_mode else None),
+                destructible_body_scan=self._scan_bot_destructible_body,
                 baked_graph=self._navigation_graph,
-                # Keep the mature 0.8.2 authority model: the copied physics
-                # integrator owns bot poses and the engine interpolates those
-                # poses for presentation.  A remote #1513 Vehicle has no
-                # retail server stream, so treating its WGVehiclePhysics as
-                # authoritative leaves movement inputs without pose samples.
                 # Keep logical probe counts for frame correlation, but do not
                 # read a high-resolution clock around every native query. The
                 # two clock calls are diagnostic work on the render thread and
@@ -4156,14 +3856,15 @@ class BattleRuntime(object):
                 # The hidden worker enables them only for its first five
                 # authoritative seconds so we can separate native query time
                 # from pure Python without permanently lowering its cadence.
-                native_motion=False,
                 probe_clock=(_PROFILE_CLOCK if self._worker_mode else None),
                 probe_timing_seconds=(
                     WORKER_NATIVE_PROBE_SECONDS if self._worker_mode else 0.0),
-                control_seconds=(
-                    WORKER_CONTROL_SECONDS if self._worker_mode else None),
-                control_clock=(_PROFILE_CLOCK if self._worker_mode else None),
+                control_seconds=WORKER_CONTROL_SECONDS,
+                control_clock=_PROFILE_CLOCK,
                 combat_diagnostics=self._combat_diagnostics)
+            # Bot sight is this runtime's native sight frontier only; a
+            # visible client never owns Bots, so it never asks.
+            self._bots.sight_owner = self
             self._bots.support_context = self._stack_support_context
             self._bots.stack_impact = self._bot_stack_impact
             self._bots.stack_impact_contact = self._bot_stack_impact_contact
@@ -4172,19 +3873,11 @@ class BattleRuntime(object):
             self._bots.stack_publication = self._stack_publication
             if self._worker_mode:
                 from .native_navigation_query import Oracle
-                self._bots.navigator.grid.native_query_oracle = Oracle.create(self)
-            self._bots.debug_logging = bool(
-                self._config.get('debug_logging', False))
-            # Sampled here, not before BotRuntime exists: the bot, navigator
-            # and planner structures are most of what this port holds.
+                self._bots.native_query_oracle = Oracle(self)
             reset_pose_animation_writes()
             track_damage.reset_diagnostics()
-            self._report_memory('battle_start')
             provider = getattr(self._avatar, 'guiSessionProvider', None)
-            vehicle_view_state = getattr(
-                self._runtime, 'vehicle_view_state', None)
-            if (not self._worker_mode and provider is not None and
-                    vehicle_view_state is not None):
+            if not self._worker_mode and provider is not None:
                 self._sixth_sense = SixthSenseController(
                     self._runtime.bigworld.callback,
                     self._runtime.bigworld.cancelCallback,
@@ -4195,7 +3888,8 @@ class BattleRuntime(object):
                             'commander_sixthsense') > 0),
                     lambda: (self.local_health() or 0) > 0,
                     lambda: self.state == 'running' and self._battle_live,
-                    VehicleStatePresenter(provider, vehicle_view_state),
+                    VehicleStatePresenter(
+                        provider, self._runtime.vehicle_view_state),
                     delay=effective_params.booster_skill_value(
                         self._local_effective_params, 'sixth_sense_delay', 3.0))
             bot_start_message = dict(self._start_message or {})
@@ -4258,21 +3952,6 @@ class BattleRuntime(object):
             self._schedule(FRAME_SECONDS, self._frame)
         except Exception as error:
             self._fail(error)
-
-    def _wreck_prewarm_ready_for_startup(self):
-        """Keep the client in BattleLoading until raw wreck assets settle."""
-        pending = getattr(
-            self._remote_factory, 'wreck_prewarm_pending_count', None)
-        if not callable(pending) or pending() <= 0:
-            return True
-        deadline = float(self._vehicle_ready_deadline or 0.0)
-        if deadline <= 0.0 or self._clock() < deadline:
-            return False
-        abandon = getattr(
-            self._remote_factory, 'abandon_pending_wreck_prewarm', None)
-        if callable(abandon):
-            abandon()
-        return True
 
     def _lan_prebattle_id(self, state, kind):
         """Same-team LAN humans share the native squad presentation identity."""
@@ -4401,7 +4080,7 @@ class BattleRuntime(object):
         issuer = self._radio_identity('human', message.get('issuer_id'))
         if issuer is None:
             return False
-        seen = getattr(self, '_team_chat_seen', {})
+        seen = self._team_chat_seen
         key = (message['round_id'], message['issuer_id'])
         if message['chat_seq'] <= seen.get(key, 0):
             return False
@@ -4428,7 +4107,7 @@ class BattleRuntime(object):
             if target is None:
                 return False
             target_id = target[0]
-        seen = getattr(self, '_radio_seen', {})
+        seen = self._radio_seen
         key = (message['round_id'], message['issuer_id'])
         if message['command_seq'] <= seen.get(key, 0):
             return False
@@ -4448,7 +4127,7 @@ class BattleRuntime(object):
     def on_team_command_terminal(self, message):
         if not self._radio_message_current(message):
             return False
-        seen = getattr(self, '_radio_terminals', set())
+        seen = self._radio_terminals
         key = (message['round_id'], message['command_seq'])
         if key in seen:
             return False
@@ -4503,8 +4182,8 @@ class BattleRuntime(object):
         local_team = int(getattr(self.client, 'team', 1))
         changed = False
         for record in self._records.values():
-            if (record.get('local') or not record.get('native_remote') or
-                    not record.get('ready') or record.get('tombstone')):
+            if (record.get('local') or not record.get('ready') or
+                    record.get('tombstone')):
                 continue
             vehicle = self._remote_factory.get(record['engine_id'])
             if vehicle is None or getattr(vehicle, 'model', None) is None:
@@ -4555,9 +4234,7 @@ class BattleRuntime(object):
             return False
         control = getattr(handler, '_AvatarInputHandler__curCtrl', None)
         set_flag = getattr(control, 'setGunMarkerFlag', None)
-        constants_module = getattr(
-            self._runtime, 'aih_constants', None)
-        flags = getattr(constants_module, 'GUN_MARKER_FLAG', None)
+        flags = getattr(self._runtime.aih_constants, 'GUN_MARKER_FLAG', None)
         if (not callable(set_flag) or flags is None or
                 not hasattr(flags, 'CONTROL_ENABLED')):
             raise RuntimeError('#1513 gun-marker control gate is unavailable')
@@ -4635,8 +4312,8 @@ class BattleRuntime(object):
         # without restarting its timer, marker lifecycle or sound objects.
         reset_rotator()
         self._echo_local_gun_angles(0.0, 0.0)
-        align_sender = getattr(self._sender, 'align_aim', None)
-        if not callable(align_sender):
+        align_sender = (None if self._sender is None else self._sender.align_aim)
+        if align_sender is None:
             raise RuntimeError('player LAN aim sender is unavailable')
         align_sender(0.0, 0.0)
         return True
@@ -4737,8 +4414,6 @@ class BattleRuntime(object):
             # client-created LAN entities have no cell relationship, so copy
             # its exact Python-visible result before invoking the stock client
             # callback: live attached matrix, then postmortem camera provider.
-            if not record.get('local'):
-                entity._postmortem_visible = True
             # Exact #1513 exposes ``BigWorld.entities`` as ``PyEntities``.
             # It has no membership or iterator slot, so ``id in entities``
             # raises TypeError.  The public lookup is the authoritative
@@ -4765,15 +4440,7 @@ class BattleRuntime(object):
                 camera.vehicleMProv = previous_camera
             except Exception:
                 pass
-            if not record.get('local'):
-                entity._postmortem_visible = False
             raise
-        previous_id = self._spectated_engine_id
-        if previous_id is not None and int(previous_id) != int(engine_id):
-            previous = self._server_entity(previous_id)
-            if previous is not None and bool(getattr(
-                    previous, '_offlineLANPresentation', False)):
-                previous._postmortem_visible = False
         self._spectated_engine_id = int(engine_id)
         # The entity AOI is now centred on a different vehicle.  Re-evaluate
         # the retained spotting memory on the next frame instead of leaving
@@ -4811,17 +4478,8 @@ class BattleRuntime(object):
         return False
 
     def _release_postmortem_visibility(self):
-        engine_id = self._spectated_engine_id
         self._spectated_engine_id = None
         self._runtime.compatibility.clear_postmortem_vehicle()
-        if engine_id is None:
-            return False
-        entity = self._server_entity(engine_id)
-        if (entity is None or not bool(getattr(
-                entity, '_offlineLANPresentation', False))):
-            return False
-        entity._postmortem_visible = False
-        return True
 
     def _assert_postmortem_control_sources(self, handler):
         """Verify the exact stock death-camera provider selected at enable.
@@ -5073,23 +4731,22 @@ class BattleRuntime(object):
             left_scroll, right_scroll, value, gear)
         if not force and payload == self._last_presented_rpm:
             return False
-        publish = getattr(self._binding, 'avatar_aux_physics', None)
-        if not callable(publish):
+        publish = (None if self._binding is None else self._binding.avatar_aux_physics)
+        if publish is None:
             raise RuntimeError(
                 '#1513 own-vehicle auxiliary physics boundary is unavailable')
         publish(*payload)
         self._last_presented_rpm = payload
-        if now >= getattr(self, '_engine_audio_report_at', 0.0):
+        if now >= self._engine_audio_report_at:
             self._engine_audio_report_at = now + 5.0
             entity = self._server_entity(self._server.vehicle_id) if self._server is not None else None
             appearance = getattr(entity, 'appearance', None)
             detailed = getattr(appearance, 'detailedEngineState', None)
-            from gui.mods.offline_lan_0922 import engine_audio
             observer = getattr(appearance, '_offlineEngineRelay', None)
             if observer is not None:
                 observer.report('sample')
             sys.stdout.write('[Offline LAN 0.9.22] ENGINE_AUDIO local replay=%s owner=%s mode=%s rpm_input=%.3f rpm_state=%s speed=%.3f\n' %
-                (getattr(self, '_replay_mode', False), getattr(appearance, 'engineAudition', None) is not None,
+                (self._replay_mode, getattr(appearance, 'engineAudition', None) is not None,
                  getattr(detailed, 'mode', None), value, getattr(detailed, 'rpm', None), self._local_speed))
         return True
 
@@ -5214,7 +4871,7 @@ class BattleRuntime(object):
             return prepared
         raise RuntimeError(
             '#1513 vehicle %r has no loadable substitute: %s' %
-            (vehicle_name, failure))
+            (vehicle_name, _error_text(failure)))
 
     def _resolve_bot_fitted_descriptor(self, vehicle, tier, crew_level=None,
                                        restored=None, overrides=None):
@@ -5261,7 +4918,7 @@ class BattleRuntime(object):
         except Exception as error:
             raise RuntimeError(
                 'player mounted vehicle descriptor is unreadable: %s' %
-                error)
+                _error_text(error))
         expected = str(state.get('vehicle') or '')
         actual = str(getattr(descriptor.type, 'name', '') or '')
         if not expected or actual != expected:
@@ -5329,7 +4986,7 @@ class BattleRuntime(object):
             descriptor, physics, speed, travel_descriptor)
 
     def _bot_destructible_travel_descriptor(self, bot_id):
-        pair = getattr(self._bots, '_descriptor_pairs', {}).get(int(bot_id))
+        pair = self._bots._descriptor_pairs.get(int(bot_id))
         return pair[0] if pair is not None and pair[1] is not None else None
 
     @staticmethod
@@ -5381,6 +5038,14 @@ class BattleRuntime(object):
                     return critical
         return {'crew_ko': []}
 
+    def _required_local_effective_params(self):
+        """Return the accepted row of the player's own tank; it is required."""
+        snapshot = self._accepted_local_effective_params()
+        if snapshot is None:
+            raise RuntimeError(
+                'player effective vehicle parameters are unavailable')
+        return snapshot
+
     def _accepted_local_effective_params(self):
         """Return the immutable server-published row, resolving it once."""
         if self._worker_mode:
@@ -5399,15 +5064,6 @@ class BattleRuntime(object):
         if snapshot is None:
             return 0
         return effective_params.living_skill_count(
-            snapshot, skill_name,
-            self._local_crew_critical())
-
-    def _local_skill_level(self, skill_name):
-        """Return the best conscious carrier's accepted skill level."""
-        snapshot = self._accepted_local_effective_params()
-        if snapshot is None:
-            return 0.0
-        return effective_params.living_skill_level(
             snapshot, skill_name,
             self._local_crew_critical())
 
@@ -5452,15 +5108,11 @@ class BattleRuntime(object):
         self._unusable_vehicles_reported.add(vehicle_name)
         sys.stdout.write(
             '[Offline LAN 0.9.22] vehicle %s cannot be loaded, substituting: '
-            '%s\n' % (vehicle_name, error))
+            '%s\n' % (vehicle_name, _error_text(error)))
 
     def _select_bot_vehicle(self, raw):
-        requested = raw.get('vehicle')
-        if requested:
-            return requested
-        return self._bot_vehicle_assignments.get(
-            (int(raw.get('team', 1)), int(raw.get('slot', 0))),
-            self._config['vehicle'])
+        return self._bot_vehicle_assignments[
+            (int(raw.get('team', 1)), int(raw.get('slot', 0)))]
 
     @staticmethod
     def _vehicle_excluded(entry):
@@ -5481,10 +5133,14 @@ class BattleRuntime(object):
 
     @staticmethod
     def _vehicle_profile(entry):
-        """Convert a #1513 vehicle item or descriptor type to AI data."""
+        """Convert a #1513 vehicle item or descriptor type to AI data.
+
+        The tier comes from the pinned #1513 table, as every server tier does.
+        """
+        name = str(_field(entry, 'name', ''))
         return {
-            'name': str(_field(entry, 'name', '')),
-            'level': int(_field(entry, 'level', 1) or 1),
+            'name': name,
+            'level': credit_coefficients.VEHICLE_TIERS[name],
             'tags': _field(entry, 'tags', ()) or (),
         }
 
@@ -5499,6 +5155,10 @@ class BattleRuntime(object):
         visible client pre-load different tanks before the canonical manifest
         arrives and the real line-up is loaded again during the countdown.
         """
+        # A failure while one human's vehicle profile is built names that
+        # player; any other failure is in the Bot slots.
+        human = None
+        self._bot_roster_failure = None
         try:
             planning_descriptor = player_descriptor
             server_players = []
@@ -5520,6 +5180,7 @@ class BattleRuntime(object):
                 # client a different speculative roster in a mixed-tier room.
                 anchor_id, anchor = server_players[0]
                 vehicle_name = anchor.get('vehicle')
+                human = (anchor_id, vehicle_name)
                 if vehicle_name and not (
                         not self._worker_mode and
                         anchor_id == getattr(
@@ -5529,7 +5190,8 @@ class BattleRuntime(object):
             player_profile = self._vehicle_profile(
                 planning_descriptor.type)
             tier = int(player_profile['level'])
-            tier_mode = bot_planner.normalize_bot_tier_mode(
+            human = None
+            tier_mode = bot_lineup.normalize_bot_tier_mode(
                 self._start_message.get('bot_tier_mode'))
             excluded_names = set(
                 self._start_message.get('bot_excluded_vehicles') or ())
@@ -5544,11 +5206,13 @@ class BattleRuntime(object):
                         all_candidates.append(self._vehicle_profile(entry))
             candidates = [
                 candidate for candidate in all_candidates
-                if bot_planner.vehicle_in_bot_tier_mode(
+                if bot_lineup.vehicle_in_bot_tier_mode(
                     tier, candidate['level'], tier_mode)
             ]
             if not candidates:
-                return False
+                raise ValueError(
+                    'No eligible vehicle fits Bot tier mode %s at tier %d' %
+                    (tier_mode, tier))
             automatic_candidates = [candidate for candidate in candidates
                                     if candidate['name'] not in excluded_names]
             if automatic_candidates:
@@ -5579,7 +5243,7 @@ class BattleRuntime(object):
                         int(value.get('team', 0)),
                         int(value.get('slot', 0)),
                         int(value.get('id', 0)))))
-            lineup_random = random.Random(bot_planner.stable_seed(
+            lineup_random = random.Random(bot_lineup.stable_seed(
                 'battle-lineup-v1', self._start_message.get('round_id'),
                 self._start_message.get('map'), seed_players, seed_bots))
 
@@ -5599,27 +5263,26 @@ class BattleRuntime(object):
                             continue
                     except (TypeError, ValueError, OverflowError):
                         continue
+                human = (raw.get('id'), raw.get('vehicle'))
                 team = int(raw.get('team', 0) or 0)
                 if team not in humans_by_team:
                     continue
-                try:
-                    if (not self._worker_mode and raw.get('id') == getattr(
-                            self.client, 'player_id', None)):
-                        descriptor = player_descriptor
-                    else:
-                        descriptor = self._resolve_descriptor(
-                            raw.get('vehicle'))
-                    humans_by_team[team].append(
-                        self._vehicle_profile(descriptor.type))
-                except Exception:
-                    pass
+                if (not self._worker_mode and raw.get('id') == getattr(
+                        self.client, 'player_id', None)):
+                    descriptor = player_descriptor
+                else:
+                    descriptor = self._resolve_descriptor(
+                        raw.get('vehicle'))
+                humans_by_team[team].append(
+                    self._vehicle_profile(descriptor.type))
+            human = None
             if not humans_by_team[1] and not humans_by_team[2]:
                 team = int(getattr(self.client, 'team', 1) or 1)
                 humans_by_team[1 if team != 2 else 2].append(player_profile)
 
             available_tiers = sorted(set(
                 int(candidate['level']) for candidate in candidates))
-            match_tiers = list(bot_planner.bot_match_tiers(
+            match_tiers = list(bot_lineup.bot_match_tiers(
                 tier, tier_mode, lineup_random.random(),
                 lineup_random.random(), available_tiers, required_tiers=[
                     profile['level'] for profiles in humans_by_team.values()
@@ -5630,8 +5293,8 @@ class BattleRuntime(object):
                         match_tiers.append(profile['level'])
                     if not any(
                             candidate['level'] == profile['level'] and
-                            bot_planner.vehicle_match_class(candidate) ==
-                            bot_planner.vehicle_match_class(profile)
+                            bot_lineup.vehicle_match_class(candidate) ==
+                            bot_lineup.vehicle_match_class(profile)
                             for candidate in candidates):
                         candidates.append(profile)
             match_tiers = tuple(sorted(set(match_tiers)))
@@ -5642,7 +5305,7 @@ class BattleRuntime(object):
                 slots=set(int(r.get('slot',0)) for r in bots_by_team[side])
                 pinned_names=[r['vehicle'] for r in self._start_message.get('bot_lineup') or ()
                               if r.get('team')==side and r.get('slot') in slots and r.get('vehicle')]
-                pinned_tags=[bot_planner.vehicle_match_class(v) for v in all_candidates if v['name'] in pinned_names]
+                pinned_tags=[bot_lineup.vehicle_match_class(v) for v in all_candidates if v['name'] in pinned_names]
                 row=room_choices[str(side)]
                 needed.update(class_policy.required(row,pinned_tags))
                 if len(slots)>len(pinned_names) and not row['random']:groups.append([tag for tag in bot_tactics.CLASSES if row[tag]])
@@ -5655,7 +5318,7 @@ class BattleRuntime(object):
                               (row.get('nation') or row.get('vehicle_class'))]
             slot_tiers = [[v['level'] for v in candidates if v['name'] not in excluded_names
                            and lineup_slots.matches(row, v)] for row in filtered_slots]
-            resolved=class_policy.matching_tiers([(v['level'],bot_planner.vehicle_match_class(v)) for v in candidates
+            resolved=class_policy.matching_tiers([(v['level'],bot_lineup.vehicle_match_class(v)) for v in candidates
                                                   if v['name'] not in excluded_names],needed,
                 [v['level'] for values in humans_by_team.values() for v in values],match_tiers,tier_mode=='random',groups,slot_tiers)
             if resolved is None:raise ValueError('No legal battle-tier window can supply the selected Bot classes')
@@ -5663,9 +5326,9 @@ class BattleRuntime(object):
             team_size = max(
                 len(humans_by_team[team]) + len(bots_by_team[team])
                 for team in (1, 2))
-            requirements = bot_planner.shared_human_requirements(
+            requirements = bot_lineup.shared_human_requirements(
                 humans_by_team)
-            template = bot_planner.build_match_template(
+            template = bot_lineup.build_match_template(
                 candidates, team_size, player_profile, match_tiers,
                 lineup_random, requirements)
             validated_names = set(value['name'] for value in all_candidates)
@@ -5691,8 +5354,7 @@ class BattleRuntime(object):
                 if key in bot_slots:
                     pinned_vehicles[key] = raw['vehicle']
             artillery_names = set(candidate['name'] for candidate in all_candidates
-                                  if bot_planner.vehicle_match_class(candidate) == 'SPG')
-            from gui.mods.offline_lan_0922 import lineup_slots
+                                  if bot_lineup.vehicle_match_class(candidate) == 'SPG')
             for row in self._start_message.get('bot_lineup') or ():
                 key = (row.get('team'), row.get('slot'))
                 if (row.get('enabled') and not row.get('vehicle') and key in bot_slots and
@@ -5705,7 +5367,7 @@ class BattleRuntime(object):
             assignments = dict(pinned_vehicles)
             for team in (1, 2):
                 team_bots = bots_by_team[team]
-                picked = bot_planner.remaining_match_template(
+                picked = bot_lineup.remaining_match_template(
                     template, humans_by_team[team])
                 # Human tier/class reservations may mirror their exact tank.
                 # Apply profile exclusions after removing human slots so that
@@ -5714,28 +5376,28 @@ class BattleRuntime(object):
                           if entry['name'] not in excluded_names]
                 # Restore automatic SPGs while counting human artillery in
                 # the per-team quota. Explicit host overrides remain intact.
-                human_spgs = sum(bot_planner.vehicle_match_class(entry) == 'SPG'
+                human_spgs = sum(bot_lineup.vehicle_match_class(entry) == 'SPG'
                                  for entry in humans_by_team[team])
                 from gui.mods.offline_lan_0922 import team_class_policy as class_policy
-                pinned_tags=[bot_planner.vehicle_match_class(v) for (side,slot),name in pinned_vehicles.items()
+                pinned_tags=[bot_lineup.vehicle_match_class(v) for (side,slot),name in pinned_vehicles.items()
                              if side==team for v in all_candidates if v['name']==name]
                 pinned_spgs=pinned_tags.count('SPG')
                 choices=bot_tactics.team_class_choices(self._start_message.get('team_classes'))[str(team)]
-                team_candidates=[v for v in automatic_candidates if class_policy.allows(choices,bot_planner.vehicle_match_class(v))]
-                picked=[v for v in picked if class_policy.allows(choices,bot_planner.vehicle_match_class(v))]
+                team_candidates=[v for v in automatic_candidates if class_policy.allows(choices,bot_lineup.vehicle_match_class(v))]
+                picked=[v for v in picked if class_policy.allows(choices,bot_lineup.vehicle_match_class(v))]
                 auto_bots=[raw for raw in team_bots if (team,int(raw.get('slot',0))) not in pinned_vehicles]
                 limit=class_policy.artillery_limit(len(humans_by_team[team])+len(team_bots),human_spgs,pinned_spgs,choices)
                 required=class_policy.required(choices,pinned_tags)
                 reason=class_policy.validate(choices,len(auto_bots),pinned_tags,
-                    set(bot_planner.vehicle_match_class(v) for v in team_candidates),limit)
+                    set(bot_lineup.vehicle_match_class(v) for v in team_candidates),limit)
                 if reason:raise ValueError('Invalid class selection for team %d: %s'%(team,reason))
                 reserved=[]
                 for tag in required:
-                    pool=[v for v in team_candidates if bot_planner.vehicle_match_class(v)==tag]
+                    pool=[v for v in team_candidates if bot_lineup.vehicle_match_class(v)==tag]
                     reserved.append(lineup_random.choice(pool))
-                picked=reserved+bot_planner.select_bot_lineup(
+                picked=reserved+bot_lineup.select_bot_lineup(
                     picked or team_candidates,len(auto_bots)-len(reserved),
-                    spg_limit=max(0,limit-sum(bot_planner.vehicle_match_class(v)=='SPG' for v in reserved)),
+                    spg_limit=max(0,limit-sum(bot_lineup.vehicle_match_class(v)=='SPG' for v in reserved)),
                     fallback_candidates=team_candidates)
                 picked = list(picked[:len(auto_bots)])
                 # The template balances roles and tiers, not vehicle names.
@@ -5745,8 +5407,8 @@ class BattleRuntime(object):
                 for entry in picked:
                     pool = [candidate for candidate in team_candidates
                             if candidate['level'] == entry['level'] and
-                            bot_planner.vehicle_match_class(candidate) ==
-                            bot_planner.vehicle_match_class(entry)]
+                            bot_lineup.vehicle_match_class(candidate) ==
+                            bot_lineup.vehicle_match_class(entry)]
                     if pool:
                         randomized.append(lineup_random.choice(pool))
                 picked = randomized
@@ -5760,41 +5422,53 @@ class BattleRuntime(object):
                         entry['name']
             allowed_names = set(
                 candidate['name'] for candidate in all_candidates)
+            # Each check raises into the handler below, which logs and
+            # records the reason for the Bot slots.
             for raw in self._start_message.get('bot_lineup') or ():
-                if not isinstance(raw, dict):
-                    self._bot_vehicle_assignments = {}
-                    return False
                 try:
                     team = int(raw.get('team'))
                     slot = int(raw.get('slot'))
                 except (TypeError, ValueError, OverflowError):
-                    self._bot_vehicle_assignments = {}
-                    return False
+                    raise ValueError(
+                        'Bot lineup row has no integer team and slot: '
+                        'team %.32s, slot %.32s' % (
+                            _ascii_text(raw.get('team')),
+                            _ascii_text(raw.get('slot'))))
                 vehicle = raw.get('vehicle')
                 if team not in (1, 2) or not 0 <= slot < 15:
-                    self._bot_vehicle_assignments = {}
-                    return False
+                    raise ValueError(
+                        'Bot lineup row is outside teams 1-2 and slots '
+                        '0-14: team %d, slot %d' % (team, slot))
                 if vehicle is None:
                     # A slot that pins only its Bot skill tier keeps the
                     # generated vehicle; the worker reads that tier directly.
                     continue
                 if vehicle not in allowed_names:
-                    self._bot_vehicle_assignments = {}
-                    return False
+                    raise ValueError(
+                        'Bot lineup vehicle %.64s for team %d, slot %d is '
+                        'not eligible' % (_ascii_text(vehicle), team, slot))
                 if (team, slot) in bot_slots:
                     assignments[(team, slot)] = vehicle
-            if set(assignments) != bot_slots:
-                self._bot_vehicle_assignments = {}
-                return False
             self._bot_vehicle_assignments = assignments
             return True
         except Exception as error:
             # Keep the actual preparation error instead of misreporting an
             # adapter failure as a missing vehicle in the client's catalog.
-            sys.stdout.write(
-                '[Offline LAN 0.9.22] Bot roster preparation failed: %s: %s\n' %
-                (type(error).__name__, error))
+            if human is None:
+                where, failed_player_id = 'the Bot slots', None
+            else:
+                where = 'player %s (vehicle %s)' % (
+                    _ascii_text(human[0]), _ascii_text(human[1]))
+                failed_player_id = lan_protocol._exact_int(human[0])
+            cause = _error_text(error, with_type=True)
+            self._bot_roster_failure = (
+                ('%s: %s' % (where, cause))[:BOT_ROSTER_FAILURE_TEXT_LIMIT],
+                failed_player_id)
             self._bot_vehicle_assignments = {}
+            sys.stdout.write(
+                '[Offline LAN 0.9.22] Bot roster preparation failed for '
+                '%s: %s\n' % (where, cause))
+            sys.stdout.write(traceback.format_exc())
             return False
 
     def _prepare_spawn_assignments(self):
@@ -5825,11 +5499,8 @@ class BattleRuntime(object):
         if cached is not None:
             return cached
         if self._spawn_planner is None:
-            self._spawn_planner = SpawnPlanner(
-                self._arena_type,
-                tactical_maps.get_tactical_map(self._config['map']),
-                self._navigation_graph)
-        physical_slot = getattr(self, '_spawn_slot_assignments', {}).get(
+            self._spawn_planner = SpawnPlanner(self._navigation_graph)
+        physical_slot = self._spawn_slot_assignments.get(
             key, key[1])
         result = self._spawn_planner.pose(key[0], physical_slot)
         self._spawn_cache[key] = result
@@ -5855,7 +5526,7 @@ class BattleRuntime(object):
             float(position[0]), float(position[1]), float(position[2]))
 
     def _ground_filter(self, x, z):
-        context = getattr(self,'_stack_context',None)
+        context = self._stack_context
         batch = context.get('queries') if context else None
         if batch is None:
             return self._ground_filter_impl(x, z)
@@ -5869,23 +5540,23 @@ class BattleRuntime(object):
         so a crushed fence must not carry the suspension or the drive slope
         while its model waits for the hiding callback.
         """
-        probe = getattr(
-            self._destructibles, 'ground_collision_filter', None)
-        if not callable(probe):
+        probe = (None if self._destructibles is None else
+            self._destructibles.ground_collision_filter)
+        if probe is None:
             return None
         # The worker already owns a synchronous collision-preparation scope.
         # Reuse its live per-cell member filter instead of rescanning the same
-        # destructibles for every basic support/slope column. Custom providers
-        # retain their original call path; the batch validates their identity.
+        # destructibles for every basic support/slope column.
         from . import destructibles_sensor
         scope = destructibles_sensor.__dict__.get('g_offh_destr_collision_preparation_scope')
-        batch = (destructibles_sensor.ground_filter_batch_1513(probe)
-                 if isinstance(scope,dict) else None)
-        ground_filter = batch(x, z) if callable(batch) else probe(x, z)
+        if isinstance(scope, dict):
+            ground_filter = destructibles_sensor.ground_filter_batch_1513()(x, z)
+        else:
+            ground_filter = probe(x, z)
         return ground_filter if callable(ground_filter) else None
 
     def _prepared_ground_filter(self, points):
-        context = getattr(self,'_stack_context',None)
+        context = self._stack_context
         batch = context.get('queries') if context else None
         if batch is None:
             return self._prepared_ground_filter_impl(points)
@@ -5903,9 +5574,9 @@ class BattleRuntime(object):
         Returns ``None`` when this runtime cannot prepare one, which keeps the
         per-column path in ``_suspension_ground_y``.
         """
-        probe = getattr(
-            self._destructibles, 'prepare_horizontal_collision_filter', None)
-        if not callable(probe) or not points:
+        probe = (None if self._destructibles is None else
+            self._destructibles.prepare_horizontal_collision_filter)
+        if probe is None or not points:
             return None
         xs = [float(point[0]) for point in points]
         zs = [float(point[1]) for point in points]
@@ -5961,7 +5632,7 @@ class BattleRuntime(object):
     def _stack_ledger_for_round(self):
         round_id = (getattr(self.client, 'round_id', None),
                     getattr(self.client, 'authority_epoch', None))
-        if getattr(self, '_stack_round', object()) != round_id:
+        if self._stack_round != round_id:
             self._stack_round = round_id
             self._stack_ledger = vehicle_stack.Ledger()
         return self._stack_ledger
@@ -5990,7 +5661,7 @@ class BattleRuntime(object):
                 yield key, state, entity
 
     def _stack_support_context(self, actor):
-        previous = getattr(self, '_stack_context', None)
+        previous = self._stack_context
         if actor is None:
             self._stack_context = None
             return previous
@@ -6002,7 +5673,7 @@ class BattleRuntime(object):
         return previous
 
     def _finish_stack_support_context(self, previous):
-        context = getattr(self, '_stack_context', None)
+        context = self._stack_context
         self._stack_context = previous
         if not context or 'queries' not in context:
             return
@@ -6010,10 +5681,10 @@ class BattleRuntime(object):
         actor = context['actor']
         token = (getattr(self.client,'round_id',None),
                  getattr(self.client,'authority_epoch',None))
-        if getattr(self,'_support_profile_round',None) != token:
+        if self._support_profile_round != token:
             self._support_profile_round = token
             self._support_profiles = {}
-        profiles = getattr(self,'_support_profiles',None)
+        profiles = self._support_profiles
         if profiles is None:
             profiles = self._support_profiles = {}
         identity = (actor.get('kind','bot'),actor['id'])
@@ -6033,7 +5704,7 @@ class BattleRuntime(object):
         if now-row['at'] >= 1.:
             started = _SUPPORT_PROFILE_CLOCK()
             native_input_diagnostics.write_json_record('SUPPORT QUERY PERF',dict(
-                actor=list(identity),round=token[0],role='worker' if getattr(self,'_worker_mode',False) else 'visible',
+                actor=list(identity),round=token[0],role='worker' if self._worker_mode else 'visible',
                 window_s=now-row['at'],contexts=row['contexts'],physics_dt_s=row['physics_dt'],
                 calls=row['calls'],wall_ms=row['ms'],previous_emit_ms=row['last_emit_ms'],
                 timing_scope='inclusive: roof_stage includes matrix_prepare, roof and probe_log; roof includes native_bsp; context_total is partitioned by bot_vertical_context, player_vertical_context and pressure_observation_context',
@@ -6055,7 +5726,7 @@ class BattleRuntime(object):
         return target,matrix,chassis,prepared
 
     def _stack_ground_hit(self, start, end, ground):
-        context = getattr(self,'_stack_context',None)
+        context = self._stack_context
         if not context:
             return ground
         batch = context.get('queries')
@@ -6065,7 +5736,7 @@ class BattleRuntime(object):
         return batch.call('roof_stage',self._stack_ground_hit_impl,start,end,ground)
 
     def _stack_ground_hit_impl(self, start, end, ground):
-        context = getattr(self, '_stack_context', None)
+        context = self._stack_context
         if not context:
             return ground
         x, top, z = _xyz(start)
@@ -6118,7 +5789,7 @@ class BattleRuntime(object):
                 # Observe misses as well as admitted pressure. The previous
                 # package logged only success, so it could not explain ejection.
                 now = self._clock()
-                log_times = getattr(self, '_stack_probe_times', None)
+                log_times = self._stack_probe_times
                 if log_times is None:
                     log_times = self._stack_probe_times = {}
                 pair = (context['actor'].get('kind','bot'),context['actor']['id'])+key
@@ -6140,7 +5811,7 @@ class BattleRuntime(object):
             except (AttributeError, IndexError, KeyError, TypeError, ValueError,
                     RuntimeError) as error:
                 now = self._clock()
-                if now >= getattr(self, '_stack_probe_log_at', -1.e30):
+                if now >= self._stack_probe_log_at:
                     self._stack_probe_log_at = now+2.0
                     self._warn_optional_failure('vertical vehicle contact', error)
         return best
@@ -6148,12 +5819,12 @@ class BattleRuntime(object):
     def _bot_stack_impact_contact(self, actor, params, ground, pseudo_ground,
                                   solved, sample_pose, velocity,
                                   before_airborne, before_velocity, dt):
-        context = getattr(self, '_stack_context', None)
+        context = self._stack_context
         if context is None:
             return None
         token = (self._generation, getattr(self.client, 'round_id', None),
                  getattr(self.client, 'authority_epoch', None))
-        if getattr(self, '_impact_descent_round', None) != token:
+        if self._impact_descent_round != token:
             self._impact_descent_round, self._impact_descents = token, {}
         identity = (actor.get('kind', 'bot'), int(actor['id']))
         descent = self._impact_descents.get(identity)
@@ -6190,7 +5861,7 @@ class BattleRuntime(object):
         return impact
 
     def _commit_stack_impact(self, actor, damage):
-        context = getattr(self, '_stack_context', None)
+        context = self._stack_context
         decision = context.get('impact_decision') if context else None
         if damage and damage > 0 and decision is not None and decision['verdict'] == 'admit':
             context['impact_descent'].commit(decision['carrier'])
@@ -6199,7 +5870,7 @@ class BattleRuntime(object):
                 descent=decision['descent'], damage=damage, speed=decision['speed']))
 
     def _bot_stack_impact(self, actor, speed, upper_damage=0):
-        context = getattr(self, '_stack_context', None)
+        context = self._stack_context
         if not context or not context['hits']:
             return False
         selected = context.get('impact_carrier')
@@ -6254,7 +5925,7 @@ class BattleRuntime(object):
                 if primary is None and self._stack_context['hits']:
                     primary = self._stack_context['hits'][-1]
             return primary
-        cache = getattr(self, '_stack_pressure_params', None)
+        cache = self._stack_pressure_params
         if cache is None:
             cache = self._stack_pressure_params = {}
         cached = cache.get(id(descriptor))
@@ -6292,7 +5963,7 @@ class BattleRuntime(object):
             actor['_stack_carrier'] = selected
         now = self._clock()
         identity = (actor.get('kind', 'bot'), int(actor['id']))
-        times = getattr(self, '_stack_pressure_sample_times', None)
+        times = self._stack_pressure_sample_times
         if times is None:
             times = self._stack_pressure_sample_times = {}
         if now >= times.get(identity, -1.e30):
@@ -6361,7 +6032,7 @@ class BattleRuntime(object):
                     upper_mass,lower_mass)
                 now = self._clock()
                 log_key = (actor.get('kind','bot'), int(actor['id']))
-                log_times = getattr(self, '_stack_log_times', None)
+                log_times = self._stack_log_times
                 if log_times is None:
                     log_times = self._stack_log_times = {}
                 if now >= log_times.get(log_key,-1.e30):
@@ -6371,7 +6042,7 @@ class BattleRuntime(object):
             except (AttributeError, IndexError, KeyError, TypeError, ValueError,
                     RuntimeError, OverflowError) as error:
                 now = self._clock()
-                if now >= getattr(self, '_stack_scan_log_at', -1.e30):
+                if now >= self._stack_scan_log_at:
                     self._stack_scan_log_at = now+2.0
                     self._warn_optional_failure('vertical contact observation',error)
             finally:
@@ -6381,7 +6052,7 @@ class BattleRuntime(object):
         return self._stack_ledger_for_round().publication()
 
     def _collide_down(self, start, end, ground_filter):
-        context = getattr(self,'_stack_context',None)
+        context = self._stack_context
         batch = context.get('queries') if context else None
         if batch is None:
             ground = self._collide_static_down(start,end,ground_filter)
@@ -6420,8 +6091,8 @@ class BattleRuntime(object):
 
     def _collide_static_down(self, start, end, ground_filter):
         """Vertical probe that skips the skin of an already broken item."""
-        collide = getattr(self._destructibles, 'collide_motion_segment', None)
-        if callable(collide):
+        collide = (None if self._destructibles is None else self._destructibles.collide_motion_segment)
+        if collide is not None:
             return collide(self._avatar.spaceID, start, end, ground_filter,
                            self._runtime.bigworld.wg_collideSegment,
                            'native.motion.ground')
@@ -6481,10 +6152,10 @@ class BattleRuntime(object):
     def _suspension_ground_y(
             self, x, z, minimum_y, maximum_y, flat_maximum_y=None,
             prepared_filter=None):
-        context = getattr(self, '_stack_context', None)
+        context = self._stack_context
         batch = context.get('queries') if context else None
-        revision = getattr(self._destructibles, '_spatial_revision_1513', None)
-        if batch is None or context.get('candidates') or not callable(revision):
+        revision = (None if self._destructibles is None else self._destructibles._spatial_revision_1513)
+        if batch is None or context.get('candidates') or revision is None:
             return self._suspension_ground_y_impl(
                 x, z, minimum_y, maximum_y, flat_maximum_y, prepared_filter)
         # Exact inputs within one synchronous solve only. Geometry changes,
@@ -6527,7 +6198,7 @@ class BattleRuntime(object):
                     self._vector((x, minimum_y, z)), ground_filter)
             except Exception as error:
                 raise RuntimeError(
-                    'native suspension ground query failed: %s' % error)
+                    'native suspension ground query failed: %s' % _error_text(error))
             if hit is None:
                 return None
             try:
@@ -6542,7 +6213,7 @@ class BattleRuntime(object):
             except (AttributeError, IndexError, TypeError, ValueError,
                     OverflowError) as error:
                 raise RuntimeError(
-                    'native suspension ground hit is malformed: %s' % error)
+                    'native suspension ground hit is malformed: %s' % _error_text(error))
             if (math.isnan(height) or math.isinf(height) or
                     math.isnan(normal_length) or math.isinf(normal_length) or
                     normal_length <= 0.000001):
@@ -6569,9 +6240,9 @@ class BattleRuntime(object):
 
     def _navigation_collision_filter(self, start, end):
         """Prepare planning geometry independently of physical crush permission."""
-        prepare = getattr(self._destructibles,
-                          'prepare_navigation_collision_filter', None)
-        return prepare(start, end) if callable(prepare) else None
+        prepare = (None if self._destructibles is None else
+                          self._destructibles.prepare_navigation_collision_filter)
+        return prepare(start, end) if prepare is not None else None
 
     def _collide_navigation(self, start, end, trace=None):
         """Plan against live geometry and release proved broken BSP skins."""
@@ -6579,8 +6250,8 @@ class BattleRuntime(object):
         if trace is not None:
             collision_filter = world_collision._trace_collision_filter(
                 collision_filter, trace)
-        collide = getattr(self._destructibles, 'collide_motion_segment', None)
-        if callable(collide):
+        collide = (None if self._destructibles is None else self._destructibles.collide_motion_segment)
+        if collide is not None:
             # Merged original BSP keys may survive after an accepted prop is
             # hidden. Use the same bounded identity proof as physical motion;
             # intact neighbours, replacements and backing walls remain solid.
@@ -6612,9 +6283,9 @@ class BattleRuntime(object):
         """
         rows = []
         top = float(high)
-        revision = getattr(getattr(self,'_destructibles',None),
-            '_spatial_revision_1513',None)
-        generation = ((self._avatar.spaceID,revision()) if callable(revision) else None)
+        revision = (None if self._destructibles is None else
+            self._destructibles._spatial_revision_1513)
+        generation = ((self._avatar.spaceID,revision()) if revision is not None else None)
         for unused in range(12):
             hit = self._collide_navigation(self._vector((x,top,z)),
                 self._vector((x,float(low),z)))
@@ -6942,7 +6613,7 @@ class BattleRuntime(object):
             sz = z + lateral_z * offset - cosine * 0.5
             ex = x + lateral_x * offset + sine * proof_distance
             ez = z + lateral_z * offset + cosine * proof_distance
-            for height in (0.6, 1.1, 1.6):
+            for height in HULL_PROBE_HEIGHTS:
                 ray_start = self._vector((sx, y + height, sz))
                 ray_end = self._vector((ex, y + height, ez))
                 try:
@@ -7033,9 +6704,9 @@ class BattleRuntime(object):
                     proof['verdict']='longitudinal_grade';return False
             samples.append((lane_x,height,lane_z,centre))
         # Do not merely ignore the terrain hit. Check the entire supported
-        # lane at both original occupied heights, including any backing wall.
+        # lane at every hull probe height, including any backing wall.
         for first,second in zip(samples,samples[1:]):
-            for height in (.9,1.6):
+            for height in HULL_PROBE_HEIGHTS:
                 ray_start=self._vector((first[0],first[1]+height,first[2]))
                 ray_end=self._vector((second[0],second[1]+height,second[2]))
                 obstruction=self._collide_navigation(ray_start,ray_end,trace)
@@ -7059,7 +6730,7 @@ class BattleRuntime(object):
                          segment=(tuple(start), tuple(end)),
                          half_width=float(half_width))
         for offset in (-float(half_width), 0.0, float(half_width)):
-            for height in (0.9, 1.6):
+            for height in HULL_PROBE_HEIGHTS:
                 ray_start = self._vector((
                     float(start[0]) + lateral_x * offset,
                     float(start[1]) + height,
@@ -7117,7 +6788,7 @@ class BattleRuntime(object):
         if receipt is not None:
             receipt.update(point=tuple(point), start=(point[0], point[1]+20., point[2]),
                            end=(point[0], point[1]-5., point[2]))
-        config = getattr(self, '_config', None) or {}
+        config = self._config or {}
         map_name = prebaked_navigation._short_map_name(config.get('map'))
         value = water_surfaces.depth(map_name, point, receipt)
         if value is not None:
@@ -7134,7 +6805,7 @@ class BattleRuntime(object):
         except Exception as error:
             if receipt is not None:
                 receipt.update(reason='native_water_exception',
-                    error=type(error).__name__ + ': ' + str(error)[:240])
+                    error=type(error).__name__ + ': ' + _error_text(error)[:240])
             return -1.0
         if receipt is not None:
             receipt.update(raw_distance=value, reason='no_water_hit' if value is None or value < 0.0 else 'water_hit')
@@ -7142,14 +6813,14 @@ class BattleRuntime(object):
             return -1.0
         return 20.0 - float(value)
 
-    def _drowning_hull_pose(self, entity, position, yaw, pitch, roll,
+    def _drowning_hull_pose(self, unused_entity, position, yaw, pitch, roll,
                             record=None, receipt=None):
         """Reuse the owned body pose, including hydraulic angle and pivot.
 
         Local copied body providers already carry the active suspension
-        correction. Worker collision providers carry the same relative body
-        at an unblended authority ground pose. Neither path adds that angle
-        twice or reads a remote render interpolation as physical position.
+        correction, so the angle is never added twice. Every other hull uses
+        its input pose; no remote render interpolation becomes a physical
+        position.
         """
         fallback = (position, yaw, pitch, roll)
         if receipt is not None:
@@ -7161,15 +6832,6 @@ class BattleRuntime(object):
                 source = self._local_body_pose()
                 if receipt is not None:
                     receipt['body_source'] = 'local_body' if source is not None else 'input_pose_no_local_body'
-            elif (self._worker_mode and record.get('native_remote') and
-                    entity is not None):
-                ground = self._runtime.math.Matrix()
-                ground.setRotateYPR((yaw, pitch, roll))
-                ground.translation = self._vector(position)
-                source = self._projectile_vehicle_matrices(
-                    record, entity, ground)[0]
-                if receipt is not None:
-                    receipt['body_source'] = 'worker_collision_body' if source is not None else 'input_pose_no_worker_body'
             if source is None:
                 return fallback
             matrix = self._runtime.math.Matrix(source)
@@ -7186,7 +6848,7 @@ class BattleRuntime(object):
                 OverflowError, RuntimeError) as error:
             if receipt is not None:
                 receipt.update(body_source='input_pose_body_error',
-                    body_error=type(error).__name__ + ': ' + str(error)[:240])
+                    body_error=type(error).__name__ + ': ' + _error_text(error)[:240])
             # Native model refreshes may temporarily withdraw a provider.
             # The existing copied pose remains valid; no new pose is guessed.
             return fallback
@@ -7227,15 +6889,6 @@ class BattleRuntime(object):
                 _number(state.get('yaw')), entity.typeDescriptor)
         return environment_modules.collect_contacts(target, witnesses, normal, speed, self._runtime.math)
 
-    def _bot_water_hull_pose(self, state):
-        record = self._records.get('bot:%s' % state['id']) or {}
-        engine_id = record.get('engine_id')
-        entity = self._server_entity(engine_id) if engine_id is not None else None
-        return self._drowning_hull_pose(
-            entity, (state['x'], state['y'], state['z']),
-            state.get('yaw', 0.0), state.get('pitch', 0.0),
-            state.get('roll', 0.0), record)
-
     def _vehicle_drowning_level(self, entity, position, yaw, pitch, roll,
                                 record=None, receipt=None):
         """Sample the mounted hull's half-height and top in its current pose."""
@@ -7254,7 +6907,7 @@ class BattleRuntime(object):
                 receipt['geometry'] = dict(bbox=[list(bbox[0]), list(bbox[1])] if bbox else None,
                                            hull_mount=list(mount))
             except (AttributeError, TypeError, IndexError, ValueError) as error:
-                receipt['geometry_error'] = type(error).__name__ + ': ' + str(error)[:240]
+                receipt['geometry_error'] = type(error).__name__ + ': ' + _error_text(error)[:240]
         if sample is None:
             if receipt is not None:
                 receipt['reason'] = 'hull_geometry_unavailable'
@@ -7474,7 +7127,7 @@ class BattleRuntime(object):
                     critical = critical_damage.propose_drowning(entity)
                 except Exception as error:
                     critical = None
-                    proposal_error = type(error).__name__ + ': ' + str(error)[:240]
+                    proposal_error = type(error).__name__ + ': ' + _error_text(error)[:240]
                 proposal_status = ('ready' if isinstance(critical, dict) else
                                    'exception' if proposal_error else 'no_transition')
                 if isinstance(critical, dict):
@@ -7493,7 +7146,7 @@ class BattleRuntime(object):
             sent = sender(observations, sequence)
         except Exception as error:
             self._log_drowning('publish', None, now, 'send_exception', sample_seq=sequence,
-                error=type(error).__name__ + ': ' + str(error)[:240], sent=False)
+                error=type(error).__name__ + ': ' + _error_text(error)[:240], sent=False)
             raise
         self._log_drowning('publish', None, now, 'batch_sent' if sent else 'batch_not_sent',
             sample_seq=sequence, sent=bool(sent),
@@ -7595,30 +7248,8 @@ class BattleRuntime(object):
             30.0, self._overturn_time + float(dt))
         return False
 
-    def _has_los(self, observer, target):
-        start = self._vector((observer[0], observer[1] + 2.5,
-                              observer[2]))
-        for height in (1.5, 2.2):
-            end = self._vector((target[0], target[1] + height, target[2]))
-            if self._runtime.bigworld.wg_collideSegment(
-                    self._avatar.spaceID, start, end, 128) is None:
-                return True
-        return False
-
     def _cover_ground(self, x, z, hint_y):
         return self._ground_y(x, z, hint_y)
-
-    def _cover_slope(self, point):
-        maximum = 0.0
-        for offset_x, offset_z in ((2.5, 0.0), (-2.5, 0.0),
-                                   (0.0, 2.5), (0.0, -2.5)):
-            height = self._cover_ground(
-                point[0] + offset_x, point[2] + offset_z, point[1])
-            if height is None:
-                return 90.0
-            maximum = max(maximum, math.degrees(math.atan2(
-                abs(height - point[1]), 2.5)))
-        return maximum
 
     def _observed_vehicle_descriptor(self, target):
         kind = 'player' if target.get('kind') == 'human' else 'bot'
@@ -7649,23 +7280,6 @@ class BattleRuntime(object):
         return self._runtime.bigworld.wg_collideSegment(
             self._avatar.spaceID, self._vector(start),
             self._vector(end), 128) is None
-
-    def _bot_incoming_lane(self, source, target):
-        """Probe enemy gun -> own body, never infer it from the reverse ray."""
-        try:
-            own = dict(source, kind='bot', network_id=source['id'])
-            descriptor = self._observed_vehicle_descriptor(own)
-            origin = self._observed_gun_origin(target)
-            if descriptor is None or origin is None:
-                return None
-            samples = shot_geometry.vehicle_aim_samples(descriptor)[:2]
-            if not samples:
-                return None
-            return any(self._tactical_ray_clear(
-                origin, shot_geometry.vehicle_aim_point(sample, source))
-                for sample in samples)
-        except Exception:
-            return None
 
     def _cover_surface_pose(self, source, point, descriptor, ground=None):
         plane = self._sample_ground_plane(point, source.get('yaw', 0.0),
@@ -7714,8 +7328,6 @@ class BattleRuntime(object):
         is advisory: actual navigation, body support and final fire retain their
         independent native proofs. Incomplete probes never produce a candidate.
         """
-        if not callable(segment_clear) or self._bots is None:
-            return ()
         current = _xyz(source)
         own = dict(source, kind='bot', network_id=source['id'])
         descriptor = self._observed_vehicle_descriptor(own)
@@ -8015,15 +7627,13 @@ class BattleRuntime(object):
                     raise ValueError('hydraulic aim source is unavailable')
                 gun_minimum, gun_maximum = (
                     hull_aiming.absolute_pitch_limits(descriptor))
-                aim_point = getattr(self._sender, 'aim_point', None)
-                get_shot_angles = getattr(
-                    self._runtime, 'get_shot_angles', None)
-                if (aim_point is not None and callable(get_shot_angles) and
+                aim_point = self._sender.aim_point
+                if (aim_point is not None and
                         self._local_siege_flat_body_matrix is not None):
                     rotator = getattr(self._avatar, 'gunRotator', None)
                     if rotator is None:
                         raise ValueError('native gun rotator is unavailable')
-                    unused_yaw, desired_pitch = get_shot_angles(
+                    unused_yaw, desired_pitch = self._runtime.get_shot_angles(
                         descriptor,
                         self._runtime.math.Matrix(
                             self._local_siege_flat_body_matrix),
@@ -8035,8 +7645,7 @@ class BattleRuntime(object):
                             float(desired_pitch), gun_minimum, gun_maximum,
                             params['minimum'], params['maximum']))
                 else:
-                    desired_pitch = float(getattr(
-                        self._sender, 'aim_pitch', self._sender.gun_pitch))
+                    desired_pitch = float(self._sender.aim_pitch)
                     desired, unused_reachable = (
                         hull_aiming.world_target_correction(
                             desired_pitch, float(self._local_pitch),
@@ -8050,7 +7659,7 @@ class BattleRuntime(object):
             correction = 0.0
             active = False
         if (correction != self._local_siege_aim_pitch and
-                getattr(self, '_detached_turret_obstacles', None) is not None):
+                self._detached_turret_obstacles is not None):
             before = self._local_turret_pose(
                 self._local_position, self._local_yaw,
                 self._local_pitch, self._local_roll)
@@ -8106,13 +7715,11 @@ class BattleRuntime(object):
         # copied-physics frame already has one earlier sample to difference.
         self._local_motion_history.append(
             (0.0, tuple(float(value) for value in self._local_position)))
-        self._local_physics = vehicle_physics.derive_params(
-            entity.typeDescriptor,
-            self._local_factors(entity.typeDescriptor))
-        if getattr(self, '_replay_mode', False):
-            snapshot = self._accepted_local_effective_params()
-            if snapshot is not None:
-                self._local_physics = dict(snapshot['physics'])
+        if not self._worker_mode:
+            # The hidden worker never drives its own tank and has no
+            # player row.
+            self._local_physics = dict(
+                self._required_local_effective_params()['physics'])
         # The ten-spring trial is derived lazily on the first copied-physics
         # tick. A malformed detailed chassis descriptor can then fall back to
         # the existing support path without aborting local-vehicle startup.
@@ -8183,7 +7790,7 @@ class BattleRuntime(object):
 
     def _report_local_engine_audio(self, available, error=None):
         """Publish one line per distinct player engine-audio motion outcome."""
-        record = (bool(available), None if error is None else str(error))
+        record = (bool(available), None if error is None else _error_text(error))
         if record == self._local_engine_audio_report:
             return False
         self._local_engine_audio_report = record
@@ -8248,7 +7855,7 @@ class BattleRuntime(object):
 
     def _report_local_body_swinging(self, available, error=None):
         """Publish one line per distinct player body-swinging outcome."""
-        record = (bool(available), None if error is None else str(error))
+        record = (bool(available), None if error is None else _error_text(error))
         if record == self._local_swinging_report:
             return False
         self._local_swinging_report = record
@@ -8322,14 +7929,14 @@ class BattleRuntime(object):
                     setattr(swinging, name, value)
                 except Exception as rollback_error:
                     rollback_errors.append('%s: %s' % (
-                        name, rollback_error))
+                        name, _error_text(rollback_error)))
             if rollback_errors:
                 # Preserve the exact owner and stock values so teardown can
                 # retry after a transient native setter failure.
                 self._local_swinging_animator = swinging
                 self._local_swinging_restore = restore
                 error = RuntimeError('%s; rollback failed: %s' % (
-                    error, '; '.join(rollback_errors)))
+                    _error_text(error), '; '.join(rollback_errors)))
             else:
                 self._local_swinging_animator = None
                 self._local_swinging_restore = None
@@ -8413,8 +8020,7 @@ class BattleRuntime(object):
         """Read the stock HULL node and copied root for a bounded probe."""
         appearance = getattr(entity, 'appearance', None)
         compound = getattr(appearance, 'compoundModel', None)
-        part_names = getattr(self._runtime, 'tank_part_names', None)
-        hull_name = getattr(part_names, 'HULL', None)
+        hull_name = getattr(self._runtime.tank_part_names, 'HULL', None)
         if compound is None or hull_name is None:
             raise RuntimeError('#1513 HULL diagnostic boundary is unavailable')
         node = compound.node(hull_name)
@@ -8479,7 +8085,7 @@ class BattleRuntime(object):
             # the animator that the player is actively evaluating.
             sys.stdout.write(
                 '[Offline LAN 0.9.22] SWING_FRAME event=%d error=%r\n' % (
-                    probe.get('event', 0), str(error)))
+                    probe.get('event', 0), _error_text(error)))
             self._local_swinging_probe = None
             return False
 
@@ -8714,10 +8320,10 @@ class BattleRuntime(object):
 
     def _local_engine_mode_value(self, alive):
         """Return the exact #1513 ``(power, movementFlags)`` engine mode."""
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             # Replay has no live movement sender: use the recorded pose motion.
             return self._bot_engine_mode(alive, self._local_speed, self._local_turn_speed)
-        forward = _number(getattr(self._sender, 'forward', 0.0))
+        forward = _number((0.0 if self._sender is None else self._sender.forward))
         # The retail cell contributes limited-traverse autorotation even when
         # A/D is idle.  Drive native track animation from the effective turn
         # consumed by copied physics, not from keyboard state alone.
@@ -8780,8 +8386,7 @@ class BattleRuntime(object):
 
     def _report_track_surface(self, entity, owner, receipt, now=None):
         """Read stock terrain/effect inputs without changing presentation."""
-        if not getattr(getattr(self, '_frame_diagnostics', None),
-                       'enabled', False):
+        if not self._frame_diagnostics.enabled:
             return False
         if now is None:
             now = self._clock()
@@ -8806,7 +8411,7 @@ class BattleRuntime(object):
             manager = getattr(appearance, 'customEffectManager', None)
             args = getattr(manager, '_CustomEffectManager__variableArgs', {})
             scroll = getattr(appearance, 'trackScrollController', None)
-            materials = getattr(self._runtime, 'material_kinds', None)
+            materials = self._runtime.material_kinds
             indexes = getattr(materials, 'EFFECT_MATERIAL_INDEXES_BY_IDS', {})
             names = getattr(materials, 'EFFECT_MATERIALS', ())
             effect_names = {}
@@ -9107,83 +8712,6 @@ class BattleRuntime(object):
             self._expert_target_signature = signature
         return True
 
-    @staticmethod
-    def _equipment_kind(descriptor):
-        """Classify a consumable by its own tags, falling back to its name."""
-        tags = getattr(descriptor, 'tags', ()) or ()
-        try:
-            tags = set(str(tag).lower() for tag in tags)
-        except TypeError:
-            tags = set()
-        name = str(getattr(descriptor, 'name', '') or '').lower()
-        for kind in ('repairkit', 'medkit'):
-            if kind in tags or kind in name:
-                return kind
-        if 'extinguisher' in name or any(
-                'extinguisher' in tag for tag in tags):
-            return 'extinguisher'
-        if 'removedrpmlimiter' in name:
-            return 'rpm_limiter'
-        # Food is a mounted consumable even though it has no activation
-        # action.  Publish it to the stock ammo panel while loadout.py owns
-        # its passive crew bonus.
-        ration_markers = (
-            'ration', 'chocolate', 'cola', 'coffee', 'pudding',
-            'stimulator', 'buchty', 'onigiri', 'gulaschkanone')
-        if any(marker in name for marker in ration_markers):
-            return 'passive'
-        return None
-
-    def _default_equipments(self):
-        """Resolve the consumables the player actually mounted in the garage.
-
-        Immutable effects and mutable charge/cooldown state share one strict
-        descriptor projection.  An empty garage slot contributes nothing, so
-        a vehicle with no consumables really carries none.
-        """
-        try:
-            values = self._runtime.vehicles.g_cache.equipments().values()
-        except Exception:
-            return []
-        by_name = {}
-        by_compact_descr = {}
-        for descriptor in values:
-            name = str(getattr(descriptor, 'name', '') or '').lower()
-            if name:
-                by_name[name] = descriptor
-            try:
-                by_compact_descr[int(descriptor.compactDescr)] = descriptor
-            except (TypeError, ValueError, AttributeError):
-                continue
-
-        mounted = self._local_mounted_equipments()
-        if mounted is not None:
-            selected = []
-            for compact_descr in mounted:
-                descriptor = by_compact_descr.get(compact_descr)
-                if descriptor is None:
-                    continue
-                selected.append(descriptor)
-        else:
-            # No garage item, for example a test or a direct battle start.
-            selected = []
-            for name in (
-                    'smallrepairkit', 'smallmedkit', 'handextinguishers'):
-                descriptor = by_name.get(name)
-                if descriptor is not None:
-                    selected.append(descriptor)
-
-        result = []
-        for descriptor in selected:
-            try:
-                contract = equipment_mechanics.project_equipment(descriptor)
-            except (TypeError, ValueError, IndexError, AttributeError):
-                continue
-            if contract['id'] < 0 or contract['compactDescr'] <= 0:
-                continue
-            result.append(equipment_mechanics.EquipmentState(contract))
-        return result
-
     def _default_bot_equipment_contracts(self, skill):
         """Resolve the fixed bot loadout from this exact #1513 item cache."""
         cache = self._runtime.vehicles.g_cache
@@ -9244,13 +8772,13 @@ class BattleRuntime(object):
         self._equipment_revision = revision
         result = local.get('equipment_intent_result') or {}
         sequence = int(result.get('intent_seq', 0) or 0)
-        if (sequence > getattr(self, '_equipment_result_logged_seq', 0) and
+        if (sequence > self._equipment_result_logged_seq and
                 not result.get('accepted', False)):
             sys.stdout.write(
                 '[Offline LAN 0.9.22] equipment rejected seq=%d reason=%s\n' %
                 (sequence, result.get('reason', 'unknown')))
         self._equipment_result_logged_seq = max(
-            sequence, getattr(self, '_equipment_result_logged_seq', 0))
+            sequence, self._equipment_result_logged_seq)
         if repairkit_activated:
             # The server commits the kit's critical repair and this ledger
             # edge under one lock.  Stop suppressing that canonical critical
@@ -9267,7 +8795,7 @@ class BattleRuntime(object):
     def _garage_item(self):
         """Return the visible client's mounted item, never the worker's item.
 
-        The mounted consumables and the crew live on the garage item, not on
+        The mounted ammunition and the crew live on the garage item, not on
         the battle descriptor, exactly as in the 0.8.2 law.  A hidden worker
         has its own unrelated garage Account, though: reading that item would
         combine one vehicle's crew, ammunition and equipment with the room's
@@ -9293,14 +8821,11 @@ class BattleRuntime(object):
         ``retire_current_player`` destroys the lobby Account, so
         ``g_currentVehicle`` stops answering once the battle Avatar exists.
         #1513 ``gui_items.Vehicle`` carries ``Shell`` items with ``intCD`` and
-        ``count``, and a ``VehicleEquipment`` whose regular consumables read
-        back an empty slot as the caller's default.  The fourth-slot battle
-        booster is a separate collection; freeze it here too, while the
-        garage Account still exists.
+        ``count``.
         """
         if self._garage_loadout is not None:
             return self._garage_loadout
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             from gui.mods.offline_lan_0922 import replay_presentation
             row = replay_presentation.recorded_player(self.client.reader.header)
             recorded = row.get('effective_params') or {}
@@ -9310,8 +8835,6 @@ class BattleRuntime(object):
             self._garage_loadout = {
                 'shells': dict((int(k), int(n)) for k, n in recorded.get('ammo', ())),
                 'shell_order': tuple(int(x['compact_descr']) for x in recorded['gun']['shots']),
-                'equipment_ids': [int(x['compactDescr']) for x in recorded.get('equipment', ())],
-                'equipments': (), 'battle_boosters': (), 'crew': (),
                 'crew_group': int(self.client.reader.header.get('local_crew_group', 0)),
                 'camouflage_id': (recorded.get('camouflage') or {}).get('camouflage_id'),
                 'outfit': self._remote_outfit(row, 'player'),
@@ -9320,11 +8843,6 @@ class BattleRuntime(object):
             }
             return self._garage_loadout
         item = self._garage_item()
-        vehicle_equipment = getattr(item, 'equipment', None)
-        consumables = getattr(
-            vehicle_equipment, 'regularConsumables', None)
-        booster_slots = getattr(
-            vehicle_equipment, 'battleBoosterConsumables', None)
         shells = None if item is None else {}
         shell_order = []
         if shells is not None:
@@ -9335,25 +8853,11 @@ class BattleRuntime(object):
                     shell_order.append(compact_descr)
                 except (AttributeError, TypeError, ValueError):
                     continue
-        equipment_ids = None
-        if consumables is not None:
-            equipment_ids = []
-            for compact_descr in consumables.getIntCDs(0):
-                try:
-                    equipment_ids.append(int(compact_descr or 0))
-                except (TypeError, ValueError):
-                    equipment_ids.append(0)
         from gui.mods.offline_lan_0922.crew_voice import commander_group
         crew = tuple(getattr(item, 'crew', None) or ())
         self._garage_loadout = {
             'shells': shells,
             'shell_order': tuple(shell_order),
-            'equipment_ids': equipment_ids,
-            'equipments': (() if consumables is None else
-                           tuple(consumables.getInstalledItems())),
-            'battle_boosters': (() if booster_slots is None else
-                                tuple(booster_slots.getInstalledItems())),
-            'crew': crew,
             'crew_group': commander_group(crew),
             'camouflage_id': self._garage_camouflage_id(item),
             'outfit': self._garage_outfit(item),
@@ -9410,7 +8914,7 @@ class BattleRuntime(object):
         except Exception as error:
             sys.stdout.write(
                 '[Offline LAN 0.9.22] the garage outfit is unavailable: %s\n'
-                % error)
+                % _error_text(error))
             return ''
 
     def _arena_outfit_season(self):
@@ -9427,7 +8931,7 @@ class BattleRuntime(object):
         """Decode only this remote human's server-published seasonal outfit."""
         season = self._arena_outfit_season()
         outfits = state.get('outfits')
-        if kind == 'bot' and state.get('fitting'):
+        if kind == 'bot':
             from gui.mods.offline_lan_0922 import bot_fittings
             fitting = state['fitting']
             descriptor = self._resolve_bot_fitted_descriptor(
@@ -9497,7 +9001,7 @@ class BattleRuntime(object):
         equipment bonus the garage shows and the battle ignores shows up here
         as a difference, not as a feeling.
         """
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             from gui.mods.offline_lan_0922 import replay_presentation
             accepted = self._accepted_local_effective_params()
             replay_presentation.verify_descriptor(descriptor, accepted)
@@ -9516,8 +9020,7 @@ class BattleRuntime(object):
         profile = self._spotting_profile(descriptor, local=True)
         loadout = self._local_loadout(descriptor)
         snapshot = self._garage_loadout_snapshot()
-        native_factors = self._local_factors(descriptor)
-        native_factor_values = native_factors or {}
+        factors = self._required_local_effective_params()['factors']
         effective_skills = (
             {} if self._local_effective_params is None else
             self._local_effective_params['skills'])
@@ -9527,30 +9030,17 @@ class BattleRuntime(object):
         moving_add, moving_mult = profile['invisibility_moving']
         still_add, still_mult = profile['invisibility_still']
         shot_factor = self._shot_invisibility_factor(descriptor)
-        physics = vehicle_physics.derive_params(descriptor, native_factors)
+        physics = vehicle_physics.derive_params(descriptor, factors)
         gun_factors = _field(_field(descriptor, 'gun', {}),
                              'shotDispersionFactors', {}) or {}
         chassis_factors = _field(_field(descriptor, 'chassis', {}),
                                  'shotDispersionFactors', (0.0, 0.0)) or (
                                      0.0, 0.0)
-        snapshot_crew_increase = 0.0
-        factor_equipments = (
-            tuple(snapshot['equipments']) +
-            tuple(snapshot.get('battle_boosters', ())))
-        for equipment in factor_equipments:
-            increase = _field(equipment, 'crewLevelIncrease', None)
-            if increase is None:
-                increase = _field(
-                    _field(equipment, 'descriptor', {}),
-                    'crewLevelIncrease', 0.0)
-            snapshot_crew_increase += _number(increase)
         misc = _field(descriptor, 'miscAttrs', {}) or {}
         device_rammer_factor = loadout_law._misc_factor(
-            misc, 'gunReloadTimeFactor',
-            (loadout_law.RAMMER_RELOAD_FACTOR
-             if native_factors is None and loadout['has_rammer'] else 1.0))
+            misc, 'gunReloadTimeFactor')
         sys.stdout.write(
-            '[Offline LAN 0.9.22] PARAMS source=%s view=%.1f '
+            '[Offline LAN 0.9.22] PARAMS view=%.1f '
             'view_still=%.1f binoc=%.3f binoc_delay=%.1fs '
             'conceal_move=%.2f%% conceal_still=%.2f%% at_shot=%.3f '
             'reload=%.2fs aim=%.2fs disp=%.4f disp_move=%.3f '
@@ -9558,8 +9048,6 @@ class BattleRuntime(object):
             'turret_deg=%.2f gun_deg=%.2f hull_deg=%.2f '
             'terrain=%s power_hp=%.0f speed=%.1f/%.1f repair=%.3f '
             'big_kit=%s radio=%.0f\n' % (
-                'client-factors' if loadout['from_client_factors']
-                else 'fallback',
                 self._vision_radius(descriptor, local=True),
                 self._vision_radius(
                     descriptor, local=True,
@@ -9588,12 +9076,9 @@ class BattleRuntime(object):
                 _number(_field(_field(descriptor, 'radio', {}),
                                'distance', 0.0)) * loadout['radio_factor']))
         sys.stdout.write(
-            '[Offline LAN 0.9.22] PARAMS crew=%.1f/%.1f recon=%.1f '
-            'camo_crew=%.1f camo_factor=%.4f vision_factor=%.4f '
+            '[Offline LAN 0.9.22] PARAMS camo_factor=%.4f vision_factor=%.4f '
             'net=%.3f paint=%s rammer=%s vents=%s brothers=%s '
             'rations=%s intuition=%d deadeye=%s sixth=%s expert=%s\n' % (
-                loadout['crew_level'], loadout['effective_crew_level'],
-                profile['recon_level'], profile['camouflage_level'],
                 profile['camouflage_factor'], profile['vision_factor'],
                 still_add, snapshot['camouflage_id'],
                 loadout['has_rammer'], loadout['has_ventilation'],
@@ -9605,17 +9090,13 @@ class BattleRuntime(object):
             '[Offline LAN 0.9.22] PARAMS reload_chain '
             'base_reload=%.3fs device_rammer_factor=%.6f '
             'native_crew_level_increase=%.2f '
-            'snapshot_crew_level_increase=%.2f '
             'native_gun_reload_factor=%.6f '
             'final_reload_factor=%.6f final_reload=%.3fs\n' % (
                 _number(_field(_field(descriptor, 'gun', {}),
                                'reloadTime', 0.0)),
                 device_rammer_factor,
-                _number(_field(
-                    native_factor_values, 'crewLevelIncrease', 0.0)),
-                snapshot_crew_increase,
-                _number(_field(
-                    native_factor_values, 'gun/reloadTime', 1.0), 1.0),
+                factors['crewLevelIncrease'],
+                factors['gun/reloadTime'],
                 _number(loadout.get('reload_factor'), 1.0),
                 _number(state.reload)))
         return True
@@ -9640,36 +9121,24 @@ class BattleRuntime(object):
                          for key in sorted(layout)),
                 ','.join(counts), loaded))
 
-    def _local_mounted_equipments(self):
-        """Return the mounted consumable compact descriptors, zeros included.
+    def _local_loadout(self, unused_descriptor):
+        """Return the passive modifier bundle of the player's own vehicle.
 
-        An empty slot stays a zero so the battle really carries no consumable
-        there, instead of the previous hardcoded three-kit default.
+        The garage client donated this final bundle and the server accepted
+        it before the round started, so the visible gun clock consumes
+        exactly the same directive-adjusted value as the hidden authority
+        worker.  The visible client requires that accepted row.  The hidden
+        worker has no local vehicle and therefore no local loadout.
         """
-        return self._garage_loadout_snapshot()['equipment_ids']
-
-    def _local_loadout(self, descriptor):
-        """Build the passive modifier bundle for the player's own vehicle.
-
-        The garage client already donated this final bundle and the server
-        accepted it before the round started.  Prefer that immutable row so
-        the visible gun clock consumes exactly the same directive-adjusted
-        value as the hidden authority worker.  The captured garage snapshot
-        remains a startup/test fallback and supplies native factors used by
-        local physics and diagnostics.
-        """
-        if self._local_loadout_cache is not None:
-            return self._local_loadout_cache
-        if self._local_effective_params is not None:
-            self._local_loadout_cache = dict(
-                self._local_effective_params['loadout'])
-            return self._local_loadout_cache
-        snapshot = self._garage_loadout_snapshot()
-        crew = snapshot['crew']
-        self._local_loadout_cache = loadout_law.modifiers(
-            descriptor, snapshot['equipments'],
-            loadout_law.crew_skill_names(crew) if crew else None,
-            factors=self._local_factors(descriptor))
+        if self._local_loadout_cache is None:
+            if self._worker_mode:
+                raise RuntimeError(
+                    'the hidden worker has no local vehicle loadout')
+            snapshot = self._accepted_local_effective_params()
+            if snapshot is None:
+                raise RuntimeError(
+                    'player effective vehicle parameters are unavailable')
+            self._local_loadout_cache = dict(snapshot['loadout'])
         return self._local_loadout_cache
 
     def _equipment_stages(self):
@@ -9858,23 +9327,19 @@ class BattleRuntime(object):
         if device_profile is None and record.get('kind') == 'bot':
             from gui.mods.offline_lan_0922 import bot_fittings
             from gui.mods.offline_lan_0922 import player_critical_mechanics
-            descriptor = getattr(entity, 'typeDescriptor', None)
-            fitting = state.get('fitting')
-            if fitting:
-                descriptor = self._resolve_bot_fitted_descriptor(
-                    state['vehicle'], fitting['tier'], fitting['crew_level'],
-                    fitting)
+            fitting = state['fitting']
+            descriptor = self._resolve_bot_fitted_descriptor(
+                state['vehicle'], fitting['tier'], fitting['crew_level'],
+                fitting)
             context = bot_fittings.context(descriptor)
-            if context is not None:
-                # The damage ledger is sparse mutable state, not a profile:
-                # its device rows deliberately have no regen_hp. Read every
-                # pool from the accepted fitting, even before its first hit.
-                # Frozen/native entity descriptors may lack this crew context.
-                device_profile = context.get('critical_device_profile')
-                if device_profile is None:
-                    device_profile = player_critical_mechanics.project_profile(
-                        descriptor)
-                    context['critical_device_profile'] = device_profile
+            # The damage ledger is sparse mutable state, not a profile:
+            # its device rows deliberately have no regen_hp. Read every
+            # pool from the accepted fitting, even before its first hit.
+            device_profile = context.get('critical_device_profile')
+            if device_profile is None:
+                device_profile = player_critical_mechanics.project_profile(
+                    descriptor)
+                context['critical_device_profile'] = device_profile
         critical_damage.bind_device_profile(entity,device_profile)
         battle_factors = crew_battle.for_critical(
             snapshot, crew_battle.critical_from_vehicle(entity))
@@ -9889,13 +9354,9 @@ class BattleRuntime(object):
             passives.get('medkitBonusValue'), 0.0))
         return True
 
-    def _tick_rpm_limiter(self, record, entity, dt, now):
-        """Removed RPM Limiter damage is advanced only by BattleState."""
-        return False
-
     def _publish_reload_event(self, time_left, base_time, force=False):
         """Send one #1513 reload edge and let the stock HUD interpolate it."""
-        if getattr(self, '_replay_mode', False) and not getattr(self, '_replay_publishing', False):
+        if self._replay_mode and not self._replay_publishing:
             return False
         if self._server is None:
             return False
@@ -9905,8 +9366,8 @@ class BattleRuntime(object):
             return False
         previous = self._reload_event
         audio = None
-        if (not getattr(self, '_worker_mode', False) and
-                not getattr(self, '_replay_mode', False) and self._gun_state is not None):
+        if (not self._worker_mode and
+                not self._replay_mode and self._gun_state is not None):
             audio = self._run_optional_feature(
                 'live reload sound', self._ensure_live_reload_sound)
         self._avatar.updateVehicleGunReloadTime(
@@ -9932,7 +9393,7 @@ class BattleRuntime(object):
         """Own only this Avatar's mechanical audio; the live gun remains authoritative."""
         from gui.mods.offline_lan_0922 import replay_sound
         ammo = self._avatar.guiSessionProvider.shared.ammo
-        audio = getattr(self, '_live_reload_sound', None)
+        audio = self._live_reload_sound
         if audio is not None and audio.owns(ammo):
             return audio
         if audio is not None:
@@ -9947,7 +9408,7 @@ class BattleRuntime(object):
         return audio
 
     def _pump_live_reload_sound(self, now):
-        audio = getattr(self, '_live_reload_sound', None)
+        audio = self._live_reload_sound
         if audio is not None:
             if not self._battle_live or (self.local_health() or 0) <= 0:
                 audio.stop()
@@ -9956,7 +9417,7 @@ class BattleRuntime(object):
 
     def _publish_ammo_state(self, state, force=False):
         """Publish shell counts only when the copied gun state changes."""
-        if getattr(self, '_replay_mode', False) and not getattr(self, '_replay_publishing', False):
+        if self._replay_mode and not self._replay_publishing:
             return False
         signature = (
             int(state.shot_index), tuple(int(value) for value in state.ammo),
@@ -10084,7 +9545,7 @@ class BattleRuntime(object):
         Lightweight contract tests construct a GunState without starting the
         battle clock.  There is no elapsed timeline to close in that case.
         """
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             return None
         if (state is None or self._worker_mode or
                 self._gun_last_tick is None):
@@ -10104,7 +9565,7 @@ class BattleRuntime(object):
 
     def _apply_current_reload_factor(self, state, entity):
         """Apply the live critical factor before publishing a new cycle."""
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             return False
         if state is None or entity is None:
             return False
@@ -10118,7 +9579,7 @@ class BattleRuntime(object):
         publications.  A trigger must first consume that same elapsed time or
         it can reject a round which the native HUD already presents as ready.
         """
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             return self._gun_state
         if entity is None or entity.typeDescriptor is None:
             raise RuntimeError('player Vehicle descriptor is unavailable')
@@ -10173,7 +9634,7 @@ class BattleRuntime(object):
         return state
 
     def _ammo_tick(self):
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             # Timeline presentation owns every reload/clip/ammo edge. No
             # independent 10 Hz gun or server-marker clock runs in replay.
             return
@@ -10270,7 +9731,7 @@ class BattleRuntime(object):
         return self._report_skill_detail('intuition', detail)
 
     def _reload_partial_clip_now(self, state):
-        if getattr(self, "_replay_mode", False):
+        if self._replay_mode:
             return False
         edge = self._advance_local_gun_edge(state)
         entity = edge[0] if edge is not None else None
@@ -10507,7 +9968,7 @@ class BattleRuntime(object):
         """Contain one recoverable live payload without ending the round."""
         reason = self._bounded_failure_reason(error)
         callback = getattr(
-            getattr(self, 'client', None), '_ignore_runtime_payload', None)
+            self.client, '_ignore_runtime_payload', None)
         if callable(callback):
             try:
                 if callback(kind, reason, message):
@@ -10530,7 +9991,7 @@ class BattleRuntime(object):
         if revision < 0 or sample_time_us < 0:
             return False
         states = {}
-        current = getattr(self._bots, 'states', {}) or {}
+        current = self._bots.states
         for raw in snapshot.get('bots') or ():
             if not isinstance(raw, dict) or raw.get('id') is None:
                 continue
@@ -10728,61 +10189,6 @@ class BattleRuntime(object):
             return int(timeline[right_index][1])
         return None
 
-    def _presentation_ledger(self):
-        """Name the delayed Bot timelines this client is currently showing.
-
-        ``SnapshotSync`` renders every timed Bot from a confirmed-only cursor
-        that trails authority, and each record keeps its own adaptive cursor.
-        The ledger reports only identity, wire revision and motion-clock
-        sample time; the authority reconstructs the pose itself.  A record
-        without a timed cursor - a first sample, a late join or a teleport
-        reset - is deliberately absent, which the authority reads as
-        "collide this vehicle on the authoritative trigger timeline".
-
-        Spotting is not the filter.  ``SnapshotSync`` positions every timed
-        Bot whether or not it is rendered, so an unspotted Bot's entity sits
-        at the same delayed pose as a visible one and belongs in the ledger:
-        that is what keeps first-hit ordering along the trajectory coherent.
-        """
-        trigger_time_us = self._estimated_motion_time_us(self._clock())
-        entries = []
-        for record in self._records.values():
-            if (record.get('kind') != 'bot' or record.get('tombstone') or
-                    not record.get('ready')):
-                continue
-            presentation_time_us = record.get('presentation_time_us')
-            if presentation_time_us is None:
-                continue
-            try:
-                bot_id = int(record.get('network_id'))
-                presentation_time_us = int(presentation_time_us)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if bot_id <= 0 or presentation_time_us < 0:
-                continue
-            if (trigger_time_us is not None and
-                    presentation_time_us <
-                    trigger_time_us - lan_protocol.MAX_PRESENTATION_LAG_US):
-                # Past this bound the cursor is not evidence of an ordinary
-                # delayed presentation.  Omitting the entry contains the
-                # condition to that one vehicle - the authority then collides
-                # it on the authoritative timeline - instead of failing the
-                # whole trigger on the server's wire bound.
-                continue
-            revision = self._ram_bot_revision_at(
-                bot_id, presentation_time_us)
-            if revision is None:
-                # The exact wire samples behind this cursor are no longer
-                # retained, so the authority could not verify the claim.
-                continue
-            entries.append({
-                'bot_id': bot_id,
-                'bot_state_revision': int(revision),
-                'presentation_time_us': presentation_time_us,
-            })
-        entries.sort(key=lambda entry: entry['bot_id'])
-        return entries
-
     def on_roster(self, message):
         """Apply authority changes that can arrive before live snapshots.
 
@@ -10830,11 +10236,10 @@ class BattleRuntime(object):
     def _reconcile_bot_authority(self, player_id):
         """Recover authority changes even if the one-shot event was missed."""
         if (self._bots is None or
-                getattr(self._bots, 'authority_id', None) == player_id):
+                self._bots.authority_id == player_id):
             return False
         # Arc jobs and completed launch receipts are native-world proofs made
-        # by one authority.  They must never survive an ownership handoff,
-        # regardless of whether this client gains or loses simulation duty.
+        # by one authority.  They must never survive an ownership change.
         if self._artillery is not None:
             self._artillery.reset()
         self._bot_fire_seen = {}
@@ -10842,57 +10247,13 @@ class BattleRuntime(object):
         self._bot_launch_payloads = {}
         start = dict(self._start_message or {})
         start['bot_authority_id'] = player_id
-        if (self._worker_mode and
-                lan_protocol.HUMAN_RAM_TIMELINE_CAPABILITY in
-                getattr(self.client, 'capabilities', ()) and
-                lan_protocol.HUMAN_RAM_TIMELINE_CAPABILITY in
-                getattr(self.client, 'server_capabilities', ())):
-            start['human_ram_timeline'] = True
-        snapshot = self._last_snapshot or {}
-        if not self._worker_mode:
-            # A visible client tracks the infrastructure lineage only. It
-            # must never build a takeover manifest or publish bot messages,
-            # even if a malformed server announces an ownership change.
-            if self._bots.battle_start(start):
-                raise RuntimeError(
-                    'visible client attempted to become bot authority')
-            return True
-        manifest = snapshot.get(
-            'bot_manifest', start.get('bot_manifest', [])) or []
-        live_by_id = {}
-        for raw in snapshot.get('bots') or ():
-            if isinstance(raw, dict) and raw.get('id') is not None:
-                live_by_id[int(raw['id'])] = raw
-        # The server manifest intentionally owns identity/profile/route while
-        # snapshot.bots owns the canonical live pose and fire sequence.  Merge
-        # both before promoting a new authority; using the manifest alone
-        # respawned every bot at its formation slot during failover.
-        takeover = []
-        for raw in manifest:
-            if not isinstance(raw, dict) or raw.get('id') is None:
-                continue
-            merged = dict(raw)
-            merged.update(live_by_id.get(int(raw['id']), {}))
-            takeover.append(merged)
-        if not takeover:
-            takeover = [dict(raw) for raw in snapshot.get('bots') or ()
-                        if isinstance(raw, dict)]
-        start['bot_manifest'] = takeover
-        if snapshot.get('battle_result') is not None:
-            start['battle_result'] = snapshot.get('battle_result')
-        for outgoing in self._bots.battle_start(start):
-            if outgoing.get('type') == 'bot_manifest':
-                self._enqueue_bot_manifest(outgoing)
-            else:
-                self._send_bot_message(outgoing)
-        self._set_bot_presentation_interpolation(player_id)
-        if self._bots.is_authority():
-            for state in snapshot.get('bots') or ():
-                try:
-                    self._bot_fire_seen[int(state['id'])] = max(
-                        0, int(state.get('fire_seq', 0)))
-                except (KeyError, TypeError, ValueError):
-                    continue
+        # The worker never gets here: it accepts no authority but its own.  A
+        # visible client tracks the infrastructure lineage only.  It must
+        # never publish bot messages, even if a malformed server announces an
+        # ownership change.
+        if self._bots.battle_start(start):
+            raise RuntimeError(
+                'visible client attempted to become bot authority')
         return True
 
     def on_player_destructible_contact(self, message):
@@ -11043,41 +10404,6 @@ class BattleRuntime(object):
 
         self._runtime.bigworld.callback(0.0, cancel_after_mailbox_returns)
         return True
-
-    def _bot_authority_is_local(self, player_id):
-        local_id = getattr(self.client, 'player_id', None)
-        if player_id is None or local_id is None:
-            return False
-        try:
-            return int(player_id) == int(local_id)
-        except (TypeError, ValueError, OverflowError):
-            raise RuntimeError('bot authority identity is invalid')
-
-    def _set_bot_presentation_interpolation(self, player_id):
-        """Match native pose providers to the current bot authority."""
-        if self._remote_factory is None:
-            return False
-        setter = getattr(
-            self._remote_factory, 'set_entity_interpolate_motion', None)
-        if not callable(setter):
-            return False
-        enabled = self._bot_authority_is_local(player_id)
-        changed = False
-        for record in self._records.values():
-            if (record.get('kind') != 'bot' or
-                    not record.get('native_remote') or
-                    record.get('tombstone')):
-                continue
-            entity_changed = setter(record['engine_id'], enabled)
-            if not entity_changed:
-                continue
-            record.pop('track_pose_sample', None)
-            unused_marker, minimap_started = \
-                self._remote_visual_components(record)
-            if record.get('ready') and minimap_started:
-                self._binding.refresh_vehicle_minimap(record['engine_id'])
-            changed = True
-        return changed
 
     def on_events(self, message):
         if self.state in ('failed', 'stopped', 'leaving'):
@@ -11280,14 +10606,12 @@ class BattleRuntime(object):
             raise RuntimeError(
                 'ordered LAN event kind is unsupported: %s' % kind)
 
-    @staticmethod
-    def _record_is_event_ready(record):
+    def _record_is_event_ready(self, record):
         if record is None:
             return False
         if not record.get('ready', True):
             return False
-        if (record.get('presentation') and
-                not record.get('arena_added', False) and
+        if (record.get('presentation') and self._worker_mode and
                 not record.get('simulation_entity', False)):
             return False
         return True
@@ -11403,9 +10727,8 @@ class BattleRuntime(object):
         if name is None:
             raise RuntimeError(
                 'assist category is unsupported: %s' % event.get('category'))
-        feedback_common = getattr(
-            self._runtime, 'battle_feedback_common', None)
-        event_types = getattr(feedback_common, 'BATTLE_EVENT_TYPE', None)
+        event_types = getattr(
+            self._runtime.battle_feedback_common, 'BATTLE_EVENT_TYPE', None)
         if event_types is None:
             raise RuntimeError('#1513 battle feedback constants are unavailable')
         callback = getattr(self._avatar, 'onBattleEvents', None)
@@ -11531,181 +10854,15 @@ class BattleRuntime(object):
             counts['projectiles'] = len(self._projectiles)
         except (AttributeError, TypeError):
             counts['projectiles'] = 0
-        registry_counts = getattr(
-            self._destructibles, 'registry_counts', None)
-        if callable(registry_counts):
+        registry_counts = (None if self._destructibles is None else
+            self._destructibles.registry_counts)
+        if registry_counts is not None:
             for name, value in registry_counts().items():
                 counts['destr_' + name] = value
-        bot_states = getattr(self._bots, 'states', None)
-        try:
-            counts['bot_states'] = len(bot_states)
-        except TypeError:
-            counts['bot_states'] = 0
+        counts['bot_states'] = (
+            0 if self._bots is None else len(self._bots.states))
         counts['pose_keyframes'] = pose_animation_writes()
         return counts
-
-    _MEASURED_STRUCTURES = (
-        ('navgraph', '_navigation_graph'),
-        ('foliage', '_foliage'),
-        ('records', '_records'),
-        ('journal', '_event_journal'),
-        ('accepted_ids', '_accepted_event_ids'),
-        ('applied_ids', '_applied_event_ids'),
-        ('last_snapshot', '_last_snapshot'),
-        ('start_message', '_start_message'),
-        ('health', '_last_health'),
-        ('spawn_planner', '_spawn_planner'),
-        ('projectiles', '_projectiles'),
-        ('projectile_meta', '_projectile_meta'),
-        ('projectile_visual', '_projectile_visual_meta'),
-        ('projectile_lineage', '_projectile_lineage'),
-        ('bot_assignments', '_bot_vehicle_assignments'),
-        ('spotting_cache', '_remote_spotting_cache'),
-        ('frame_diag', '_frame_diagnostics'),
-    )
-
-    _MEASURED_BOT_STRUCTURES = (
-        ('bot_states', 'states'),
-        ('bot_decisions', '_decision_cache'),
-        ('bot_descriptors', '_descriptors'),
-        ('bot_visibility', '_visibility_cache'),
-        ('bot_shot_los', '_shot_los_cache'),
-        ('bot_gun_states', '_gun_states'),
-        ('bot_ammo_states', '_ammo_states'),
-        ('bot_physics', '_physics_params'),
-        ('bot_motion_probe', '_motion_probe_cache'),
-        ('bot_server_orders', '_server_orders'),
-        ('bot_spot_profiles', '_spotting_profiles'),
-        ('bot_cover_queue', '_cover_queue'),
-        ('bot_receipts', '_world_receipt_waiting'),
-        ('bot_debt', '_integration_debt'),
-    )
-
-    # The navigator and its terrain grid hold the port's second-largest set of
-    # caches and were entirely absent from the first baseline.
-    _MEASURED_NAVIGATOR_STRUCTURES = (
-        ('nav_paths', 'paths'),
-        ('nav_searches', 'searches'),
-        ('nav_bot_states', 'bot_states'),
-    )
-
-    _MEASURED_NAV_GRID_STRUCTURES = (
-        ('nav_edge_cache', '_edge_cache'),
-        ('nav_segment_cache', '_segment_cache'),
-        ('nav_ground_cache', '_ground_cache'),
-        ('nav_failed_edges', '_failed_edges'),
-    )
-
-    _MEASURED_DIRECTOR_STRUCTURES = (
-        ('ai_agents', 'agents'),
-        ('ai_contacts', 'contacts'),
-        ('ai_map_data', 'map_data'),
-    )
-
-    _MEASURED_DESTRUCTIBLE_GLOBALS = (
-        ('destr_catalog', '_destructible_catalog'),
-        ('destr_tree_state', 'g_offh_tree_state'),
-        ('destr_instances', 'g_offh_destr_instances'),
-        ('destr_contact_bins', 'g_offh_destr_contact_bins'),
-        ('destr_pending', 'g_offh_destr_pending'),
-        ('destr_falling', 'g_offh_destr_falling_active'),
-        ('destr_seen', 'g_offh_destr_seen'),
-        ('destr_chunks', 'g_offh_destr_chunks'),
-    )
-
-    _MEASURED_REMOTE_STRUCTURES = (
-        ('remote_vehicles', '_vehicles'),
-        ('remote_descriptors', '_descriptors'),
-        ('remote_hit_testers', '_hit_testers'),
-    )
-
-    def _measured_module_structures(self):
-        """Report module caches for comparing retention across rounds."""
-        rows = []
-        for module_name, attribute, label in (
-                ('internal_hit_layouts', '_LAYOUT_CACHE', 'hit_layout_cache'),
-                ('internal_hit_layouts', '_RUNTIME_VERIFICATION',
-                 'hit_layout_evidence'),
-                ('internal_layout_profiles', 'PROFILES', 'layout_profiles'),
-                ('internal_geometry', '_PROBE_CACHE', 'geometry_probes'),
-                ('tank_collision', '_SHAPE_CACHE', 'chassis_shapes')):
-            module = sys.modules.get('%s.%s' % (_PORT_PACKAGE, module_name))
-            if module is not None:
-                rows.append((label, getattr(module, attribute, None)))
-        maps = sys.modules.get('%s.ai.maps' % _PORT_PACKAGE)
-        if maps is not None:
-            rows.append(('ai_tactical_maps', getattr(maps, 'TACTICAL_MAPS', None)))
-        return rows
-
-    def _memory_rows(self):
-        """Every resident structure this port owns, as (label, object) pairs."""
-        rows = [(name, getattr(self, attribute, None))
-                for name, attribute in self._MEASURED_STRUCTURES]
-        bots = self._bots
-        rows.extend((name, getattr(bots, attribute, None))
-                    for name, attribute in self._MEASURED_BOT_STRUCTURES)
-        navigator = getattr(bots, 'navigator', None)
-        rows.extend((name, getattr(navigator, attribute, None))
-                    for name, attribute in self._MEASURED_NAVIGATOR_STRUCTURES)
-        rows.extend((name, getattr(getattr(navigator, 'grid', None),
-                                   attribute, None))
-                    for name, attribute in self._MEASURED_NAV_GRID_STRUCTURES)
-        director = getattr(getattr(bots, 'adapter', None), 'director', None)
-        rows.extend((name, getattr(director, attribute, None))
-                    for name, attribute in self._MEASURED_DIRECTOR_STRUCTURES)
-        rows.extend((name, getattr(self._destructibles, attribute, None))
-                    for name, attribute
-                    in self._MEASURED_DESTRUCTIBLE_GLOBALS)
-        rows.extend((name, getattr(self._remote_factory, attribute, None))
-                    for name, attribute in self._MEASURED_REMOTE_STRUCTURES)
-        rows.extend(self._measured_module_structures())
-        return rows
-
-    def _report_memory(self, moment):
-        """Rank the port's resident structures by retained bytes, once.
-
-        The client is 32-bit and already runs near its address-space ceiling,
-        so a baseline needs sizes, not just counts.  One ``seen`` set spans the
-        whole ranking, so a structure reachable from two roots is charged once
-        and the total stays a real total.  Native memory is invisible here: the
-        native counters are printed beside the total instead.
-        """
-        # ``_deep_size`` deliberately walks every port-owned container.  Its
-        # temporary ``seen`` set and work list can themselves be sizeable at
-        # bots-ready/round-end, exactly when the 32-bit client is retaining a
-        # complete arena and every remote model.  Memory diagnostics are an
-        # opt-in troubleshooting tool; the normal game must not create that
-        # extra peak merely to print a report the player did not request.
-        if not bool((self._config or {}).get('debug_logging', False)):
-            return False
-        seen = set()
-        sizes = []
-        for name, value in self._memory_rows():
-            if value is None:
-                continue
-            try:
-                size = _deep_size(value, seen)
-            except Exception:
-                continue
-            if size:
-                sizes.append((size, name))
-        sizes.sort(reverse=True)
-        total = sum(size for size, unused in sizes)
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] MEM %s total_kb=%d rows=%d %s\n' % (
-                moment, total // 1024, len(sizes),
-                ' '.join('%s=%dk' % (name, size // 1024)
-                         for size, name in sizes[:24])))
-        vehicles = getattr(self._remote_factory, '_vehicles', None) or {}
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] MEM %s native poses=%d vehicles=%d '
-            'models=%d descriptors=%d testers=%d\n' % (
-                moment, pose_animation_writes(), len(vehicles),
-                sum(1 for vehicle in vehicles.values()
-                    if getattr(vehicle, 'model', None) is not None),
-                len(getattr(self._remote_factory, '_descriptors', ()) or ()),
-                len(getattr(self._remote_factory, '_hit_testers', ()) or ())))
-        return True
 
     def has_pending_presentation(self):
         """Fence slow account settlement behind already received combat."""
@@ -11870,9 +11027,7 @@ class BattleRuntime(object):
         if not isinstance(is_shot, bool):
             raise RuntimeError(
                 'canonical destructible shot flag is invalid')
-        is_isolated = getattr(
-            self._destructibles, 'is_isolated_1513', None)
-        if callable(is_isolated) and is_isolated(chunk_id, item_index):
+        if self._destructibles.is_isolated_1513(chunk_id, item_index):
             self._clear_local_destructible_prediction(
                 ((chunk_id, item_index, mat_kind),))
             # Runtime validation already logged and quarantined this native
@@ -11887,10 +11042,7 @@ class BattleRuntime(object):
         applied = False
         if not already_destroyed:
             if kind == 'tree':
-                destroy_tree = getattr(
-                    destructibles_authority, 'destroy_validated_tree',
-                    destructibles_authority.destroy_tree)
-                applied = destroy_tree(
+                applied = destructibles_authority.destroy_validated_tree(
                     space_id, chunk_id, item_index,
                     fall_yaw, speed, position)
             elif kind == 'column':
@@ -11913,21 +11065,14 @@ class BattleRuntime(object):
                     # logical-only key removes collision without putting the
                     # tree in ``fallenTrees`` where a later controller could
                     # replay it after the vehicle has left.
-                    accept_logical = getattr(
-                        destructibles_authority,
-                        'accept_tree_without_presentation', None)
-                    if not callable(accept_logical):
-                        raise RuntimeError(
-                            '#1513 canonical tree receipt is unavailable')
-                    accept_logical(
+                    destructibles_authority.accept_tree_without_presentation(
                         space_id, chunk_id, item_index)
                     applied = True
                 else:
                     raise RuntimeError(
                         '#1513 failed to apply canonical destructible event')
-        note_destroyed = getattr(
-            self._destructibles, 'note_destroyed', None)
-        if kind == 'tree' and callable(note_destroyed):
+        note_destroyed = self._destructibles.note_destroyed
+        if kind == 'tree':
             # A canonical tree is no longer vehicle support even when this
             # client's single native presentation attempt had no receipt.
             note_destroyed(
@@ -11938,7 +11083,7 @@ class BattleRuntime(object):
                 chunk_id, item_index)
         if already_destroyed:
             return foliage_changed
-        if kind != 'tree' and callable(note_destroyed):
+        if kind != 'tree':
             note_destroyed(
                 kind, chunk_id, item_index, mat_kind, self._clock())
         return True
@@ -11952,7 +11097,7 @@ class BattleRuntime(object):
         record = self._records.get('%s:%s' % (actor_kind, actor_id))
         if event.get('team_killer'):
             native_input_diagnostics.team_killer_receipt('event_received',
-                round=(getattr(self, '_start_message', None) or {}).get('round_id'),
+                round=(self._start_message or {}).get('round_id'),
                 actor_kind=actor_kind, actor_id=actor_id,
                 record_found=record is not None, worker=self._worker_mode)
         if record is None:
@@ -12003,9 +11148,8 @@ class BattleRuntime(object):
         the log's shell column, so fire, ramming and world collision keep
         ``NONE_SHELL_TYPE`` exactly as the retail cell does.
         """
-        feedback_common = getattr(
-            self._runtime, 'battle_feedback_common', None)
-        none_shell = getattr(feedback_common, 'NONE_SHELL_TYPE', None)
+        none_shell = getattr(
+            self._runtime.battle_feedback_common, 'NONE_SHELL_TYPE', None)
         if none_shell is None:
             raise RuntimeError(
                 '#1513 shell-type feedback sentinel is unavailable')
@@ -12025,7 +11169,7 @@ class BattleRuntime(object):
             # ``_present_combat_hit`` owns the fatal shell-descriptor contract
             # for a shot and runs first.  Losing the log's shell column must
             # never also cost the canonical damage, ribbon and counter events.
-            self._report_feedback_shell_failure(str(error))
+            self._report_feedback_shell_failure(_error_text(error))
             return none_shell, False
         # #1513 ``Shell.kind`` is a property over ``Shell.type.name``; the
         # copied law reads the same two shapes.
@@ -12065,11 +11209,8 @@ class BattleRuntime(object):
         if name is None or not isinstance(identity, (tuple, list)) or \
                 len(identity) < 1:
             return False
-        names = getattr(getattr(self._runtime, 'nations', None), 'NAMES', None)
-        if not names:
-            return False
         try:
-            nation = names[int(identity[0])]
+            nation = self._runtime.nations.NAMES[int(identity[0])]
         except (IndexError, KeyError, TypeError, ValueError):
             return False
         return is_gold_shell(nation, name)
@@ -12227,7 +11368,7 @@ class BattleRuntime(object):
             # Until it is proven, receiveShotImpulse can write through an
             # unrelated or stale native animator.
             appearance = self._local_vehicle_appearance()
-            animator = getattr(self, '_local_swinging_animator', None)
+            animator = self._local_swinging_animator
             if (animator is None or
                     not self._optional_feature_enabled(
                         'local body swinging') or
@@ -12236,16 +11377,9 @@ class BattleRuntime(object):
                 return False
             presented = present_shot_impulse(
                 self._runtime.math, appearance, direction, impulse)
-        elif target_record.get('native_remote'):
-            present = getattr(
-                self._remote_factory, 'present_hit_impulse', None)
-            if not callable(present):
-                return False
-            presented = present(
-                int(target_record['engine_id']), direction, impulse)
         else:
-            # The compound-only fallback owns no stock swinging animator.
-            return False
+            presented = self._remote_factory.present_hit_impulse(
+                int(target_record['engine_id']), direction, impulse)
         self._report_hit_impulse(target_record, direction, impulse, presented)
         return bool(presented)
 
@@ -12342,13 +11476,10 @@ class BattleRuntime(object):
         if not self._optional_feature_enabled(
                 'projectile impact presentation'):
             return False
-        hull_name = getattr(
-            getattr(self._runtime, 'tank_part_names', None), 'HULL', None)
+        hull_name = getattr(self._runtime.tank_part_names, 'HULL', None)
         if hull_name is None:
             raise RuntimeError('#1513 HULL part name is unavailable')
         try:
-            # The compound-only fallback builds its bound-effect owner
-            # lazily and raises while its compound is absent.
             add_effect = getattr(
                 target.appearance.boundEffects, 'addNewToNode', None)
             if not callable(add_effect):
@@ -12791,9 +11922,8 @@ class BattleRuntime(object):
             # damage/critical/kill ribbons and counters.  Neither may disclose
             # an enemy which this team has not spotted.
             return False
-        feedback_common = getattr(
-            self._runtime, 'battle_feedback_common', None)
-        event_types = getattr(feedback_common, 'BATTLE_EVENT_TYPE', None)
+        event_types = getattr(
+            self._runtime.battle_feedback_common, 'BATTLE_EVENT_TYPE', None)
         if event_types is None:
             raise RuntimeError('#1513 battle feedback constants are unavailable')
         damage = max(0, int(event.get('damage', 0) or 0))
@@ -13012,9 +12142,8 @@ class BattleRuntime(object):
         damage = max(0, int(event.get('damage', 0) or 0))
         if damage <= 0:
             return False
-        feedback_common = getattr(
-            self._runtime, 'battle_feedback_common', None)
-        event_types = getattr(feedback_common, 'BATTLE_EVENT_TYPE', None)
+        event_types = getattr(
+            self._runtime.battle_feedback_common, 'BATTLE_EVENT_TYPE', None)
         if event_types is None:
             raise RuntimeError('#1513 battle feedback constants are unavailable')
         callback = getattr(self._avatar, 'onBattleEvents', None)
@@ -13504,8 +12633,7 @@ class BattleRuntime(object):
 
     def _report_critical_presentation(self, record, details):
         """Join repair intent, applied HP and the stock damage-panel state."""
-        if (not record.get('local') or not getattr(
-                getattr(self, '_frame_diagnostics', None), 'enabled', False)):
+        if not record.get('local') or not self._frame_diagnostics.enabled:
             return False
         try:
             entity = self._server_entity(record['engine_id'])
@@ -13544,8 +12672,8 @@ class BattleRuntime(object):
             return False
         if getattr(self._avatar, 'vehicleTypeDescriptor', None) is None:
             return False
-        app_loader = getattr(self._runtime, 'app_loader', None)
-        get_battle_app = getattr(app_loader, 'getDefBattleApp', None)
+        get_battle_app = getattr(
+            self._runtime.app_loader, 'getDefBattleApp', None)
         if callable(get_battle_app) and get_battle_app() is None:
             return False
         return True
@@ -13587,7 +12715,7 @@ class BattleRuntime(object):
         """
         loadout = self._local_loadout(descriptor)
         factor = max(0.0, _number(loadout['repair_factor'], 1.0))
-        snapshot = getattr(self, '_local_effective_params', None)
+        snapshot = self._local_effective_params
         if snapshot is not None and entity is not None:
             from . import crew_battle
             factor = crew_battle.for_critical(snapshot,
@@ -13742,7 +12870,6 @@ class BattleRuntime(object):
             # during the server's short result-publication window.
             self._battle_live = False
             self._round_finished_notified = True
-            self._report_memory('round_end')
             return True
         if (self._round_finished_notified or self._avatar is None or
                 self.state != 'running'):
@@ -13788,7 +12915,6 @@ class BattleRuntime(object):
             (winner, reason))
         callback(winner, reason)
         self._round_finished_notified = True
-        self._report_memory('round_end')
         return True
 
     def _publish_afterbattle_period(self, winner, reason):
@@ -13903,12 +13029,7 @@ class BattleRuntime(object):
         """Ask the presenter for cosmetic capacity, never authority capacity."""
         if projectile_id is None or self._remote_factory is None:
             return True
-        callback = getattr(
-            self._remote_factory, 'admit_projectile_visual', None)
-        if not callable(callback):
-            # Compatibility factories used by older local tools have no
-            # budget seam; preserving their existing presentation is safe.
-            return True
+        callback = self._remote_factory.admit_projectile_visual
         try:
             return bool(callback(attacker_id, projectile_id, now))
         except Exception as error:
@@ -13961,8 +13082,8 @@ class BattleRuntime(object):
                 normalized.get('ricochet_count') != 0 or
                 self._projectile_visual_age(normalized) > 0.0):
             return None
-        cameras = getattr(self._runtime, 'cameras', None)
-        is_point_on_screen = getattr(cameras, 'isPointOnScreen', None)
+        is_point_on_screen = getattr(
+            self._runtime.cameras, 'isPointOnScreen', None)
         if not callable(is_point_on_screen):
             return None
         try:
@@ -14030,7 +13151,7 @@ class BattleRuntime(object):
         # This is presentation only: no new fire intent, ammunition or damage.
         extra.stopFor(entity)
         extra.startFor(entity, burst_count)
-        self._replay_muzzle_count = getattr(self, '_replay_muzzle_count', 0) + 1
+        self._replay_muzzle_count = self._replay_muzzle_count + 1
         if self._replay_muzzle_count <= 3 or self._replay_muzzle_count % 50 == 0:
             from gui.mods.offline_lan_0922 import offline_replay
             offline_replay.log('REPLAY_SOUND muzzle stop_start=True shown=%d burst=%d' % (
@@ -14075,10 +13196,10 @@ class BattleRuntime(object):
         return True
 
     def _apply_replay_ammo(self, sample):
-        if not getattr(self, '_replay_mode', False) or self._gun_state is None or self._server is None:
+        if not self._replay_mode or self._gun_state is None or self._server is None:
             return False
         from gui.mods.offline_lan_0922 import replay_presentation, offline_replay
-        edge = getattr(self, '_replay_reload_edges', None)
+        edge = self._replay_reload_edges
         if edge is None:
             edge = self._replay_reload_edges = replay_presentation.ReloadEdges()
         gun = sample.get('gun', {})
@@ -14118,7 +13239,7 @@ class BattleRuntime(object):
     def _ensure_replay_reload_sound(self):
         from gui.mods.offline_lan_0922 import replay_sound, offline_replay
         ammo = self._avatar.guiSessionProvider.shared.ammo
-        audio = getattr(self, '_replay_reload_sound', None)
+        audio = self._replay_reload_sound
         if audio is not None and audio.owns(ammo):
             return audio
         if audio is not None:
@@ -14162,7 +13283,7 @@ class BattleRuntime(object):
         pitch = float(sample.get('gun_pitch', rotator.gunPitch))
         dispersion = float(sample.get('dispersion_angle', rotator.dispersionAngle))
         signature = (yaw, pitch, dispersion)
-        if signature == getattr(self, '_replay_gun_signature', None):
+        if signature == self._replay_gun_signature:
             return False
         self._set_gun_locked(True)
         self._echo_local_gun_angles(yaw, pitch)
@@ -14215,7 +13336,7 @@ class BattleRuntime(object):
                 'ordered shot event attacker has no native entity: %s' % key)
         if record.get('kind') == 'bot':
             matrix_angles = {}
-            sync_record = (getattr(self._sync, '_entities', {}).get(key, {})
+            sync_record = (self._sync._entities.get(key, {})
                            if self._sync is not None else {})
             for name, attribute in (('turretMatrix', 'yaw'), ('gunMatrix', 'pitch')):
                 try:
@@ -14253,15 +13374,6 @@ class BattleRuntime(object):
                 burst_index = 0
             entity._offlineLANShotIndex = max(
                 0, int(event.get('shell_index', 0) or 0))
-            if ('shot_yaw' in event and 'shot_pitch' in event and
-                    bool(getattr(
-                        entity, '_offlineLANPresentation', False))):
-                entity._offlineLANShotYaw = _number(
-                    event.get('shot_yaw'))
-                entity._offlineLANShotPitch = _number(
-                    event.get('shot_pitch'))
-                transient_names.extend((
-                    '_offlineLANShotYaw', '_offlineLANShotPitch'))
             canonical = all(name in event for name in (
                 'origin', 'velocity', 'gravity', 'maxDistance'))
             if (canonical and
@@ -14469,7 +13581,6 @@ class BattleRuntime(object):
         self._projectile_epoch = epoch
         self._projectile_meta = {}
         self._projectile_terminal_data = {}
-        self._projectile_scene_stop_reasons = {}
         # An epoch change elects a new simulator inside the same battle. Keep
         # observational target history across that handoff: restored shells
         # resume from their last checked cursor, which can predate election.
@@ -15257,10 +14368,9 @@ class BattleRuntime(object):
             if source_descriptor is None:
                 source_descriptor = self._projectile_source_descriptor(meta)
             if source_descriptor is None:
-                # A takeover snapshot can overtake delayed native entity
-                # materialization.  The ledger freezes source_vehicle so a
-                # shooter that disconnected after firing remains resolvable;
-                # only wait when even that canonical descriptor is unavailable.
+                # A snapshot can overtake delayed native entity
+                # materialization.  The ledger freezes source_vehicle, so only
+                # wait when even that canonical descriptor is unavailable.
                 continue
             restored = self._projectiles.restore(
                 self._projectile_manager_snapshot(normalized, now),
@@ -15632,9 +14742,9 @@ class BattleRuntime(object):
     def _reset_projectile_visuals(self):
         """Fence an epoch change without manufacturing terminal feedback."""
         self._projectile_visual_meta = {}
-        reset = getattr(
-            self._remote_factory, 'reset_projectile_visuals', None)
-        if callable(reset):
+        reset = (None if self._remote_factory is None else
+            self._remote_factory.reset_projectile_visuals)
+        if reset is not None:
             try:
                 reset_complete = bool(reset())
             except Exception as error:
@@ -15698,11 +14808,8 @@ class BattleRuntime(object):
         ``ProjectileMover.explode`` indexes the effect descriptor with
         ``effectMaterial + 'Hit'``, so a wrong name raises instead of drawing.
         """
-        calculation = getattr(
-            self._runtime, 'effect_material_calculation', None)
-        materials = getattr(self._runtime, 'material_kinds', None)
-        if calculation is None or materials is None:
-            return None
+        calculation = self._runtime.effect_material_calculation
+        materials = self._runtime.material_kinds
         try:
             surface = calculation.calcSurfaceMaterialNearPoint(
                 self._vector(_xyz(impact)), self._vector((0.0, 1.0, 0.0)),
@@ -15782,38 +14889,15 @@ class BattleRuntime(object):
                     entity, 'position', record.get('state', {})))
         return result
 
-    def _projectile_vehicle_matrices(self, record, vehicle,
+    def _projectile_vehicle_matrices(self, unused_record, vehicle,
                                      ground_matrix=None):
         """Return body/chassis poses matching the projectile timeline.
 
-        A hidden worker interpolates native Bot compounds for presentation,
-        but ``_projectile_record_positions`` intentionally records the
-        canonical copied-physics position.  Mixing that position with the
-        render-blended matrix makes broad phase and exact hit testing disagree
-        for a moving target. Use the factory's unblended hydraulic body and
-        ground matrices on the worker and retain the visible provider
-        everywhere else.
+        A native remote Vehicle has one copied pose matrix: its body and
+        chassis share it, or the supplied ground pose of a historic sample.
         """
         canonical = vehicle.matrix if ground_matrix is None else ground_matrix
-        if (self._worker_mode and record.get('native_remote') and
-                self._remote_factory is not None):
-            getter = getattr(
-                self._remote_factory, 'projectile_collision_matrices', None)
-            if callable(getter):
-                matrices = getter(record.get('engine_id'), ground_matrix)
-                if matrices is not None:
-                    return matrices
-            getter = getattr(
-                self._remote_factory, 'projectile_collision_matrix', None)
-            if callable(getter):
-                body = getter(record.get('engine_id'))
-                if body is not None:
-                    return body, canonical
         return canonical, canonical
-
-    def _projectile_vehicle_matrix(self, record, vehicle):
-        """Compatibility seam returning only the authority body pose."""
-        return self._projectile_vehicle_matrices(record, vehicle)[0]
 
     @staticmethod
     def _projectile_plain_pose(position, state=None):
@@ -16356,8 +15440,7 @@ class BattleRuntime(object):
         if default is None or siege is None:
             return descriptor
         siege_states = getattr(
-            getattr(self._runtime, 'constants', None),
-            'VEHICLE_SIEGE_STATE', None)
+            self._runtime.constants, 'VEHICLE_SIEGE_STATE', None)
         enabled = getattr(siege_states, 'ENABLED', 2)
         return siege if int(pose.get('siege_state', 0)) == enabled else default
 
@@ -16528,7 +15611,7 @@ class BattleRuntime(object):
         if record.get('local') and self._local_matrix is not None:
             body_matrix = self._local_body_pose()
             chassis_matrix = self._local_matrix
-        elif record.get('native_remote'):
+        elif not (record.get('local') or self._worker_mode):
             body_matrix, chassis_matrix = \
                 self._projectile_vehicle_matrices(record, target)
         else:
@@ -16549,7 +15632,7 @@ class BattleRuntime(object):
         stock components would put interior modules back at the filter pose.
         Historical targets already own their component frame and bypass this.
         """
-        if not (record.get('local') or record.get('native_remote')):
+        if self._worker_mode and not record.get('local'):
             return target
         body = chassis = None
         if record.get('local'):
@@ -16580,11 +15663,8 @@ class BattleRuntime(object):
             if meta is not None:
                 meta['terminal_failure_boundary'] = \
                     'projectile_chord_exception'
-                try:
-                    meta['terminal_failure_error'] = '%s: %s' % (
-                        error.__class__.__name__, error)
-                except Exception:
-                    meta['terminal_failure_error'] = '<unprintable>'
+                meta['terminal_failure_error'] = _error_text(
+                    error, with_type=True)
             raise
 
     def _projectile_chord_impl(self, state, start, end,
@@ -16723,15 +15803,15 @@ class BattleRuntime(object):
             unsupported_boundary = None
             if self._projectile_pitch_hull_aiming(descriptor):
                 unsupported_boundary = \
-                    'pitch_hull_body_ground_unavailable_live_fallback'
+                    'pitch_hull_body_ground_unavailable_live_pose'
             elif bool(getattr(target, 'isTurretDetached', False)):
                 unsupported_boundary = \
-                    'turret_attachment_history_unavailable_live_fallback'
+                    'turret_attachment_history_unavailable_live_pose'
             if unsupported_boundary is not None:
-                # Preserve the pre-history-pose gameplay path for unsupported
-                # #1513 contracts. Its live orientation is imperfect, but it
-                # keeps these vehicles hittable while explicitly recording
-                # the body/ground or attachment evidence boundary.
+                # The rule for these vehicles: the LAN pose carries no
+                # body/ground matrices or turret attachment history, so the
+                # chord is tested against the live pose, which keeps them
+                # hittable. The record names which evidence is absent.
                 record['projectile_collision_pose_boundary'] = \
                     unsupported_boundary
                 current_position = self._projectile_current_positions.get(key)
@@ -16933,7 +16013,6 @@ class BattleRuntime(object):
                 'penetration_factor': meta.get('penetration_factor'),
                 'stop_reason': scene.get('stop_reason'),
             }
-            self._report_shot_scene_stop(scene.get('stop_reason'), impact)
             return {'reason': 'impact', 'fraction': fraction}
         if nearest_key is not None:
             self._projectile_terminal_data[projectile_id] = {
@@ -16992,30 +16071,6 @@ class BattleRuntime(object):
             # Optional diagnostics must not replace a resolved wreck impact
             # with a no-effect terminal when its fields or log stream fail.
             return False
-        return True
-
-    def _report_shot_scene_stop(self, reason, impact):
-        """Name the scenery contract that ended a shot, once per round.
-
-        A player only reports that "an object ate the shell".  The branch that
-        stopped it is the whole diagnosis: a legal ``above_threshold_hp`` or
-        ``shell_family`` refusal, a penetration budget spent on destructibles,
-        or an identity failure such as ``catalog_miss``.  One line per distinct
-        reason keeps a full battle log readable.
-        """
-        if reason is None or not bool(
-                (self._config or {}).get('debug_logging', False)):
-            return False
-        reasons = self._projectile_scene_stop_reasons
-        seen = reasons.get(reason, 0)
-        reasons[reason] = seen + 1
-        if seen:
-            return False
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] SHOT scenery stop reason=%s at '
-            '(%.1f %.1f %.1f)\n' % (
-                reason, float(impact[0]), float(impact[1]),
-                float(impact[2])))
         return True
 
     def _projectile_shot(self, meta):
@@ -17104,7 +16159,8 @@ class BattleRuntime(object):
             return descriptor
         if meta.get('shooter_kind') == 'bot':
             bot_id = meta.get('shooter_id')
-            descriptor = getattr(getattr(self, '_bots', None), '_descriptors', {}).get(bot_id)
+            descriptor = (None if self._bots is None else
+                          self._bots._descriptors.get(bot_id))
             if descriptor is None:
                 record = self._records.get('bot:%s' % bot_id) or {}
                 engine_id = record.get('engine_id')
@@ -17177,7 +16233,7 @@ class BattleRuntime(object):
             elif record.get('local') and self._local_matrix is not None:
                 body_matrix = self._local_body_pose()
                 chassis_matrix = self._local_matrix
-            elif record.get('native_remote'):
+            elif not (record.get('local') or self._worker_mode):
                 body_matrix, chassis_matrix = \
                     self._projectile_vehicle_matrices(record, target)
             else:
@@ -17201,7 +16257,7 @@ class BattleRuntime(object):
                     decoded_start == decoded_end or
                     not callable(local_hit_test) or
                     not timed_call(
-                        getattr(self, '_combat_diagnostics', None),
+                        self._combat_diagnostics,
                         'native.projectile.sticker', local_hit_test,
                         decoded_start, decoded_end)):
                 return None
@@ -17306,14 +16362,38 @@ class BattleRuntime(object):
                     hit_distance + _SHOT_OCCLUSION_EPSILON < distance):
                 return False
         collision_filter = None
-        make_filter = getattr(
-            self._destructibles, 'horizontal_collision_filter', None)
-        if callable(make_filter):
+        make_filter = (None if self._destructibles is None else
+            self._destructibles.horizontal_collision_filter)
+        if make_filter is not None:
             collision_filter = make_filter(scene_start, endpoint)
         hit = self._collide_down(scene_start, endpoint, collision_filter)
         return (hit is None or
                 float((hit[0] - scene_start).length) +
                 _SHOT_OCCLUSION_EPSILON >= distance)
+
+    @staticmethod
+    def _layer_device(layer):
+        """Name of the device a collision layer's material belongs to."""
+        return str(getattr(getattr(layer[2], 'extra', None), 'name', '') or '')
+
+    def _he_direct_layers(self, layers, blast_collisions, contact):
+        """Module layers of a non-penetrating HE direct hit.
+
+        The strongest blast ray scores the exposed modules. A track the shell
+        itself struck takes the direct-hit zone rule even where that ray does
+        not cross it, and the blast never reaches that same track twice.
+        """
+        stop_distance = (contact.get('distance')
+                         if contact is not None else None)
+        if stop_distance is None:
+            stop_distance = min(layer[0] for layer in layers)
+        struck = [layer for layer in layers
+                  if layer[0] <= stop_distance + 0.000001 and
+                  self._layer_device(layer) in track_damage.TRACK_DEVICE_NAMES]
+        names = set(self._layer_device(layer) for layer in struck)
+        return struck + [
+            layer for layer in combat_rules.collision_layers(blast_collisions)
+            if self._layer_device(layer) not in names]
 
     def _projectile_he_blast_contact(
             self, meta, record, target, shot, impact, rolled_damage,
@@ -17343,7 +16423,7 @@ class BattleRuntime(object):
         elif record.get('local') and self._local_matrix is not None:
             body_matrix = self._local_body_pose()
             chassis_matrix = self._local_matrix
-        elif record.get('native_remote'):
+        elif not (record.get('local') or self._worker_mode):
             body_matrix, chassis_matrix = self._projectile_vehicle_matrices(
                 record, target)
         else:
@@ -17415,7 +16495,7 @@ class BattleRuntime(object):
 
     @timed('projectile.direct')
     def _projectile_direct_effect(self, meta, state, terminal_data):
-        diagnostic = getattr(self, '_combat_diagnostics', None)
+        diagnostic = self._combat_diagnostics
         target_key = terminal_data.get('target_key')
         record = self._records.get(target_key)
         source = self._projectile_source_entity(meta)
@@ -17531,8 +16611,8 @@ class BattleRuntime(object):
         layers = combat_rules.collision_layers(collisions)
         explosion_direction = trace_end - trace_start
         if blast_contact is not None:
-            layers = combat_rules.collision_layers(
-                blast_contact['collisions'])
+            layers = self._he_direct_layers(
+                layers, blast_contact['collisions'], contact)
             # The internal cone starts where the blast reached the hull.
             # Its ten-calibre depth must not be spent crossing the outside
             # gap from a screen or the original, thicker impact plate.
@@ -17562,7 +16642,9 @@ class BattleRuntime(object):
                     explosion_direction, damage, legacy_shell,
                     attacker_id, deadeye=deadeye, with_delta=True,
                     allow_interior=(int(result) == 2 or
-                                    blast_contact is not None)))
+                                    blast_contact is not None),
+                    collision_contacts=self._collision_contacts(
+                        collision_evidence)))
         elif int(result) != 0:
             damage, critical, critical_delta = timed_call(
                 diagnostic, 'projectile.critical_direct',
@@ -17629,7 +16711,7 @@ class BattleRuntime(object):
             if meta.get(marker):
                 return
             round_id = (self._start_message or {}).get('round_id')
-            budget = getattr(self, '_ricochet_evidence_budget', None)
+            budget = self._ricochet_evidence_budget
             if budget is None or budget[0] != round_id:
                 budget = [round_id, 0]
                 self._ricochet_evidence_budget = budget
@@ -17752,12 +16834,12 @@ class BattleRuntime(object):
             if reports.get(report_key):
                 return
             round_id = (self._start_message or {}).get('round_id')
-            budget = getattr(self, '_projectile_interface_budget', None)
+            budget = self._projectile_interface_budget
             if budget is None or budget[0] != round_id:
                 budget = [round_id, 0]
                 self._projectile_interface_budget = budget
             if budget[1] >= 512:
-                if getattr(self, '_projectile_interface_capped_round', None) != round_id:
+                if self._projectile_interface_capped_round != round_id:
                     native_input_diagnostics.write_json_record('PROJECTILE INTERFACE',
                         dict(round=round_id, phase='diagnostic_budget_exhausted', limit=512))
                     self._projectile_interface_capped_round = round_id
@@ -17961,9 +17043,9 @@ class BattleRuntime(object):
                         # Match the existing chord boundary for vehicles whose
                         # separate body/ground or attachment history is absent.
                         record['projectile_collision_pose_boundary'] = (
-                            'pitch_hull_body_ground_unavailable_live_fallback'
+                            'pitch_hull_body_ground_unavailable_live_pose'
                             if self._projectile_pitch_hull_aiming(descriptor)
-                            else 'turret_attachment_history_unavailable_live_fallback')
+                            else 'turret_attachment_history_unavailable_live_pose')
                         pose = None
                     else:
                         critical_target = self._projectile_frozen_target(
@@ -18049,11 +17131,9 @@ class BattleRuntime(object):
                 return False
             reported.add(signature)
             boundary = meta.get('terminal_failure_boundary')
-            try:
-                detail = (error if isinstance(error, _STRING_TYPES) else
-                          repr(error) if error is not None else 'none')
-            except Exception:
-                detail = '<unprintable>'
+            detail = (error if isinstance(error, _STRING_TYPES) else
+                      _error_text(error, with_type=True) if error is not None
+                      else 'none')
             detail = detail.replace('\r', ' ').replace('\n', ' ')[:160]
             elapsed_ms = int(round(max(
                 0.0, _number(state.get('elapsed'))) * 1000.0))
@@ -18064,8 +17144,8 @@ class BattleRuntime(object):
                 % (meta.get('projectile_id'), stage, reason, boundary,
                    elapsed_ms, detail))
         except Exception:
-            # Diagnostics are best effort. A broken stdout stream or malformed
-            # exception representation must not become another lost terminal.
+            # Diagnostics are best effort. A broken stdout stream must not
+            # become another lost terminal.
             return False
         return True
 
@@ -18658,7 +17738,7 @@ class BattleRuntime(object):
                 revision = bot_id = presentation_time_us = None
             pinned = receipt.get('ram_bot_state')
             if isinstance(pinned, dict) and pinned.get('id') == bot_id:
-                profile = getattr(self._bots, 'states', {}).get(bot_id, {})
+                profile = self._bots.states.get(bot_id, {})
                 bot_state = dict((k, profile[k]) for k in
                     ('mass', 'collision_shape', 'ram_profile', 'vehicle', 'team')
                     if k in profile)
@@ -18730,8 +17810,8 @@ class BattleRuntime(object):
         """Advance a bounded spawn/idle registry scan without requiring motion."""
         if not self._worker_mode or self._bots is None:
             return 0
-        prewarm = getattr(self._destructibles, 'prewarm_tree_registry', None)
-        if not callable(prewarm):
+        prewarm = (None if self._destructibles is None else self._destructibles.prewarm_tree_registry)
+        if prewarm is None:
             return 0
         self._retry_bot_tree_contacts(now)
         states = [state for state in self._bots._ordered_states()
@@ -18752,7 +17832,7 @@ class BattleRuntime(object):
             detail = prewarm(
                 self._avatar.spaceID, self._vector(position),
                 state['yaw'], descriptor, now)
-            if isinstance(detail, dict) and detail.get('status') == 'ready':
+            if detail.get('status') == 'ready':
                 ready += 1
                 self._clear_spawn_destructible_overlap(state, descriptor, position, state['yaw'], now)
         self._bot_registry_cursor = (start + 2) % len(states)
@@ -18762,13 +17842,9 @@ class BattleRuntime(object):
         """Clear proved fragile placement overlaps once, on the worker only."""
         if not self._worker_mode or self._destructibles is None:
             return False
-        resolver = getattr(self._destructibles, '_catalog_motion_blocked', None)
-        if not callable(resolver):
-            return False
+        resolver = self._destructibles._catalog_motion_blocked
         actor = int(state['id'])
-        done = getattr(self, '_spawn_overlap_done', None)
-        if done is None:
-            self._spawn_overlap_done = done = set()
+        done = self._spawn_overlap_done
         key = (self._generation, actor)
         if key in done:
             return False
@@ -18776,9 +17852,7 @@ class BattleRuntime(object):
         if ((position[0]-anchor[0])**2+(position[2]-anchor[2])**2 > 1.0):
             done.add(key)
             return False
-        retry = getattr(self, '_spawn_overlap_retry', None)
-        if retry is None:
-            self._spawn_overlap_retry = retry = {}
+        retry = self._spawn_overlap_retry
         if now < retry.get(key, 0.0):
             return False
         retry[key] = now + 1.0
@@ -18789,8 +17863,8 @@ class BattleRuntime(object):
         # there is no fictitious velocity or airborne engine traction.
         receipt = resolver(self._avatar.spaceID, self._vector(position), yaw, 0.0,
                            descriptor, now, kinetic_speed=cap, kinetic_commit=True,
-                           return_detail=True, spawn_overlap=True, travel_reach=0.0)
-        if not isinstance(receipt, dict) or receipt.get('status') not in ('clear', 'crushed'):
+                           spawn_overlap=True, travel_reach=0.0)
+        if receipt.get('status') not in ('clear', 'crushed'):
             return False
         if receipt.get('status') == 'clear':
             # Geometry and the first grounded pose may arrive after an empty
@@ -18805,9 +17879,9 @@ class BattleRuntime(object):
 
     def _prewarm_player_tree_registries(self, now):
         """Register countdown tree identities near authoritative humans."""
-        prewarm = getattr(
-            self._destructibles, 'prewarm_tree_registry', None)
-        if not callable(prewarm):
+        prewarm = (None if self._destructibles is None else
+            self._destructibles.prewarm_tree_registry)
+        if prewarm is None:
             return 0
         poses = []
         if self._worker_mode:
@@ -18840,7 +17914,7 @@ class BattleRuntime(object):
                     continue
                 poses.append((position, yaw, descriptor, state))
         else:
-            descriptor = getattr(self, '_local_descriptor', None)
+            descriptor = self._local_descriptor
             if descriptor is not None:
                 poses.append((tuple(self._local_position),
                               float(self._local_yaw), descriptor, None))
@@ -18855,8 +17929,7 @@ class BattleRuntime(object):
                 # One malformed or not-yet-streamed native item is local to
                 # this pose; keep warming the remaining human spawn areas.
                 continue
-            if (isinstance(detail, dict) and
-                    detail.get('status') == 'ready'):
+            if detail.get('status') == 'ready':
                 ready += 1
                 if state is not None:
                     self._clear_spawn_destructible_overlap(state, descriptor, position, yaw, now)
@@ -18909,7 +17982,7 @@ class BattleRuntime(object):
                     abs(roll) > GROUND_RAW_TILT_RADIANS):
                 continue
             cache_owner = (self._generation, (self._start_message or {}).get('round_id'))
-            if getattr(self, '_destructible_result_cache_owner', None) != cache_owner:
+            if self._destructible_result_cache_owner != cache_owner:
                 self._destructible_result_cache_owner = cache_owner
                 self._destructible_result_cache = collections.OrderedDict()
             result_cache = self._destructible_result_cache
@@ -18924,21 +17997,18 @@ class BattleRuntime(object):
                         resolved += 1
                 continue
             requested = set(token)
-            tree_classifier = getattr(
-                self._destructibles,
-                'trusted_tree_identity_status_1513', None)
+            tree_classifier = self._destructibles.trusted_tree_identity_status_1513
             trusted_trees = set()
             pending_tree_identity = set()
-            if callable(tree_classifier):
-                for identity in requested:
-                    if identity[2] is not None:
-                        continue
-                    identity_status = tree_classifier(
-                        self._avatar.spaceID, identity[0], identity[1])
-                    if identity_status == 'tree':
-                        trusted_trees.add(identity)
-                    elif identity_status == 'pending':
-                        pending_tree_identity.add(identity)
+            for identity in requested:
+                if identity[2] is not None:
+                    continue
+                identity_status = tree_classifier(
+                    self._avatar.spaceID, identity[0], identity[1])
+                if identity_status == 'tree':
+                    trusted_trees.add(identity)
+                elif identity_status == 'pending':
+                    pending_tree_identity.add(identity)
             world_status = 'trusted_visible'
             commit_statuses = []
             deferred = False
@@ -18949,13 +18019,7 @@ class BattleRuntime(object):
             # of any catalog item sharing the same sweep.  The worker never
             # calls its own tree presentation or re-runs tree geometry.
             if trusted_trees:
-                tree_committer = getattr(
-                    self._destructibles,
-                    'commit_trusted_tree_contacts_1513', None)
-                if not callable(tree_committer):
-                    raise RuntimeError(
-                        'worker tree contact publish boundary is unavailable')
-                committed = tree_committer(
+                committed = self._destructibles.commit_trusted_tree_contacts_1513(
                     self._avatar.spaceID,
                     tuple(sorted(trusted_trees, key=lambda row: (
                         row[0], row[1],
@@ -18963,12 +18027,9 @@ class BattleRuntime(object):
                     self._vector(position), yaw,
                     self._vector(end_position), end_yaw, speed,
                     now, publish=True)
-                committed_token = (
-                    self._destructible_contact_token(committed.get('token'))
-                    if isinstance(committed, dict) else None)
-                tree_commit_status = (
-                    committed.get('status')
-                    if isinstance(committed, dict) else 'invalid')
+                committed_token = self._destructible_contact_token(
+                    committed.get('token'))
+                tree_commit_status = committed.get('status')
                 if tree_commit_status == 'pending':
                     deferred = True
                 elif (tree_commit_status != 'crushed' or
@@ -19024,19 +18085,14 @@ class BattleRuntime(object):
                             motion_yaw=catalog_motion_yaw,
                             pitch=pitch, roll=roll))
                 proposed_token = self._destructible_contact_token(
-                    proposal.get('token')) \
-                    if isinstance(proposal, dict) else None
-                if (isinstance(proposal, dict) and
-                        proposal.get('token') is not None and
+                    proposal.get('token'))
+                if (proposal.get('token') is not None and
                         proposed_token is None):
                     raise RuntimeError(
                         'catalog proposal lost an exact identity')
                 catalog_token = set(proposed_token or ())
-                catalog_status = (
-                    proposal.get('status')
-                    if isinstance(proposal, dict) else 'invalid')
+                catalog_status = proposal.get('status')
                 catalog_pending = bool(
-                    isinstance(proposal, dict) and
                     proposal.get('_pending', catalog_status == 'pending'))
                 missing_catalog = requested_catalog - catalog_token
                 # A material-less wire whose exact type is still streaming may
@@ -19063,24 +18119,18 @@ class BattleRuntime(object):
                     committed = self._destructibles._catalog_motion_blocked(
                         self._avatar.spaceID, self._vector(position), yaw,
                         speed, descriptor, now, dt=dt,
-                        kinetic_speed=kinetic_speed, return_detail=True,
+                        kinetic_speed=kinetic_speed,
                         kinetic_commit=True, commit_enabled=True,
                         motion_yaw=catalog_motion_yaw,
                         pitch=pitch, roll=roll)
-                committed_token = (
-                    self._destructible_contact_token(
-                        committed.get('token'))
-                    if isinstance(committed, dict) else None)
-                catalog_commit_status = (
-                    committed.get('status')
-                    if isinstance(committed, dict) else 'invalid')
+                committed_token = self._destructible_contact_token(
+                    committed.get('token'))
+                catalog_commit_status = committed.get('status')
                 if (catalog_commit_status == 'pending' or
-                        (isinstance(committed, dict) and
-                         committed.get('_pending', False))):
+                        committed.get('_pending', False)):
                     deferred = True
                 else:
                     accepted = bool(
-                        isinstance(committed, dict) and
                         committed.get('status') in ('crushed', 'hard') and
                         committed_token is not None and
                         requested_catalog.issubset(set(committed_token)))
@@ -19130,104 +18180,66 @@ class BattleRuntime(object):
         """Observe fixed-control and A* debt without feeding either scheduler."""
         if not self._worker_mode or self._bots is None:
             return False
-        try:
-            sample_time_after = int(getattr(
-                self._bots, '_sample_time_us'))
-            sample_time_before = int(sample_time_before)
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            sample_time_after = sample_time_before = 0
-        advanced = max(0, sample_time_after - sample_time_before)
-        try:
-            control_steps = max(0, int(getattr(
-                self._bots, '_last_update_control_steps')))
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            control_steps = 1 if advanced > 0 else 0
-        try:
-            max_control_step = max(0.0, float(getattr(
-                self._bots, '_last_update_max_control_step')))
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            max_control_step = advanced / 1000000.0
-        if math.isnan(max_control_step) or math.isinf(max_control_step):
-            max_control_step = advanced / 1000000.0
-        debt = max(0.0, _number(getattr(
-            self._bots, '_accumulator', 0.0)))
+        bots = self._bots
+        advanced = max(0, bots._sample_time_us - sample_time_before)
+        control_steps = bots._last_update_control_steps
+        max_control_step = bots._last_update_max_control_step
+        debt = max(0.0, bots._accumulator)
         self._worker_probe_control_debt = debt
-        self._worker_probe_max_control_debt = max(
-            self._worker_probe_max_control_debt, debt)
         if advanced > 0:
             if control_steps <= 0:
                 control_steps = 1
             self._worker_probe_control_steps += control_steps
             self._worker_probe_max_control_step = max(
                 self._worker_probe_max_control_step, max_control_step)
-            control_seconds = max(0.0, _number(getattr(
-                self._bots, '_control_seconds', 0.0)))
-            if (control_steps > 1 or
-                    advanced / 1000000.0 > control_seconds + 1.0e-9):
-                self._worker_probe_catchup_callbacks += 1
+            control_seconds = bots._control_seconds
+            # Banked time reaches a control period only when the update
+            # yielded at its callback deadline or a catch-up continuation
+            # stopped at the end of the callback that yielded. Any other
+            # update that advances ends with less than one period banked.
             if debt + 1.0e-9 >= control_seconds > 0.0:
                 self._worker_probe_control_debt_callbacks += 1
-        navigator = getattr(self._bots, 'navigator', None)
-        searches = getattr(navigator, 'searches', None)
-        pending = len(searches) if isinstance(searches, dict) else 0
+        navigator = bots.navigator
+        pending = len(navigator.searches)
         self._worker_probe_astar_max_pending = max(
             self._worker_probe_astar_max_pending, pending)
-        if advanced > 0 and pending > 0:
-            try:
-                remaining = int(getattr(
-                    navigator, 'search_frame_budget'))
-            except (AttributeError, TypeError, ValueError, OverflowError):
-                remaining = None
-            if remaining is not None and remaining <= 0:
-                self._worker_probe_astar_budget_exhausted += 1
+        if advanced > 0 and pending > 0 and navigator.search_frame_budget <= 0:
+            self._worker_probe_astar_budget_exhausted += 1
         return advanced > 0
 
     def _worker_diagnostic_totals(self):
-        """Project only bounded non-negative Bot diagnostic integers."""
-        provider = getattr(self._bots, 'diagnostic_totals', None)
+        """Project the Bot runtime's own diagnostic integers."""
         try:
-            raw = provider() if callable(provider) else {}
+            raw = {} if self._bots is None else self._bots.diagnostic_totals()
         except Exception:
             raw = {}
-        result = {}
-        if isinstance(raw, dict):
-            for name in _WORKER_DIAGNOSTIC_FIELDS:
-                value = raw.get(name)
-                if (isinstance(value, bool) or
-                        not isinstance(value, _INTEGER_TYPES) or value < 0):
-                    continue
-                result[name] = int(value)
-        return result
+        return dict((name, raw[name])
+                    for name in _WORKER_DIAGNOSTIC_FIELDS if name in raw)
 
     def _worker_control_snapshot(self):
-        bots = self._bots
-        navigator = getattr(bots, 'navigator', None)
-        searches = getattr(navigator, 'searches', None)
-        pending = len(searches) if isinstance(searches, dict) else None
+        # The worker samples this before its Bot runtime exists and after
+        # cleanup; a started worker runtime always owns a navigator.
+        navigator = None if self._bots is None else self._bots.navigator
+        pending = None if navigator is None else len(navigator.searches)
 
-        def finite_attribute(owner, name):
-            if owner is None or not hasattr(owner, name):
+        def finite_attribute(name):
+            if navigator is None:
                 return None
-            value = _number(getattr(owner, name), float('nan'))
+            value = _number(getattr(navigator, name), float('nan'))
             return value if not math.isnan(value) and not math.isinf(
                 value) else None
 
         return {
             'control_steps': self._worker_probe_control_steps,
-            'catchup_callbacks': self._worker_probe_catchup_callbacks,
             'debt_callbacks': self._worker_probe_control_debt_callbacks,
             'max_control_step_ms': (
                 self._worker_probe_max_control_step * 1000.0),
             'control_debt_ms': self._worker_probe_control_debt * 1000.0,
-            'max_control_debt_ms': (
-                self._worker_probe_max_control_debt * 1000.0),
             'astar_pending': pending,
-            'astar_credit': finite_attribute(navigator, 'search_credit'),
-            'astar_budget_remaining': finite_attribute(
-                navigator, 'search_frame_budget'),
-            'astar_completed': finite_attribute(
-                navigator, 'search_completed'),
-            'astar_failed': finite_attribute(navigator, 'search_failed'),
+            'astar_credit': finite_attribute('search_credit'),
+            'astar_budget_remaining': finite_attribute('search_frame_budget'),
+            'astar_completed': finite_attribute('search_completed'),
+            'astar_failed': finite_attribute('search_failed'),
             'astar_budget_exhausted_callbacks': (
                 self._worker_probe_astar_budget_exhausted),
             'astar_max_pending': self._worker_probe_astar_max_pending,
@@ -19235,10 +18247,9 @@ class BattleRuntime(object):
 
     def _authority_worker_probe_sample(self):
         totals = None
-        provider = getattr(self._bots, 'probe_totals', None)
-        if callable(provider):
+        if self._bots is not None:
             try:
-                totals = provider()
+                totals = self._bots.probe_totals()
             except Exception:
                 totals = None
         probes = {}
@@ -19251,11 +18262,9 @@ class BattleRuntime(object):
                 except (TypeError, ValueError, OverflowError):
                     continue
         duration_totals = None
-        duration_provider = getattr(
-            self._bots, 'probe_duration_totals', None)
-        if callable(duration_provider):
+        if self._bots is not None:
             try:
-                duration_totals = duration_provider()
+                duration_totals = self._bots.probe_duration_totals()
             except Exception:
                 duration_totals = None
         probe_seconds = {}
@@ -19271,21 +18280,17 @@ class BattleRuntime(object):
                 except (TypeError, ValueError, OverflowError):
                     continue
         probe_timing = 'off'
-        timing_provider = getattr(self._bots, 'probe_timing_state', None)
-        if callable(timing_provider):
+        if self._bots is not None:
             try:
-                probe_timing = str(timing_provider())
+                probe_timing = str(self._bots.probe_timing_state())
             except Exception:
                 probe_timing = 'failed'
         diagnostic_totals = self._worker_diagnostic_totals()
         snapshot = self._last_snapshot or {}
-        frame_performance = {}
-        frame_provider = getattr(self._frame_diagnostics, 'snapshot', None)
-        if callable(frame_provider):
-            try:
-                frame_performance = frame_provider()
-            except Exception:
-                frame_performance = {}
+        try:
+            frame_performance = self._frame_diagnostics.snapshot()
+        except Exception:
+            frame_performance = {}
         return {
             'round_finished': self._battle_result is not None,
             'frame_callbacks': self._worker_frame_callbacks,
@@ -19328,98 +18333,6 @@ class BattleRuntime(object):
             if not record.get('tombstone') and not record.get('ready'):
                 return False
         return bool(self._records)
-
-    def _advance_authority_worker_probe(self):
-        """Advance the opt-in probe without making diagnostics authoritative."""
-        if self._worker_mode:
-            # Dedicated workers remain draw-disabled for the whole round. The
-            # legacy diagnostic intentionally toggles draw/window stages and
-            # must not alter this process' lifecycle.
-            return False
-        settings = (self._config or {}).get('authority_worker_probe') or {}
-        enabled = bool(isinstance(settings, dict) and
-                       settings.get('enabled', False))
-        checker = getattr(self._bots, 'is_authority', None)
-        authority = False
-        if callable(checker):
-            try:
-                authority = bool(checker())
-            except Exception:
-                authority = False
-        probe = self._worker_probe
-        if probe is not None:
-            if (probe.active and
-                    (not enabled or not self._battle_live or not authority)):
-                reason = ('authority_lost' if not authority else
-                          'probe_disabled' if not enabled else
-                          'battle_not_live')
-                probe.stop(reason)
-                return False
-            if not probe.active:
-                return False
-            try:
-                self._worker_probe_authority_callbacks += 1
-                probe.tick()
-            except Exception as error:
-                # A measurement must never terminate or alter the round.
-                try:
-                    probe.stop('probe_error')
-                except Exception:
-                    pass
-                write_probe_record({
-                    'schema': 1,
-                    'probe': 'authority_worker',
-                    'event': 'probe_error',
-                    'process_id': os.getpid(),
-                    'round_id': (self._start_message or {}).get('round_id'),
-                    'message': str(error),
-                })
-                return False
-            return True
-        if (self._worker_probe_attempted or not enabled or
-                not self._battle_live or not authority or
-                self._worker_probe_bot_count <= 0):
-            return False
-        self._worker_probe_attempted = True
-        try:
-            seconds = float(settings.get('stageSeconds', 15.0))
-            probe = AuthorityWorkerProbe(
-                self._runtime.bigworld,
-                self._authority_worker_probe_sample,
-                stage_seconds=seconds,
-                context={
-                    'process_id': os.getpid(),
-                    'round_id': (self._start_message or {}).get('round_id'),
-                    'map': (self._config or {}).get('map'),
-                    'player_id': getattr(self.client, 'player_id', None),
-            })
-            self._worker_probe = probe
-            if not probe.start():
-                return False
-            self._worker_probe_authority_callbacks += 1
-            probe.tick()
-            return True
-        except Exception as error:
-            try:
-                if probe is not None:
-                    probe.stop('start_failed')
-            except Exception:
-                pass
-            write_probe_record({
-                'schema': 1,
-                'probe': 'authority_worker',
-                'event': 'probe_error',
-                'process_id': os.getpid(),
-                'round_id': (self._start_message or {}).get('round_id'),
-                'message': str(error),
-            })
-            return False
-
-    def _stop_authority_worker_probe(self, reason):
-        probe = self._worker_probe
-        if probe is None or probe.finished:
-            return False
-        return probe.stop(reason)
 
     def _prewarm_critical_layout(self):
         """Build at most one ready vehicle's hit layout per countdown frame."""
@@ -19472,11 +18385,11 @@ class BattleRuntime(object):
             return
         if detailed_enabled():
             from .compat import sample_pending_battle_models
-            sample_pending_battle_models(getattr(self._runtime, 'compatibility', None))
+            sample_pending_battle_models(self._runtime.compatibility)
         if self._worker_mode:
             self._worker_frame_callbacks += 1
         diagnostics = self._frame_diagnostics
-        profiling = diagnostics is not None and diagnostics.enabled
+        profiling = diagnostics.enabled
         entry_wall = _PROFILE_CLOCK() if profiling else 0.0
         now = self._clock()
         frame_start = self._last_frame_time
@@ -19487,8 +18400,7 @@ class BattleRuntime(object):
             recorder = getattr(self.client, 'record_frame_interval', None)
             if callable(recorder):
                 recorder(rule_dt)
-        if ((self._worker_mode or self._worker_probe is not None) and
-                raw_dt > 0.1000001):
+        if self._worker_mode and raw_dt > 0.1000001:
             self._worker_probe_simulation_caps += 1
         # Never discard elapsed time. Rule clocks consume the complete wall
         # delta, and _drive_local consumes the same delta in stable <=100 ms
@@ -19521,22 +18433,17 @@ class BattleRuntime(object):
             trigger = None
             if self._projectiles is not None and len(self._projectiles):
                 trigger = 'projectiles'
-            elif self._bots is not None and getattr(
-                    self._bots, '_shot_lane_pending_pairs', 0):
+            elif self._bots._shot_lane_pending_pairs:
                 trigger = 'lane_queue'
             elif raw_dt > 0.1:
                 # Capture repeated motion/destruction stalls even before the
                 # first projectile or shot-lane request starts combat timing.
                 trigger = 'slow_frame'
             else:
-                # An opted-in process must capture ordinary driving/control
-                # even when no shot or preceding slow frame supplies a trigger.
+                # Capture ordinary driving/control even when no shot or
+                # preceding slow frame supplies a trigger.
                 trigger = 'profile_window'
             combat_diagnostic.begin_frame(frame_id, now, trigger)
-            if not self._worker_mode:
-                # The visible client has no Bot control tick to select its
-                # detailed helpers. Sample one complete render callback.
-                combat_diagnostic.begin_control()
             diagnostics.note_combat_captures(
                 combat_diagnostic.drain_completed())
         stages = {}
@@ -19603,49 +18510,43 @@ class BattleRuntime(object):
                 stages['drown'] = max(0.0, next_boundary - boundary)
                 boundary = next_boundary
             if (not self._battle_live and
-                    self._prebattle_deadline is not None and
-                    self._bots is not None):
-                prewarm = getattr(
-                    self._bots, 'prewarm_world_receipts', None)
-                if callable(prewarm):
-                    before_prewarm = None
-                    before_prewarm_durations = None
-                    probe_totals = getattr(self._bots, 'probe_totals', None)
-                    probe_duration_totals = getattr(
-                        self._bots, 'probe_duration_totals', None)
-                    try:
-                        if profiling and callable(probe_totals):
-                            before_prewarm = probe_totals()
-                        if profiling and callable(probe_duration_totals):
-                            before_prewarm_durations = \
-                                probe_duration_totals()
-                        prewarm(now)
-                        if profiling and before_prewarm is not None:
-                            after_prewarm = probe_totals()
-                            if (len(before_prewarm) >= len(PROBE_KINDS) and
-                                    len(after_prewarm) >= len(PROBE_KINDS)):
-                                for index, name in enumerate(PROBE_KINDS):
-                                    probes[name] += max(
-                                        0, int(after_prewarm[index]) -
-                                        int(before_prewarm[index]))
-                        if (profiling and
-                                before_prewarm_durations is not None):
-                            after_prewarm_durations = \
-                                probe_duration_totals()
-                            if (len(before_prewarm_durations) >=
-                                    len(PROBE_KINDS) and
-                                    len(after_prewarm_durations) >=
-                                    len(PROBE_KINDS)):
-                                for index, name in enumerate(PROBE_KINDS):
-                                    probe_durations[name] += max(
-                                        0.0,
-                                        float(after_prewarm_durations[index]) -
-                                        float(before_prewarm_durations[index]))
-                    except Exception:
-                        # Countdown prewarming is an optimisation.  A broken
-                        # callback must restore the unchanged live fail-closed
-                        # path, not prevent the battle from starting.
-                        pass
+                    self._prebattle_deadline is not None):
+                before_prewarm = None
+                before_prewarm_durations = None
+                probe_totals = self._bots.probe_totals
+                probe_duration_totals = self._bots.probe_duration_totals
+                try:
+                    if profiling:
+                        before_prewarm = probe_totals()
+                        before_prewarm_durations = \
+                            probe_duration_totals()
+                    self._bots.prewarm_world_receipts(now)
+                    if profiling and before_prewarm is not None:
+                        after_prewarm = probe_totals()
+                        if (len(before_prewarm) >= len(PROBE_KINDS) and
+                                len(after_prewarm) >= len(PROBE_KINDS)):
+                            for index, name in enumerate(PROBE_KINDS):
+                                probes[name] += max(
+                                    0, int(after_prewarm[index]) -
+                                    int(before_prewarm[index]))
+                    if (profiling and
+                            before_prewarm_durations is not None):
+                        after_prewarm_durations = \
+                            probe_duration_totals()
+                        if (len(before_prewarm_durations) >=
+                                len(PROBE_KINDS) and
+                                len(after_prewarm_durations) >=
+                                len(PROBE_KINDS)):
+                            for index, name in enumerate(PROBE_KINDS):
+                                probe_durations[name] += max(
+                                    0.0,
+                                    float(after_prewarm_durations[index]) -
+                                    float(before_prewarm_durations[index]))
+                except Exception:
+                    # Countdown prewarming is an optimisation.  A broken
+                    # callback must restore the unchanged live fail-closed
+                    # path, not prevent the battle from starting.
+                    pass
             if (self._destructibles is not None and
                     ((not self._battle_live and self._prebattle_deadline is not None) or
                      (self._worker_mode and self._battle_live))):
@@ -19733,43 +18634,37 @@ class BattleRuntime(object):
                 next_boundary = _PROFILE_CLOCK()
                 stages['outline'] = max(0.0, next_boundary - boundary)
                 boundary = next_boundary
-            if self._battle_live and self._bots is not None and not self._replay_mode:
+            if self._battle_live and not self._replay_mode:
                 if self._worker_mode:
                     self._worker_probe_authority_callbacks += 1
                 self._advance_artillery_arcs(now)
                 players = self._authority_players()
                 if self._worker_mode:
                     self._resolve_player_destructible_contacts(players, now)
-                probe_totals = getattr(self._bots, 'probe_totals', None)
-                probe_duration_totals = getattr(
-                    self._bots, 'probe_duration_totals', None)
+                probe_totals = self._bots.probe_totals
+                probe_duration_totals = self._bots.probe_duration_totals
                 before_probes = None
                 before_probe_durations = None
-                if profiling and callable(probe_totals):
+                if profiling:
                     try:
                         before_probes = probe_totals()
                     except Exception:
                         before_probes = None
-                if profiling and callable(probe_duration_totals):
                     try:
                         before_probe_durations = probe_duration_totals()
                     except Exception:
                         before_probe_durations = None
-                set_camera = getattr(
-                    self._bots, 'set_camera_position', None)
-                if callable(set_camera):
-                    # Keep worker slope/pose sampling independent of the
-                    # off-map carrier. Planning alone uses the validated
-                    # human snapshot below; it never changes this camera.
-                    set_camera(
-                        None if self._worker_mode else self._local_position)
+                # Keep worker slope/pose sampling independent of the
+                # off-map carrier. Planning alone uses the validated
+                # human snapshot below; it never changes this camera.
+                self._bots.set_camera_position(
+                    None if self._worker_mode else self._local_position)
                 if self._worker_mode:
                     # Keep unknown/dead participants in the planning roster;
                     # _authority_players intentionally omits unknown poses.
                     self._bots.set_planning_snapshot(
                         self._last_snapshot or {}, now, self._generation)
-                control_sample_before = getattr(
-                    self._bots, '_sample_time_us', None)
+                control_sample_before = self._bots._sample_time_us
                 # The worker's injected body sensor runs inside this update,
                 # once at the final pose after all catch-up slices.
                 from .destructibles_sensor import collision_preparation_scope_1513
@@ -19781,12 +18676,11 @@ class BattleRuntime(object):
                         control_sample_before)
                 after_probes = None
                 after_probe_durations = None
-                if profiling and callable(probe_totals):
+                if profiling:
                     try:
                         after_probes = probe_totals()
                     except Exception:
                         after_probes = None
-                if profiling and callable(probe_duration_totals):
                     try:
                         after_probe_durations = probe_duration_totals()
                     except Exception:
@@ -19818,12 +18712,8 @@ class BattleRuntime(object):
                 next_boundary = _PROFILE_CLOCK()
                 stages['bots_update'] = max(0.0, next_boundary - boundary)
                 boundary = next_boundary
-            if self._battle_live and self._bots is not None and not self._replay_mode:
-                presentation_states = getattr(
-                    self._bots, 'presentation_states', None)
-                if not callable(presentation_states):
-                    raise RuntimeError(
-                        'authority bot presentation boundary is unavailable')
+            if self._battle_live and not self._replay_mode:
+                presentation_states = self._bots.presentation_states
                 # Pull the accepted authority pose on every render callback,
                 # while BotRuntime advances only when its production fixed-
                 # control scheduler consumes elapsed time. RemoteVehicle's
@@ -19846,7 +18736,7 @@ class BattleRuntime(object):
                 next_boundary = _PROFILE_CLOCK()
                 stages['bot_present'] = max(0.0, next_boundary - boundary)
                 boundary = next_boundary
-            if self._battle_live and self._bots is not None and not self._replay_mode:
+            if self._battle_live and not self._replay_mode:
                 for outgoing in outgoing_messages:
                     is_bot_state = outgoing.get('type') == 'bot_state'
                     if is_bot_state:
@@ -19900,9 +18790,6 @@ class BattleRuntime(object):
             else:
                 offline_replay.record_local(self)
             self._worker_probe_bot_count = bot_count
-            self._run_optional_feature(
-                'authority worker probe',
-                self._advance_authority_worker_probe)
             if profiling:
                 next_boundary = _PROFILE_CLOCK()
                 stages['lock'] = max(0.0, next_boundary - boundary)
@@ -19922,26 +18809,21 @@ class BattleRuntime(object):
                 camera_velocity[2] * camera_velocity[2])
             pose_step = _distance_2d(pose_before, self._local_position)
             authority = False
-            is_authority = getattr(self._bots, 'is_authority', None)
-            if callable(is_authority):
+            probe_timing = 'off'
+            if self._bots is not None:
                 try:
-                    authority = bool(is_authority())
+                    authority = bool(self._bots.is_authority())
                 except Exception:
                     authority = False
-            probe_timing = 'off'
-            probe_timing_state = getattr(
-                self._bots, 'probe_timing_state', None)
-            if callable(probe_timing_state):
                 try:
-                    probe_timing = str(probe_timing_state())
+                    probe_timing = str(self._bots.probe_timing_state())
                 except Exception:
                     probe_timing = 'failed'
             emit_due = getattr(diagnostics, 'emit_due', None)
             if callable(emit_due) and emit_due():
-                load_report = getattr(self._bots, 'load_report', None)
-                if callable(load_report):
+                if self._bots is not None:
                     try:
-                        diagnostics.note_bot_load(load_report())
+                        diagnostics.note_bot_load(self._bots.load_report())
                     except Exception:
                         pass
                 try:
@@ -20085,11 +18967,8 @@ class BattleRuntime(object):
             matrix = getattr(vehicle, 'matrix', None)
             if matrix is None:
                 continue
-            if record.get('native_remote') or record.get('local'):
-                collisions = collide_vehicle_at_matrix(
-                    vehicle, matrix, start, end, self._runtime.math)
-            else:
-                collisions = vehicle.collideSegmentExt(start, end)
+            collisions = collide_vehicle_at_matrix(
+                vehicle, matrix, start, end, self._runtime.math)
             if any(float(hit.dist) + _SHOT_OCCLUSION_EPSILON < target_depth
                    for hit in (collisions or ())):
                 return True
@@ -20157,9 +19036,7 @@ class BattleRuntime(object):
                 reason = 'is not spotted'
             else:
                 vehicle = self._server_entity(engine_id)
-                if (vehicle is None or
-                        (not record.get('native_remote') and
-                         getattr(vehicle, 'bw_entity', None) is None)):
+                if vehicle is None:
                     reason = 'has no visual entity'
                 elif not vehicle.isAlive():
                     reason = 'is destroyed'
@@ -20185,19 +19062,11 @@ class BattleRuntime(object):
                         self._target_angular_radius(vehicle, distance))
             depth = None
             if angle <= deselection_angle:
-                if record.get('native_remote'):
-                    collisions = collide_vehicle_at_matrix(
-                        vehicle, vehicle.matrix, start, end,
-                        self._runtime.math)
-                    if collisions:
-                        depth = min(float(item.dist) for item in collisions)
-                else:
-                    collide = getattr(vehicle, 'collideSegmentExt', None)
-                    if callable(collide):
-                        collisions = collide(start, end)
-                        if collisions:
-                            depth = min(
-                                float(item.dist) for item in collisions)
+                collisions = collide_vehicle_at_matrix(
+                    vehicle, vehicle.matrix, start, end,
+                    self._runtime.math)
+                if collisions:
+                    depth = min(float(item.dist) for item in collisions)
             if depth is None:
                 if held:
                     held_reason = 'is not under the cursor'
@@ -20258,39 +19127,23 @@ class BattleRuntime(object):
         if chosen is None:
             return
         vehicle = self._remote_factory.get(chosen)
-        native_remote = bool(getattr(
-            vehicle, '_offlineNativeRemote', False))
-        visual_entity = vehicle if native_remote else getattr(
-            vehicle, 'bw_entity', None)
-        if vehicle is None or visual_entity is None:
+        if vehicle is None:
             raise RuntimeError('outlined remote vehicle has no visual entity')
-        color = 2 if int(vehicle.team) == int(self.client.team) else 1
-        if native_remote:
-            add_edge = getattr(vehicle, 'drawEdge', None)
-            if not callable(add_edge):
-                raise RuntimeError(
-                    '#1513 native Vehicle.drawEdge boundary is unavailable')
-        else:
-            add_edge = getattr(
-                self._runtime.bigworld, 'wgAddEdgeDetectEntity', None)
-            if not callable(add_edge):
-                raise RuntimeError(
-                    '#1513 edge-detect add boundary is unavailable')
+        add_edge = getattr(vehicle, 'drawEdge', None)
+        if not callable(add_edge):
+            raise RuntimeError(
+                '#1513 native Vehicle.drawEdge boundary is unavailable')
         # Record the owner before crossing the native boundary.  The optional
         # feature cleanup can then release a registration even when a later
         # step in this transaction fails.
         self._outlined_engine_id = chosen
-        self._outlined_entity = visual_entity
         self._outlined_vehicle = vehicle
         self._outlined_model = vehicle.model
-        if native_remote:
-            # Stock Highlighter owns the EdgeDrawer entry across
-            # CompoundAppearance refresh/deactivate.  A direct wgAdd call
-            # bypasses that owner and survives after the compound is retired.
-            add_edge(False)
-        else:
-            add_edge(visual_entity, color, 0, False)
-        self._report_edge('add id=%s colour=%d' % (chosen, color))
+        # Stock Highlighter owns the EdgeDrawer entry across
+        # CompoundAppearance refresh/deactivate.  A direct wgAdd call
+        # bypasses that owner and survives after the compound is retired.
+        add_edge(False)
+        self._report_edge('add id=%s' % chosen)
         set_candidate = getattr(
             self._runtime.compatibility, 'set_target_lock_candidate', None)
         if not callable(set_candidate):
@@ -20323,8 +19176,6 @@ class BattleRuntime(object):
         targeting pass must re-register it against the new compound.
         """
         vehicle = self._outlined_vehicle
-        if not bool(getattr(vehicle, '_offlineNativeRemote', False)):
-            return False
         highlighter = getattr(
             getattr(vehicle, 'appearance', None), 'highlighter', None)
         if highlighter is None or not hasattr(highlighter, 'enabled'):
@@ -20376,36 +19227,7 @@ class BattleRuntime(object):
                   else 0.5 * math.sqrt(length ** 2 + width ** 2))
         return math.degrees(math.atan2(radius, distance))
 
-    _CRUSH_REPORT_LIMIT = 80
-    _CRUSH_REPORT_SECONDS = 0.1
-    _CRUSH_DIAGNOSTICS = False
     _DESTRUCTIBLE_VERDICT_REPORT_LIMIT = 24
-    _BOT_CONTACT_PATHS = {
-        'clear': 'advance',
-        'crushed': 'advance',
-        'soft': 'soft_hold',
-        'cap_crushed': 'cap_hold',
-        'hard': 'brake',
-    }
-
-    def _report_destructible_contact(self, who, kinds, status, path,
-                                     before, after, now, extra=''):
-        """Name the item and the code path that changed a contact speed."""
-        if not self._CRUSH_DIAGNOSTICS:
-            return False
-        if not kinds or kinds == '-':
-            return False
-        if self._crush_reports >= self._CRUSH_REPORT_LIMIT:
-            return False
-        if now < self._next_crush_report.get(who, 0.0):
-            return False
-        self._next_crush_report[who] = now + self._CRUSH_REPORT_SECONDS
-        self._crush_reports += 1
-        sys.stdout.write(
-            '[Offline LAN 0.9.22] CRUSH who=%s kind=%s status=%s path=%s '
-            'v0=%.2f v1=%.2f%s\n' % (
-                who, kinds, status, path, float(before), float(after), extra))
-        return True
 
     def _report_destructible_verdict(self, stage, sequence, accepted,
                                      requested=None, actual=None,
@@ -20432,11 +19254,11 @@ class BattleRuntime(object):
         can capture a visual clipping report without suppressing stall logs.
         """
         if (not self._local_suspension_probe_trace or
-                now < getattr(self, '_next_local_prop_support_report', 0.0)):
+                now < self._next_local_prop_support_report):
             return False
         self._next_local_prop_support_report = now + 2.0
-        reader = getattr(self._destructibles, 'destroyed_vehicle_prop_at', None)
-        prop = reader(self._vector(position)) if callable(reader) else None
+        reader = (None if self._destructibles is None else self._destructibles.destroyed_vehicle_prop_at)
+        prop = reader(self._vector(position)) if reader is not None else None
         if prop is None:
             return False
         sys.stdout.write('[Offline LAN 0.9.22] LOCAL PROP SUPPORT %s\n' %
@@ -20473,7 +19295,7 @@ class BattleRuntime(object):
         now = self._clock()
         if not (stalled or contact_limited or losing_speed or idle_tilt):
             return self._report_local_prop_support(end, now)
-        if now < getattr(self, '_next_local_stall_report', 0.0):
+        if now < self._next_local_stall_report:
             return False
         self._next_local_stall_report = now + 2.0
         sys.stdout.write(
@@ -20500,11 +19322,11 @@ class BattleRuntime(object):
                     'spring_probes': self._local_suspension_probe_trace,
                 }))
             return True
-        trace = contact or getattr(self, '_local_world_collision_trace', None)
+        trace = contact or self._local_world_collision_trace
         if before is not None:
             physics = self._local_physics or {}
             context = {
-                'input': [getattr(self._sender, name, None)
+                'input': [(None if self._sender is None else getattr(self._sender, name))
                           for name in ('forward', 'turn', 'handbrake')],
                 'siege_state': getattr(entity, 'siegeState', None),
                 'siege_pending': self._local_siege_pending,
@@ -20533,8 +19355,8 @@ class BattleRuntime(object):
                     json.dumps(self._local_ground_plane)))
         if trace and trace.get('reason'):
             trace = dict(trace)
-            evidence = getattr(self._destructibles, 'static_contact_evidence', None)
-            if callable(evidence) and all(key in trace for key in (
+            evidence = (None if self._destructibles is None else self._destructibles.static_contact_evidence)
+            if evidence is not None and all(key in trace for key in (
                     'ray_start', 'hit', 'normal')):
                 try:
                     trace['material_probes'] = evidence(
@@ -20543,25 +19365,23 @@ class BattleRuntime(object):
                 except Exception as error:
                     # A diagnostic failure never changes motion or the native
                     # collision verdict that has already been applied.
-                    trace['material_probe_error'] = str(error)
-            native_evidence = getattr(
-                self._destructibles, 'native_contact_evidence', None)
-            if callable(native_evidence) and all(key in trace for key in (
+                    trace['material_probe_error'] = _error_text(error)
+            native_evidence = (None if self._destructibles is None else
+                self._destructibles.native_contact_evidence)
+            if native_evidence is not None and all(key in trace for key in (
                     'ray_start', 'ray_end', 'hit')):
                 try:
                     trace['native_contact_evidence'] = native_evidence(
                         self._avatar.spaceID, self._vector(trace['ray_start']),
                         self._vector(trace['ray_end']), self._vector(trace['hit']))
                 except Exception as error:
-                    trace['native_contact_evidence_error'] = str(error)
+                    trace['native_contact_evidence_error'] = _error_text(error)
             trace['motion_skip_flags'] = VEHICLE_SKIP_FLAGS
             trace['spring_columns'] = (
                 'x,z,minimum,maximum,direct,support,flat_maximum,layers,patch_local_offset')
             trace['spring_layer_columns'] = 'height,normal_y,verdict'
-            trace['spring_probes'] = getattr(
-                self, '_local_suspension_probe_trace', ())
-            trace['legacy_support'] = getattr(
-                self, '_local_legacy_support_sample', None)
+            trace['spring_probes'] = self._local_suspension_probe_trace
+            trace['legacy_support'] = self._local_legacy_support_sample
             sys.stdout.write('[Offline LAN 0.9.22] LOCAL HARD CONTACT %s\n' %
                              json.dumps(trace))
         else:
@@ -20588,7 +19408,7 @@ class BattleRuntime(object):
                       abs(self._local_vertical_speed))
             transition = (origin is not None and bool(origin['airborne']) !=
                           bool(self._local_airborne))
-            window = getattr(self, '_local_hydraulic_motion_window', None)
+            window = self._local_hydraulic_motion_window
             pending_transition = bool(window and window['transition_samples'])
             if moving <= 1.0e-8 and not transition and not pending_transition:
                 self._local_hydraulic_motion_window = None
@@ -20625,7 +19445,7 @@ class BattleRuntime(object):
             distance = _distance_2d(start, end)
             final = self._local_speed
             inputs = (self._local_drive_throttle, self._local_drive_turn,
-                      bool(getattr(self._sender, 'handbrake', False)))
+                      bool((False if self._sender is None else self._sender.handbrake)))
             if window.get('input') is not None and window['input'] != inputs:
                 window['input_changes'] += 1
             window['input'] = inputs
@@ -20649,7 +19469,7 @@ class BattleRuntime(object):
             )
             witness = None
             if transition:
-                support = getattr(self, '_local_legacy_support_sample', None)
+                support = self._local_legacy_support_sample
                 gap = None
                 if support is not None and isinstance(support[3], dict):
                     gap = float(end[1]) - float(support[3]['center_y'])
@@ -20687,7 +19507,7 @@ class BattleRuntime(object):
                 if previous is not None and previous['value'] >= value:
                     continue
                 if witness is None:
-                    support = getattr(self, '_local_legacy_support_sample', None)
+                    support = self._local_legacy_support_sample
                     witness = {
                         'time': now, 'dt': dt, 'start': tuple(start), 'end': tuple(end),
                         'speeds': [before, drive, horizontal, final],
@@ -20707,47 +19527,12 @@ class BattleRuntime(object):
             emit(window)
         except Exception as error:
             self._local_hydraulic_motion_window = None
-            if not getattr(self, '_local_hydraulic_motion_report_failed', False):
+            if not self._local_hydraulic_motion_report_failed:
                 self._local_hydraulic_motion_report_failed = True
                 try:
-                    sys.stdout.write('[Offline LAN 0.9.22] hydraulic motion report failed: %s\n' % error)
+                    sys.stdout.write('[Offline LAN 0.9.22] hydraulic motion report failed: %s\n' % _error_text(error))
                 except Exception:
                     pass
-
-    def _report_local_contact_tick(self, path, before, pitch, rise):
-        """Close the tick with the drive slope, the hull rise and the skips.
-
-        A crushed item must cost neither speed nor height, so the same line
-        carries the contact seam's answer and what the ground probes did.
-        """
-        if not self._CRUSH_DIAGNOSTICS:
-            return False
-        reader = getattr(
-            self._destructibles, 'take_ground_skip_count', None)
-        skips = int(_number(reader())) if callable(reader) else 0
-        kinds = self._local_motion_kinds
-        if kinds == '-' and skips:
-            kinds = 'ground'
-        if (path in (None, 'advance') and not skips and
-                self._local_motion_status != 'crushed'):
-            return False
-        return self._report_destructible_contact(
-            'local', kinds, self._local_motion_status, path or 'still',
-            before, self._local_speed, self._clock(),
-            ' pitch=%.3f dy=%+.3f skip=%d' % (
-                float(pitch), float(rise), int(skips)))
-
-    def _report_bot_destructible_contact(self, bot_id, status, before, after):
-        """Bot-side seam for the same contact-speed diagnostic."""
-        if not self._CRUSH_DIAGNOSTICS:
-            return False
-        if status == 'clear':
-            return False
-        return self._report_destructible_contact(
-            'bot:%s' % int(bot_id),
-            self._bot_motion_kinds.get(int(bot_id), '-'), status,
-            self._BOT_CONTACT_PATHS.get(status, status),
-            before, after, self._clock())
 
     _EDGE_REPORT_LIMIT = 24
     _TARGET_REPORT_LIMIT = 24
@@ -20869,14 +19654,11 @@ class BattleRuntime(object):
         Native Vehicles delegate to their stock Highlighter.  That component
         removes its EdgeDrawer entry from the old compound during
         CompoundAppearance.deactivate, before an asynchronous damaged-model
-        refresh replaces the compound.  Synthetic remotes have no stock
-        highlighter, so their exact entity/model identity remains guarded here.
+        refresh replaces the compound.
         """
-        entity = self._outlined_entity
         vehicle = self._outlined_vehicle
-        model = self._outlined_model
         engine_id = self._outlined_engine_id
-        if entity is None and engine_id is None:
+        if vehicle is None and engine_id is None:
             return True
         set_candidate = getattr(
             self._runtime.compatibility, 'set_target_lock_candidate', None)
@@ -20885,55 +19667,31 @@ class BattleRuntime(object):
                 '#1513 target-lock candidate boundary is unavailable')
         set_candidate(None)
         self._publish_cursor_focus(None)
-        if entity is None:
+        if vehicle is None:
             raise RuntimeError(
                 'outlined vehicle %s lost its entity before edge removal' %
                 engine_id)
-        native_remote = bool(getattr(
-            vehicle, '_offlineNativeRemote', False))
-        visual_entity = (vehicle if native_remote else getattr(
-            vehicle, 'bw_entity', None))
-        if vehicle is None or visual_entity is not entity:
+        highlighter = getattr(
+            getattr(vehicle, 'appearance', None), 'highlighter', None)
+        if highlighter is None or not hasattr(highlighter, 'enabled'):
             raise RuntimeError(
-                'outlined vehicle %s changed its entity before edge removal' %
-                engine_id)
-        if native_remote:
-            highlighter = getattr(
-                getattr(vehicle, 'appearance', None), 'highlighter', None)
-            if highlighter is None or not hasattr(highlighter, 'enabled'):
+                '#1513 native Vehicle highlighter boundary is unavailable')
+        remove_edge = getattr(vehicle, 'removeEdge', None)
+        if not callable(remove_edge):
+            raise RuntimeError(
+                '#1513 native Vehicle.removeEdge boundary is unavailable')
+        # highlight(False) always crosses wgDelEdgeDetectEntity, even when
+        # the Highlighter is already OFF.  Only its enabled state is proof
+        # that this owner still has an edge to remove.  A refresh that
+        # already deactivated the old compound therefore needs no second
+        # native delete against a detached or replacement model.
+        if bool(highlighter.enabled):
+            if getattr(vehicle, 'model', None) is None:
                 raise RuntimeError(
-                    '#1513 native Vehicle highlighter boundary is '
-                    'unavailable')
-            remove_edge = getattr(vehicle, 'removeEdge', None)
-            if not callable(remove_edge):
-                raise RuntimeError(
-                    '#1513 native Vehicle.removeEdge boundary is unavailable')
-            # highlight(False) always crosses wgDelEdgeDetectEntity, even
-            # when the Highlighter is already OFF.  Only its enabled state is
-            # proof that this owner still has an edge to remove.  A refresh
-            # that already deactivated the old compound therefore needs no
-            # second native delete against a detached or replacement model.
-            if bool(highlighter.enabled):
-                if getattr(entity, 'model', None) is None:
-                    raise RuntimeError(
-                        'outlined vehicle %s lost its model before edge '
-                        'removal' % engine_id)
-                remove_edge(False)
-        else:
-            if (model is None or
-                    getattr(vehicle, 'model', None) is not model or
-                    getattr(entity, 'model', None) is None):
-                raise RuntimeError(
-                    'outlined vehicle %s changed its compound before edge '
+                    'outlined vehicle %s lost its model before edge '
                     'removal' % engine_id)
-            remove_edge = getattr(
-                self._runtime.bigworld, 'wgDelEdgeDetectEntity', None)
-            if not callable(remove_edge):
-                raise RuntimeError(
-                    '#1513 edge-detect remove boundary is unavailable')
-            remove_edge(entity)
+            remove_edge(False)
         self._outlined_engine_id = None
-        self._outlined_entity = None
         self._outlined_vehicle = None
         self._outlined_model = None
         if engine_id is not None:
@@ -20947,11 +19705,84 @@ class BattleRuntime(object):
             self._clear_target_outline()
         except Exception:
             # Keep the exact owner fields for round teardown diagnostics.  A
-            # native Vehicle's Highlighter remains the final lifecycle owner;
-            # a synthetic compound cannot be guessed after identity changes.
+            # native Vehicle's Highlighter remains the final lifecycle owner.
             pass
         self._outline_blocked = True
         return True
+
+    @staticmethod
+    def _spot_seconds(value):
+        """Return (None, seconds), or (reason, None) for a bad memory time."""
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return 'unreadable', None
+        if math.isnan(seconds) or math.isinf(seconds):
+            return 'not finite', None
+        if seconds < 0.0 or seconds > spotting.MAX_SPOT_MEMORY_SECONDS:
+            return 'out of range', None
+        return None, seconds
+
+    @classmethod
+    def _contact_spot_time(cls, contact):
+        """Return (None, time_left), or (reason, None) for a bad time."""
+        reason, time_left = cls._spot_seconds(contact.get('time_left'))
+        if (reason is None and
+                bool(contact.get('visible')) != (time_left > 0.0)):
+            return 'inconsistent with visible', None
+        return reason, time_left
+
+    @staticmethod
+    def _wire_int(value):
+        """Return (None, value), or ('unreadable', None) for a bad integer."""
+        try:
+            return None, int(value)
+        except (TypeError, ValueError, OverflowError):
+            return 'unreadable', None
+
+    def _report_skipped_observation(self, source, subject, field, reason,
+                                    values, rows):
+        """Log the first skip for each kind of row, field and reason.
+
+        ``values`` holds (name, wire value) pairs for the log; ``rows`` names
+        the kind of row or contact that was skipped.
+        """
+        key = (source, rows, field, reason)
+        if key in self._skipped_observation_reasons:
+            return False
+        self._skipped_observation_reasons.add(key)
+        detail = ', '.join(
+            '%s=%s' % (name, ' '.join(repr(value).split())[:40])
+            for name, value in values)
+        sys.stdout.write(
+            '[Offline LAN 0.9.22] %s skipped %s: its %s is %s (%s); later %s '
+            'skipped for this reason are not logged this round\n' % (
+                source, subject, field, reason, detail, rows))
+        return True
+
+    def _radio_recipient_time(self, recipients, local_id, kind, target_id):
+        """Return the local player's radio time; skip a bad recipient row."""
+        time_left = 0.0
+        for row in recipients:
+            if row.get('kind') != 'human':
+                continue
+            reason, recipient_id = self._wire_int(row.get('id', 0))
+            field, values = 'id', (('id', row.get('id')),)
+            if reason is None:
+                if recipient_id != local_id:
+                    continue
+                reason, seconds = self._spot_seconds(row.get('time_left', 0.0))
+                field = 'spot memory time'
+                values = (('time_left', row.get('time_left')),)
+            if reason is not None:
+                self._report_skipped_observation(
+                    'team observation',
+                    'a radio recipient row of the contact for %s %d' % (
+                        kind, target_id),
+                    field, reason, values, 'radio recipient rows')
+                continue
+            time_left = max(time_left, seconds)
+        return time_left
 
     def _apply_team_observation(self, message, now):
         """Apply server-validated team radio spotting to presentation.
@@ -20959,7 +19790,10 @@ class BattleRuntime(object):
         The hidden worker performs native LOS for both bot and player
         observers; the server validates and relays one canonical team view
         here.  The worker owns the relative visibility clock, while the local
-        565 m presentation AOI remains stock client behaviour.
+        565 m presentation AOI remains stock client behaviour.  A radio row
+        or contact with a bad id, observing team or spot memory time is
+        skipped like a contact without radio recipients; the rest of the
+        snapshot still applies.
         """
         if message.get('type') != 'bot_observation' or self.client is None:
             return False
@@ -20967,43 +19801,67 @@ class BattleRuntime(object):
         now = float(now)
         deadlines = {}
         local_id = int(self.client.player_id)
+        skip = self._report_skipped_observation
         self._radio_ally_contacts = set()
         for row in message.get('radio_links') or ():
-            if row.get('kind') == 'human' and int(row.get('id', 0)) == local_id:
-                self._radio_ally_contacts.update(
+            if row.get('kind') != 'human':
+                continue
+            reason, row_id = self._wire_int(row.get('id', 0))
+            if reason is not None:
+                skip('team observation', 'a radio link row', 'id', reason,
+                     (('id', row.get('id')),), 'radio link rows')
+                continue
+            if row_id != local_id:
+                continue
+            for ally in row.get('allies') or ():
+                reason, ally_id = self._wire_int(ally.get('id', 0))
+                if reason is not None:
+                    skip('team observation',
+                         'an ally row of the radio link for player %d' %
+                         local_id, 'id', reason, (('id', ally.get('id')),),
+                         'ally rows')
+                    continue
+                self._radio_ally_contacts.add(
                     ('player' if ally.get('kind') == 'human' else 'bot',
-                     int(ally.get('id', 0))) for ally in row.get('allies') or ())
+                     ally_id))
         local_record = self._records.get('player:%s' % local_id) or {}
         spectating = not (local_record.get('state') or {}).get('alive', True)
         for contact in message.get('contacts') or ():
-            if (not isinstance(contact, dict) or
-                    int(contact.get('observing_team', 0)) != local_team):
+            if not isinstance(contact, dict):
+                continue
+            reason, observing_team = self._wire_int(
+                contact.get('observing_team', 0))
+            if reason is not None:
+                skip('team observation', 'a contact', 'observing team',
+                     reason, (('observing_team',
+                               contact.get('observing_team')),), 'contacts')
+                continue
+            if observing_team != local_team:
                 continue
             kind = contact.get('target_kind')
             record_kind = 'player' if kind == 'human' else kind
             if record_kind not in ('player', 'bot'):
                 continue
-            try:
-                target_id = int(contact.get('target_id'))
-            except (TypeError, ValueError):
+            reason, target_id = self._wire_int(contact.get('target_id'))
+            if reason is not None:
+                skip('team observation', 'a contact', 'target id', reason,
+                     (('target_id', contact.get('target_id')),), 'contacts')
                 continue
-            try:
-                time_left = float(contact.get('time_left'))
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError('team spot memory time is invalid')
-            if (math.isnan(time_left) or math.isinf(time_left) or
-                    time_left < 0.0 or
-                    time_left > spotting.MAX_SPOT_MEMORY_SECONDS or
-                    bool(contact.get('visible')) != (time_left > 0.0)):
-                raise ValueError('team spot memory time is invalid')
+            reason, time_left = self._contact_spot_time(contact)
+            if reason is not None:
+                skip('team observation',
+                     'the contact for %s %d' % (record_kind, target_id),
+                     'spot memory time', reason,
+                     (('time_left', contact.get('time_left')),
+                      ('visible', bool(contact.get('visible')))), 'contacts')
+                continue
             if not spectating:
-                if 'radio_recipients' in contact:
-                    time_left = max([float(row.get('time_left', 0.0))
-                        for row in contact['radio_recipients']
-                        if row.get('kind') == 'human' and
-                        int(row.get('id', 0)) == local_id] or [0.0])
-                elif local_id not in contact.get('visible_by_player_ids', ()):
-                    time_left = 0.0
+                recipients = contact.get('radio_recipients')
+                if not isinstance(recipients, list):
+                    # The server relays every contact with its recipients.
+                    continue
+                time_left = self._radio_recipient_time(
+                    recipients, local_id, record_kind, target_id)
             deadlines[(record_kind, target_id)] = now + time_left
 
         # This is a complete worker-owned relative snapshot.  Replace its
@@ -21042,19 +19900,41 @@ class BattleRuntime(object):
         return changed
 
     def _observe_local_vehicle(self, message, now):
-        """Feed authority visibility into the native #1513 Sixth Sense HUD."""
+        """Feed authority visibility into the native #1513 Sixth Sense HUD.
+
+        A contact with a bad target id or observing team is skipped.
+        """
         if (self._sixth_sense is None or
                 message.get('type') != 'bot_observation'):
             return False
         local_id = int(self.client.player_id)
         local_team = int(self.client.team)
-        visible = any(
-            contact.get('target_kind') == 'human' and
-            int(contact.get('target_id', -1)) == local_id and
-            int(contact.get('observing_team', 0)) != local_team and
-            bool(contact.get('fresh'))
-            for contact in (message.get('contacts') or ())
-            if isinstance(contact, dict))
+        visible = False
+        for contact in message.get('contacts') or ():
+            if (not isinstance(contact, dict) or
+                    contact.get('target_kind') != 'human'):
+                continue
+            reason, target_id = self._wire_int(contact.get('target_id', -1))
+            if reason is not None:
+                self._report_skipped_observation(
+                    'Sixth Sense observation', 'a contact', 'target id',
+                    reason, (('target_id', contact.get('target_id')),),
+                    'contacts')
+                continue
+            if target_id != local_id:
+                continue
+            reason, observing_team = self._wire_int(
+                contact.get('observing_team', 0))
+            if reason is not None:
+                self._report_skipped_observation(
+                    'Sixth Sense observation',
+                    'the contact for player %d' % local_id, 'observing team',
+                    reason, (('observing_team',
+                              contact.get('observing_team')),), 'contacts')
+                continue
+            if observing_team != local_team and bool(contact.get('fresh')):
+                visible = True
+                break
         self._sixth_sense.observe(visible, now)
         return visible
 
@@ -21089,8 +19969,8 @@ class BattleRuntime(object):
         ready = getattr(self.client, 'send_battle_ready', None)
         if not callable(ready):
             return False
-        bases = getattr(self._spawn_planner, 'capture_bases',
-                        getattr(self._spawn_planner, 'bases', None))
+        bases = (None if self._spawn_planner is None else
+                 self._spawn_planner.capture_bases)
         if not ready(bases):
             raise RuntimeError('LAN server did not accept battle readiness')
         self._ready_sent = True
@@ -21176,7 +20056,7 @@ class BattleRuntime(object):
 
     def _ground_pitch(self, position, yaw, descriptor=None):
         """Publish the settled support pose; otherwise sample continuous terrain."""
-        support = getattr(self, '_local_legacy_support_sample', None)
+        support = self._local_legacy_support_sample
         if support is not None and support[:3] == (position[0], position[2], yaw):
             plane = support[3]
             if plane is not None:
@@ -21276,7 +20156,7 @@ class BattleRuntime(object):
         try:
             from gui.mods.offline_lan_0922.tree_diagnostics import (
                 TreeContactDiagnostics)
-            observer = getattr(self, '_local_tree_diagnostics', None)
+            observer = self._local_tree_diagnostics
             if observer is None:
                 observer = TreeContactDiagnostics()
                 self._local_tree_diagnostics = observer
@@ -21286,8 +20166,8 @@ class BattleRuntime(object):
                 self._avatar.spaceID, start, end, yaw, speed, dt,
                 now, detail, stage)
             if payload is not None:
-                bbox_reader = getattr(self._destructibles, '_vehicle_hull_bbox', None)
-                bbox = (bbox_reader(descriptor) if callable(bbox_reader) and
+                bbox_reader = (None if self._destructibles is None else self._destructibles._vehicle_hull_bbox)
+                bbox = (bbox_reader(descriptor) if bbox_reader is not None and
                         descriptor is not None else None)
                 payload['hull_bbox'] = (tuple(tuple(float(corner[index])
                     for index in range(3)) for corner in bbox[:2])
@@ -21299,11 +20179,11 @@ class BattleRuntime(object):
                                  json.dumps(payload))
         except Exception as error:
             # Evidence collection cannot change the already-decided contact.
-            if not getattr(self, '_local_tree_diagnostic_error', False):
+            if not self._local_tree_diagnostic_error:
                 self._local_tree_diagnostic_error = True
                 try:
                     sys.stdout.write('[Offline LAN 0.9.22] LOCAL TREE '
-                                     'diagnostic_error=%s\n' % error)
+                                     'diagnostic_error=%s\n' % _error_text(error))
                 except Exception:
                     pass
 
@@ -21315,10 +20195,7 @@ class BattleRuntime(object):
             'status': 'clear', 'token': None, 'accepted_now': False,
             'kinds': '-', 'requires_commit': False,
         }
-        proposer = getattr(
-            self._destructibles, '_tree_motion_proposal', None)
-        if not callable(proposer):
-            # Narrow injected adapters do not model native falling columns.
+        if self._destructibles is None:
             return clear
         geometry = {}
         if vehicle_physics.track_pivot_from_poses(
@@ -21328,14 +20205,10 @@ class BattleRuntime(object):
             # through the pure tree geometry; vectors belong to native calls.
             geometry['geometry_positions'] = (
                 tuple(start_position), tuple(end_position))
-        detail = proposer(
+        detail = self._destructibles._tree_motion_proposal(
             self._avatar.spaceID, self._vector(start_position),
             float(start_yaw), self._vector(end_position), float(end_yaw),
             float(speed), descriptor, now, dt=float(dt), **geometry)
-        if not isinstance(detail, dict):
-            # Keep legacy test seams inert.  The packaged sensor always
-            # returns the typed dictionary validated below.
-            return clear
         status = detail.get('status')
         if status not in ('clear', 'crushed', 'hard', 'pending'):
             raise RuntimeError('tree motion proposal returned invalid status')
@@ -21370,12 +20243,6 @@ class BattleRuntime(object):
             self, catalog_detail, tree_detail):
         """Merge catalog and tree identities without losing commit ownership."""
         def component(detail, name):
-            if not isinstance(detail, dict):
-                detail = {
-                    'status': 'clear', 'token': None,
-                    'accepted_now': False, 'kinds': '-',
-                    'requires_commit': False,
-                }
             status = detail.get('status')
             if status not in (
                     'clear', 'crushed', 'soft', 'hard', 'approach',
@@ -21439,25 +20306,20 @@ class BattleRuntime(object):
         tree_token = self._destructible_contact_token(
             detail.get('_tree_token')) if detail.get('_tree_token') else None
         if tree_token is not None:
-            committer = getattr(
-                self._destructibles, 'commit_local_tree_prediction', None)
-            if not callable(committer):
+            if self._destructibles is None:
                 raise RuntimeError(
                     'local tree prediction boundary is unavailable')
-            committed = committer(
+            committed = self._destructibles.commit_local_tree_prediction(
                 self._avatar.spaceID, tree_token,
                 self._vector(start_position), float(start_yaw),
                 self._vector(end_position), float(end_yaw), float(speed),
                 descriptor, now, dt=float(dt), publish=False)
-            committed_token = (
-                self._destructible_contact_token(committed.get('token'))
-                if isinstance(committed, dict) else None)
-            if (isinstance(committed, dict) and
-                    committed.get('status') == 'pending'):
+            committed_token = self._destructible_contact_token(
+                committed.get('token'))
+            if committed.get('status') == 'pending':
                 self._local_motion_status = 'pending'
                 return False
-            if (not isinstance(committed, dict) or
-                    committed.get('status') != 'crushed' or
+            if (committed.get('status') != 'crushed' or
                     committed_token is None or
                     set(tree_token) != set(committed_token)):
                 self._local_motion_status = 'hard'
@@ -21466,30 +20328,22 @@ class BattleRuntime(object):
         catalog_token = self._destructible_contact_token(
             detail.get('_catalog_token')) \
             if detail.get('_catalog_token') else None
-        if catalog_token is not None:
-            committer = getattr(
-                self._destructibles, 'commit_local_prediction', None)
-            predictor = getattr(
-                self._destructibles, 'begin_local_prediction', None)
-            if callable(committer):
-                committed = committer(
-                    self._avatar.spaceID, catalog_token,
-                    self._vector(start_position), float(start_yaw),
-                    float(speed if catalog_speed is None else
-                          catalog_speed))
-                if not committed:
-                    self._local_motion_status = 'hard'
-                    return False
-            elif callable(predictor):
-                predictor(catalog_token)
+        if catalog_token is not None and self._destructibles is not None:
+            committed = self._destructibles.commit_local_prediction(
+                self._avatar.spaceID, catalog_token,
+                self._vector(start_position), float(start_yaw),
+                float(speed if catalog_speed is None else
+                      catalog_speed))
+            if not committed:
+                self._local_motion_status = 'hard'
+                return False
         return True
 
     def _commit_local_tree_contact(
             self, tree_detail, start_position, start_yaw,
             end_position, end_yaw, descriptor, speed, now, dt):
         """Commit one proved tree component independently of catalog state."""
-        if (not isinstance(tree_detail, dict) or
-                tree_detail.get('status') != 'crushed' or
+        if (tree_detail.get('status') != 'crushed' or
                 not bool(tree_detail.get('requires_commit', False))):
             return None
         tree_token = self._destructible_contact_token(
@@ -21516,8 +20370,7 @@ class BattleRuntime(object):
     def _consumed_local_tree_detail(tree_detail, tree_contact):
         """Remove an independently committed tree token from later merging."""
         if (not isinstance(tree_contact, dict) and
-                (not isinstance(tree_detail, dict) or
-                 bool(tree_detail.get('requires_commit', False)))):
+                bool(tree_detail.get('requires_commit', False))):
             return tree_detail
         return {
             'status': str(tree_detail.get('status', 'clear')),
@@ -21531,8 +20384,8 @@ class BattleRuntime(object):
 
     def _send_pending_local_destructible_contacts(self):
         """Flush queued contacts once without turning backpressure into wall."""
-        sender = getattr(self._sender, 'send_current', None)
-        if callable(sender) and sender():
+        sender = (None if self._sender is None else self._sender.send_current)
+        if sender is not None and sender():
             self._local_input_sent_during_drive = True
         # Contacts stay in the reliable input ledger until worker resolution.
         return True
@@ -21569,30 +20422,13 @@ class BattleRuntime(object):
         }
         if self._destructibles is None:
             return clear
-        bbox_reader = getattr(
-            self._destructibles, '_vehicle_body_bbox', None)
-        if not callable(bbox_reader):
-            bbox_reader = getattr(
-                self._destructibles, '_vehicle_hull_bbox', None)
-        if not callable(bbox_reader):
-            # Production always has the pinned typed sensor.  Preserve the old
-            # no-rotation behavior for narrow injected adapters which predate
-            # this seam rather than inventing a hull shape for them.
-            return clear
-        bbox = bbox_reader(descriptor)
+        bbox = self._destructibles._vehicle_body_bbox(descriptor)
         if bbox is None:
-            return clear
-        if not isinstance(bbox, (list, tuple)) or len(bbox) < 2:
-            # Narrow test/extension adapters may expose a dynamic attribute in
-            # place of the pinned sensor function.  It is not hull evidence.
             return clear
         posed_bbox = _destructible_posed_bbox(bbox, pitch, roll)
         resolver_name = ('_catalog_motion_blocked' if commit_enabled else
                          '_catalog_motion_proposal')
-        resolver = getattr(self._destructibles, resolver_name, None)
-        if not callable(resolver):
-            raise RuntimeError(
-                'destructible pose-sweep resolver is unavailable')
+        resolver = getattr(self._destructibles, resolver_name)
 
         start = tuple(float(value) for value in start_position[:3])
         end = tuple(float(value) for value in end_position[:3])
@@ -21679,6 +20515,10 @@ class BattleRuntime(object):
             slice_yaw = float(start_yaw) + yaw_delta * middle
             interval_bbox = _destructible_rotation_interval_bbox(
                 posed_bbox, abs(yaw_delta) * 0.5 / float(steps), pivot_offset)
+            if interval_bbox is None:
+                # An unproved swept envelope blocks this pose like a hard body.
+                saw_hard = True
+                break
             if pivot_offset:
                 # The interval box encloses the whole arc around the held
                 # track, in the exact midpoint chassis frame.
@@ -21703,7 +20543,6 @@ class BattleRuntime(object):
                     self._avatar.spaceID, self._vector(slice_start),
                     slice_yaw, impact_speed, sweep_descriptor, now,
                     dt=slice_dt, kinetic_speed=rotation_kinetic_speed,
-                    return_detail=True,
                     kinetic_commit=True, commit_enabled=True,
                     motion_yaw=motion_yaw,
                     travel_reach=move_distance)
@@ -21714,13 +20553,6 @@ class BattleRuntime(object):
                     dt=slice_dt, kinetic_speed=rotation_kinetic_speed,
                     motion_yaw=motion_yaw,
                     travel_reach=move_distance)
-            if isinstance(detail, bool):
-                detail = {'status': 'hard' if detail else 'clear'}
-            elif isinstance(detail, str):
-                detail = {'status': detail}
-            if not isinstance(detail, dict):
-                raise RuntimeError(
-                    'destructible pose-sweep detail is unavailable')
             status = detail.get('status')
             if status not in (
                     'clear', 'crushed', 'soft', 'hard', 'approach',
@@ -21772,14 +20604,14 @@ class BattleRuntime(object):
 
     def _turret_motion_is_clear(self, start_pose, end_pose, descriptor):
         """Use the room's published turret geometry for every moving hull."""
-        obstacles = getattr(self, '_detached_turret_obstacles', None)
+        obstacles = self._detached_turret_obstacles
         if obstacles is None:
             return True
         return not obstacles.sweep_blocks(
             start_pose, end_pose, descriptor, self._turret_server_time_ms())
 
     def _turret_navigation_hulls(self):
-        obstacles = getattr(self, '_detached_turret_obstacles', None)
+        obstacles = self._detached_turret_obstacles
         if obstacles is None:
             return ()
         return obstacles.navigation_hulls(self._turret_server_time_ms())
@@ -21799,7 +20631,7 @@ class BattleRuntime(object):
         if self.client is not None:
             pose['actor_key'] = 'player:%d' % self.client.player_id
         body = self._local_siege_body_matrix
-        obstacles = getattr(self, '_detached_turret_obstacles', None)
+        obstacles = self._detached_turret_obstacles
         if (obstacles is None or
                 body is None or
                 getattr(self._local_pose_matrix, 'a', None) is not body or
@@ -21827,7 +20659,7 @@ class BattleRuntime(object):
     def _turret_pose_is_clear(
             self, start, start_yaw, end, end_yaw, descriptor,
             pitch=0.0, roll=0.0):
-        if getattr(self, '_detached_turret_obstacles', None) is None:
+        if self._detached_turret_obstacles is None:
             return True
         before = self._local_turret_pose(start, start_yaw, pitch, roll)
         after = self._local_turret_pose(end, end_yaw, pitch, roll)
@@ -21949,7 +20781,7 @@ class BattleRuntime(object):
         reaction_params['rotSpd'] *= critical_damage.stat_factor(entity, 'traverse')
         wanted, torque = vehicle_physics.contact_traverse(
             reaction_params, own['shape'][0], self._local_speed, turn, dt,
-            getattr(self, '_local_drive_throttle', 0.0), self._local_pitch)
+            self._local_drive_throttle, self._local_pitch)
         own.update(traverse_speed=wanted, traverse_torque=torque)
         for other in others:
             if (not other.get('shape') or not other.get('mass') or
@@ -21998,8 +20830,8 @@ class BattleRuntime(object):
         key = None if normal_length <= 1.0e-9 else (
             held_peer.get('id') if held_peer is not None else 'world',
             normal[0]/normal_length, normal[2]/normal_length)
-        previous_key = getattr(self, '_local_reaction_key', None)
-        previous_rate = getattr(self, '_local_reaction_rate', 0.0)
+        previous_key = self._local_reaction_key
+        previous_rate = self._local_reaction_rate
         if (key is None or previous_key is None or key[0] != previous_key[0] or
                 key[1]*previous_key[1]+key[2]*previous_key[2] < 0.999):
             previous_rate = 0.0
@@ -22008,7 +20840,7 @@ class BattleRuntime(object):
         candidate = vehicle_physics.fixed_contact_turn(
             reaction_params, self._collision_shape(entity.typeDescriptor),
             position, yaw, turn, self._local_speed,
-            getattr(self, '_local_drive_throttle', 0.0), dt,
+            self._local_drive_throttle, dt,
             trace['hit'], trace['normal'], previous_rate,
             bounds=world_collision._vehicle_motion_bounds(entity.typeDescriptor),
             slope_pitch=self._local_pitch)
@@ -22075,7 +20907,7 @@ class BattleRuntime(object):
         if clear:
             self._local_contact_reaction_paid = True
         now = self._clock()
-        if now >= getattr(self, '_contact_steer_log_time', 0.0):
+        if now >= self._contact_steer_log_time:
             self._contact_steer_log_time = now+2.0
             sys.stdout.write('[Offline LAN 0.9.22] CONTACT_STEER fixed '
                 'clear=%s source=%s mass=%.3f powerW=%.3f torque=%.3f '
@@ -22105,12 +20937,16 @@ class BattleRuntime(object):
         occupied front and rear halves.  ``commit_enabled=False`` makes this a
         read-only recast through the ordinary broken-skin filter, preserving
         both backing walls and damaged-model materials.
+
+        With destructible interactions disabled for the round there is no
+        replacement BSP, but a static recast (wreck turn, pivot or travel)
+        still runs; every destructible then stays solid.
         """
-        active_reader = getattr(
-            self._destructibles, 'native_replacement_bsp_active', None)
+        from gui.mods.offline_lan_0922 import destructibles_sensor
         if (not include_static and not pivot_offset and
                 math.hypot(*translation) <= 1.0e-9 and
-                callable(active_reader) and not active_reader()):
+                (self._destructibles is None or
+                 not self._destructibles.native_replacement_bsp_active())):
             # Before the first accepted retained replacement there is no
             # damaged BSP to find.  The ordinary catalog/baked guards own live
             # objects without paying for two native sweeps per slice.
@@ -22119,18 +20955,16 @@ class BattleRuntime(object):
             pitch = self._local_pitch
         if roll is None:
             roll = self._local_roll
-        bbox_reader = getattr(
-            self._destructibles, '_vehicle_body_bbox', None)
-        if not callable(bbox_reader):
-            bbox_reader = getattr(
-                self._destructibles, '_vehicle_hull_bbox', None)
-        if not callable(bbox_reader):
-            # Production always exposes the typed body reader.  Keep narrow
-            # test/extension adapters on their established catalog-only seam.
-            return True
-        bbox = bbox_reader(descriptor)
-        if (not isinstance(bbox, (list, tuple)) or len(bbox) < 2):
-            return True
+        sensor = (destructibles_sensor if self._destructibles is None
+                  else self._destructibles)
+        bbox = sensor._vehicle_body_bbox(descriptor)
+        if bbox is None:
+            # A body without a measured box cannot prove the turn clear.
+            if record_local:
+                self._local_world_collision_trace = {}
+                self._local_motion_kinds = 'world'
+                self._local_motion_status = 'hard'
+            return False
         yaw_delta = _angle_delta(float(start_yaw), float(end_yaw))
         if abs(yaw_delta) <= 1.0e-8:
             return True
@@ -22149,6 +20983,13 @@ class BattleRuntime(object):
         # world pose changes; never retain a native collision answer here.
         interval_bbox = _destructible_rotation_interval_bbox(
             bbox, abs(yaw_delta) * 0.5 / float(steps), pivot_offset)
+        if interval_bbox is None:
+            # An unproved swept envelope blocks this turn; no contact trace.
+            if record_local:
+                self._local_world_collision_trace = {}
+                self._local_motion_kinds = 'world'
+                self._local_motion_status = 'hard'
+            return False
         sweep_descriptor = _destructible_world_sweep_descriptor(
             descriptor, interval_bbox)
         slice_travel = (translation[0]/steps, translation[1]/steps)
@@ -22289,14 +21130,11 @@ class BattleRuntime(object):
             return False
         if self._destructibles is not None:
             proposal_now = self._clock()
-            proposer = getattr(
-                self._destructibles, '_catalog_motion_proposal', None)
-            catalog_proposal = (proposer(
+            catalog_proposal = self._destructibles._catalog_motion_proposal(
                 self._avatar.spaceID, self._vector(position), world_hull_yaw,
                 speed, entity.typeDescriptor, proposal_now,
                 dt=dt, kinetic_speed=kinetic_speed,
                 **destructible_motion)
-                if callable(proposer) else None)
             tree_proposal = self._tree_motion_proposal(
                 position, world_hull_yaw, contact_end, world_hull_yaw,
                 speed, entity.typeDescriptor, proposal_now, dt)
@@ -22389,18 +21227,8 @@ class BattleRuntime(object):
             self._avatar.spaceID, self._vector(position), world_hull_yaw,
             speed, entity.typeDescriptor, self._clock(),
             dt=dt, kinetic_speed=kinetic_speed,
-            return_detail=True,
             kinetic_commit=False, commit_enabled=False,
             **destructible_motion)
-        # Keep injected legacy test/adaptor seams fail-closed.  Production's
-        # exact #1513 sensor always returns the typed receipt above.
-        if isinstance(detail, bool):
-            detail = {'status': 'hard' if detail else 'clear'}
-        elif isinstance(detail, str):
-            detail = {'status': detail}
-        if not isinstance(detail, dict):
-            raise RuntimeError(
-                'local motion resolver detail is unavailable')
         status = detail.get('status')
         if status not in ('clear', 'crushed', 'soft', 'hard', 'approach'):
             raise RuntimeError(
@@ -22448,25 +21276,24 @@ class BattleRuntime(object):
             return world_status
         if not proposal.get('requires_commit') or not commit_enabled:
             return world_status
-        committer = getattr(self._destructibles, 'commit_tree_contacts', None)
-        if not callable(committer):
+        committer = (None if self._destructibles is None else self._destructibles.commit_tree_contacts)
+        if committer is None:
             raise RuntimeError('worker tree contact boundary is unavailable')
         token = proposal.get('token')
         committed = committer(
             self._avatar.spaceID, token, self._vector(start), start_yaw,
             self._vector(end), end_yaw, speed, descriptor, now,
             dt=dt, publish=True)
-        committed_token = (self._destructible_contact_token(
-            committed.get('token')) if isinstance(committed, dict) else None)
+        committed_token = self._destructible_contact_token(
+            committed.get('token'))
         key = tuple(token)
-        if (not isinstance(committed, dict) or
-                committed.get('status') != 'crushed' or
+        if (committed.get('status') != 'crushed' or
                 committed_token is None or
                 not set(token).issubset(set(committed_token))):
             # An exact, realised tree sweep has already passed world/catalog
             # checks. Keep its original geometry for bounded idle retries;
             # presentation or publication latency must not freeze the hull.
-            if not isinstance(committed, dict) or committed.get('status') != 'hard':
+            if committed.get('status') != 'hard':
                 self._bot_tree_contacts_pending.setdefault(key, (
                     self._avatar.spaceID, tuple(start), start_yaw,
                     tuple(end), end_yaw, descriptor, speed, dt,
@@ -22504,7 +21331,7 @@ class BattleRuntime(object):
         Straight local exits prove their
         requested displacement, with the actual front/rear body envelope.
         """
-        state = getattr(self._bots, 'states', {}).get(int(bot_id), {})
+        state = self._bots.states.get(int(bot_id), {})
         # This module's helper takes (current, target); BotRuntime's
         # similarly named helper takes the opposite argument order.
         delta = _angle_delta(body_yaw, travel_yaw)
@@ -22515,7 +21342,7 @@ class BattleRuntime(object):
                 source='authoritative_body_sweep')
         from . import arena_boundary
         bounds = self._arena_bounds
-        length, width = state.get('half_length',3.5),state.get('half_width',1.7)
+        length, width = state['half_length'], state['half_width']
         end = position if distance is None else (position[0]+math.sin(travel_yaw)*distance,
             position[1],position[2]+math.cos(travel_yaw)*distance)
         boundary_clear = (arena_boundary.rotation_clear(bounds,position,body_yaw,travel_yaw,length,width)
@@ -22528,18 +21355,15 @@ class BattleRuntime(object):
         missing = object()
         fields = ('_rotation_contact_trace', '_world_contact_trace', 'movement_dir', 'rotation_dir')
         saved = dict((k,state.get(k,missing)) for k in fields)
-        old_kind = self._bot_motion_kinds.get(int(bot_id),missing)
         receipt = dict(at=now, origin=tuple(position), body_yaw=body_yaw,
             requested_yaw=travel_yaw, distance=distance, commit_enabled=False,
             source='authoritative_body_sweep')
         try:
-            params_reader = getattr(self._bots, '_physics_params_for', None)
-            params = (params_reader(bot_id) if callable(params_reader) else
-                      vehicle_physics.derive_params(descriptor))
+            params = self._bots._physics_params_for(bot_id)
             dt = max(.001, float(step))
             if distance is None:
                 cap = max(float(params['rotSpd']),
-                    abs(getattr(self._bots,'_turn_speeds',{}).get(bot_id,0.)))
+                    abs(self._bots._turn_speeds.get(bot_id,0.)))
                 # The native sweep owns at most sixteen five-degree slices.
                 # Cover even a wrapped half-turn with <= three sixty-degree
                 # chunks instead of truncating or exceeding that native bound.
@@ -22590,8 +21414,6 @@ class BattleRuntime(object):
             for key,value in saved.items():
                 if value is missing: state.pop(key,None)
                 else: state[key]=value
-            if old_kind is missing: self._bot_motion_kinds.pop(int(bot_id),None)
-            else: self._bot_motion_kinds[int(bot_id)]=old_kind
 
     @timed('bot.physics.rotation')
     def _resolve_bot_rotation(
@@ -22601,7 +21423,7 @@ class BattleRuntime(object):
         """Keep a Bot's complete pivot outside live and damaged structures."""
         # Further split the captured rotation cost only in the test entry.
         # Admission, query order and realised contact ownership stay identical.
-        diagnostic = (getattr(self, '_combat_diagnostics', None)
+        diagnostic = (self._combat_diagnostics
                       if native_input_diagnostics.detailed_enabled() else None)
         if diagnostic is not None:
             diagnostic.count('rotation.realised' if commit_enabled else
@@ -22610,7 +21432,7 @@ class BattleRuntime(object):
             position, start_yaw, end_yaw, pivot_offset)
         end_position = (end_position[0]+translation[0], end_position[1],
                         end_position[2]+translation[1])
-        bot_state = getattr(self._bots, 'states', {}).get(int(bot_id), {})
+        bot_state = self._bots.states.get(int(bot_id), {})
         bot_state.pop('_rotation_contact_trace', None)
         pitch = _number(bot_state.get(
             'terrain_pitch', bot_state.get('pitch')))
@@ -22632,7 +21454,6 @@ class BattleRuntime(object):
                 'kinetic', 'pending'):
             raise RuntimeError(
                 'bot rotation resolver returned an invalid status')
-        self._bot_motion_kinds[int(bot_id)] = str(detail.get('kinds', '-'))
         if not commit_enabled and detail.get('requires_commit', False):
             return None  # Only the realised action may publish this contact.
         if bool(detail.get('requires_commit', False)):
@@ -22660,8 +21481,6 @@ class BattleRuntime(object):
                     'kinetic', 'pending'):
                 raise RuntimeError(
                     'bot rotation commit returned an invalid status')
-            self._bot_motion_kinds[int(bot_id)] = str(
-                detail.get('kinds', '-'))
         if status not in ('clear', 'crushed', 'approach'):
             bot_state['_rotation_contact_trace'] = dict(
                 reason='destructible_rotation',status=status,
@@ -22679,7 +21498,6 @@ class BattleRuntime(object):
             follow_ground=bool(bot_state.get('grounded_once') and not bot_state.get('airborne')
                 and not bot_state.get('_edge_support_active')))
         if not clear:
-            self._bot_motion_kinds[int(bot_id)] = 'world'
             bot_state['_rotation_contact_trace'] = contact_trace
         elif bot_state.get('alive', True):
             tree = self._tree_motion_proposal(
@@ -22695,9 +21513,9 @@ class BattleRuntime(object):
                             descriptor, dt, now, commit_enabled=True,
                             motion_yaw=None):
         """Resolve Bot contact: static world first, then exact catalog."""
-        diagnostic = getattr(self, '_combat_diagnostics', None)
+        diagnostic = self._combat_diagnostics
         pos = self._vector(position)
-        bot_state = getattr(self._bots, 'states', {}).get(int(bot_id), {})
+        bot_state = self._bots.states.get(int(bot_id), {})
         # Evidence only: candidate probes cannot apply HP. BotRuntime consumes
         # the primary realised hard contact before trying alternate headings.
         bot_state.pop('_world_contact_trace', None)
@@ -22706,17 +21524,12 @@ class BattleRuntime(object):
         airborne = bool(bot_state.get('airborne', False))
         movement_dir = int(bot_state.get('movement_dir', 0))
         rotation_dir = int(bot_state.get('rotation_dir', 0))
-        turn_speed = getattr(
-            self._bots, '_turn_speeds', {}).get(int(bot_id), 0.0)
+        turn_speed = self._bots._turn_speeds.get(int(bot_id), 0.0)
         # Reuse a contained exact receipt when available. While its bounded
         # optimisation queue is pending, the complete dual-height, three-lane
         # native corridor from this same authority tick is sufficient; queue
         # pressure is not a physical collision and must not freeze the pose.
-        corridor_reusable = getattr(
-            self._bots, 'motion_world_corridor_reusable', None)
-        if not callable(corridor_reusable):
-            corridor_reusable = getattr(
-                self._bots, 'motion_world_receipt_reusable', None)
+        corridor_reusable = self._bots.motion_world_corridor_reusable
         travel_yaw = (
             float(motion_yaw) if motion_yaw is not None else
             float(yaw) if speed >= 0.0 else float(yaw) + math.pi)
@@ -22729,7 +21542,6 @@ class BattleRuntime(object):
                     bot_state, position, yaw),
                 BotRuntime._turret_state_pose(
                     bot_state, contact_end, yaw), descriptor):
-            self._bot_motion_kinds[int(bot_id)] = 'detached_turret'
             bot_state['_world_contact_trace'] = dict(reason='detached_turret',
                 sampled_at=now, position=tuple(position), yaw=yaw, speed=speed,
                 dt=dt, commit_enabled=commit_enabled)
@@ -22747,12 +21559,9 @@ class BattleRuntime(object):
         if self._destructibles is not None and not airborne:
             tree = self._tree_motion_proposal(
                 position, yaw, contact_end, yaw, speed, descriptor, now, dt)
-            if tree.get('status') in ('pending', 'hard'):
-                self._bot_motion_kinds[int(bot_id)] = 'tree_registry'
-                tree = {'status': 'clear', 'requires_commit': False}
         if (commit_enabled and self._destructibles is not None and not airborne and
                 movement_dir * float(speed) > 0.0 and rotation_dir == 0 and
-                abs(turn_speed) <= 0.01 and callable(corridor_reusable) and
+                abs(turn_speed) <= 0.01 and
                 corridor_reusable(
                     bot_id, position, travel_yaw, speed, now, dt) and
                 not self._destructibles._catalog_hull_contact(
@@ -22790,7 +21599,6 @@ class BattleRuntime(object):
             motion_yaw=motion_yaw, trace=contact_trace, query_owner=self)
         if isinstance(world_status, bool):
             world_status = 'hard' if world_status else 'clear'
-        self._bot_motion_kinds[int(bot_id)] = '-'
         if world_status == 'hard':
             bot_state['_world_contact_trace'] = dict(contact_trace,
                 sampled_at=now, source='native_world', commit_enabled=commit_enabled)
@@ -22811,7 +21619,7 @@ class BattleRuntime(object):
         if commit_enabled:
             detail = self._destructibles._catalog_motion_blocked(
                 self._avatar.spaceID, pos, yaw, speed, descriptor, now,
-                dt=dt, kinetic_speed=kinetic_speed, return_detail=True,
+                dt=dt, kinetic_speed=kinetic_speed,
                 kinetic_commit=allow_crush_drive,
                 commit_enabled=True, **destructible_motion)
         else:
@@ -22820,17 +21628,10 @@ class BattleRuntime(object):
             detail = self._destructibles._catalog_motion_proposal(
                 self._avatar.spaceID, pos, yaw, speed, descriptor, now,
                 dt=dt, kinetic_speed=kinetic_speed, **destructible_motion)
-        if isinstance(detail, bool):
-            detail = {'status': 'hard' if detail else 'clear'}
-        elif isinstance(detail, str):
-            detail = {'status': detail}
-        if not isinstance(detail, dict):
-            raise RuntimeError('bot motion resolver detail is unavailable')
         status = detail.get('status')
         if status not in ('clear', 'crushed', 'soft', 'hard', 'approach'):
             raise RuntimeError(
                 'bot motion resolver returned an invalid status')
-        self._bot_motion_kinds[int(bot_id)] = str(detail.get('kinds', '-'))
         if status == 'hard':
             bot_state['_world_contact_trace'] = dict(reason='catalog_hard',
                 sampled_at=now, position=tuple(position), yaw=yaw, speed=speed,
@@ -22874,7 +21675,6 @@ class BattleRuntime(object):
                 motion_yaw=motion_yaw, trace=contact_trace, query_owner=self)
             if after is True or after not in (False, 'clear', 'kinetic'):
                 bot_state['_world_contact_trace'] = contact_trace
-                self._bot_motion_kinds[int(bot_id)] = 'world'
                 return 'hard'
         if status in ('clear', 'crushed'):
             return self._complete_bot_tree_contact(
@@ -22996,7 +21796,7 @@ class BattleRuntime(object):
         collisions = collide_vehicle_at_matrix(
             vehicle, matrix, start, end, self._runtime.math,
             chassis_matrix=chassis_matrix)
-        trace = getattr(self, '_ram_contact_ray_trace', None)
+        trace = self._ram_contact_ray_trace
         if trace is not None:
             row = dict(vehicle_id=getattr(vehicle, 'id', None), witness=list(hit),
                 ray_start=list(_xyz(start)), ray_end=list(_xyz(end)), reach=reach,
@@ -23022,14 +21822,14 @@ class BattleRuntime(object):
         # half; a hull/gun before a track still prevents track nomination.
         distance = float(first_contact.dist)
         incoming_skin = reach-0.15 <= distance <= reach+center_depth+1.e-6
-        context = getattr(self,'_ram_surface_context',None)
+        context = self._ram_surface_context
         if context is not None:
             expected = context['normals'].get(id(vehicle))
             incoming_skin = bool(incoming_skin and expected is not None and
                 sum(expected[i]*inward_normal[i] for i in (0,1)) > 1.-1.e-6)
         if name in ('leftTrackHealth', 'rightTrackHealth') and incoming_skin:
             contact_tracks.add(name)
-            context = getattr(self,'_ram_surface_context',None)
+            context = self._ram_surface_context
             if context is not None:
                 normal = context['normals'].get(id(vehicle))
                 if normal is not None and sum(normal[i]*inward_normal[i] for i in (0,1)) > 1.-1.e-6:
@@ -23071,13 +21871,13 @@ class BattleRuntime(object):
 
     def _ram_plate_pair_from_probe(self, proof, armor_probe):
         """Bounded evidence, without changing the contact-selection law."""
-        epoch = getattr(getattr(self, 'client', None), 'round_id', None)
-        old_epoch, count = getattr(self, '_ram_geometry_log_budget', (None, 0))
+        epoch = getattr(self.client, 'round_id', None)
+        old_epoch, count = self._ram_geometry_log_budget
         count = count if old_epoch == epoch else 0
-        previous = getattr(self, '_ram_contact_ray_trace', None)
+        previous = self._ram_contact_ray_trace
         trace = [] if count < 64 else None
         self._ram_contact_ray_trace = trace
-        previous_surface = getattr(self,'_ram_surface_context',None)
+        previous_surface = self._ram_surface_context
         normal = self._validated_ram_contact_normal(proof.get('contact_normal'))
         surface = dict(tracks={},normals={})
         if normal is not None:
@@ -23303,7 +22103,7 @@ class BattleRuntime(object):
         status, armors = self._ram_contact_armor_status(
             first, second, contact)
         epoch = getattr(self.client, 'round_id', None)
-        previous_epoch, count = getattr(self, '_ram_track_log_budget', (None, 0))
+        previous_epoch, count = self._ram_track_log_budget
         count = count if epoch == previous_epoch else 0
         if count < 64:
             from gui.mods.offline_lan_0922.native_input_diagnostics import write_json_record
@@ -23676,7 +22476,6 @@ class BattleRuntime(object):
             receipt['bot_history_bracket'] = list(bracket)
         if proof.get('bot_ram_motion_seq') is not None:
             receipt['bot_ram_motion_seq'] = int(proof['bot_ram_motion_seq'])
-        self._local_ram_receipt = receipt
         self._local_ram_receipts[self._local_ram_seq] = dict(receipt)
         self._native_ram_contact_proofs.pop(event_seq, None)
         sys.stdout.write(
@@ -23958,7 +22757,7 @@ class BattleRuntime(object):
         result = []
         own_radius = math.sqrt(
             own_shape[0] * own_shape[0] + own_shape[1] * own_shape[1])
-        bot_states = getattr(self._bots, 'states', {}) if self._bots else {}
+        bot_states = {} if self._bots is None else self._bots.states
         for record in self._records.values():
             if (record.get('local') or record.get('tombstone') or
                     not record.get('ready')):
@@ -24151,7 +22950,7 @@ class BattleRuntime(object):
                 'roll': _number(state.get('roll')),
             })
         own=dict(id=-1,kind='player',network_id=int(getattr(self.client,'player_id',0) or 0),
-            stack_carrier=getattr(self,'_local_stack_carrier',None))
+            stack_carrier=self._local_stack_carrier)
         return [body for body in result if vehicle_stack.planar_pair(own,body)]
 
 
@@ -24160,9 +22959,9 @@ class BattleRuntime(object):
                                      start_position=None):
         """Apply chassis OBB separation without pushing a tank into walls."""
         if start_position is None:
-            start_position = getattr(self, '_local_contact_start_position', None)
+            start_position = self._local_contact_start_position
         self._local_contact_start_position = None
-        reaction_paid = bool(getattr(self, '_local_contact_reaction_paid', False))
+        reaction_paid = bool(self._local_contact_reaction_paid)
         self._local_contact_reaction_paid = False
         if reaction_paid:
             # This complete translation+yaw already passed its joint sweep.
@@ -24174,14 +22973,14 @@ class BattleRuntime(object):
             (self._local_physics or {}).get('mass'), 25000.0)
         own = {
             'id': -1, 'kind': 'player', 'network_id': int(getattr(self.client,'player_id',0) or 0),
-            'stack_carrier': getattr(self,'_local_stack_carrier',None),
-            'alive': not getattr(self, '_local_wreck_active', False),
+            'stack_carrier': self._local_stack_carrier,
+            'alive': not self._local_wreck_active,
             'team': int(_number(getattr(self.client, 'team', 0))),
             'x': position[0], 'y': position[1], 'z': position[2],
             'yaw': yaw, 'pitch': self._local_pitch,
             'roll': self._local_roll, 'mass': own_mass,
             'contact_decel': (vehicle_physics.contact_push_decel(
-                self._local_physics, bool(self._local_speed or getattr(self._sender, 'forward', 0)),
+                self._local_physics, bool(self._local_speed or (0 if self._sender is None else self._sender.forward)),
                 normal_y=math.cos(self._local_pitch)*math.cos(self._local_roll))
                               if self._local_physics else None),
             'shape': self._collision_shape(entity.typeDescriptor),
@@ -24204,10 +23003,10 @@ class BattleRuntime(object):
                         start_position[2]+travel[1]*fraction)
             own['x'], own['z'] = position[0], position[2]
         if self._local_physics is not None:
-            contact_drive_intent = getattr(self, '_local_drive_throttle', 0.0)
+            contact_drive_intent = self._local_drive_throttle
             own['traverse_speed'], own['traverse_torque'] = vehicle_physics.contact_traverse(
                 self._local_physics, own['shape'][0], self._local_speed,
-                getattr(self, '_local_drive_turn', 0.0), dt,
+                self._local_drive_turn, dt,
                 contact_drive_intent, self._local_pitch)
             if reaction_paid:
                 own['traverse_torque'] = 0.0
@@ -24223,7 +23022,6 @@ class BattleRuntime(object):
             physical_others.append(physical)
         contact = tank_collision.resolve_tank(
             own, physical_others, now=now,
-            ram_cooldowns=self._local_ram_cooldowns,
             active_ram_contacts=self._local_ram_contacts, dt=dt)
         # Damage keeps the frozen first-impact inputs above. Physical
         # response must share the worker's sequential solve: independently
@@ -24235,7 +23033,7 @@ class BattleRuntime(object):
         vertical_peers = [other for other in physical_others
                           if abs(other['y']-own['y']) > .5]
         if (vertical_peers and
-                now >= getattr(self,'_stack_planar_log_at',-1.e30)):
+                now >= self._stack_planar_log_at):
             self._stack_planar_log_at = now+.25
             classifications = []
             for other in vertical_peers:
@@ -24273,7 +23071,6 @@ class BattleRuntime(object):
                 previous = responses.get(other['id'], (0.0, 0.0))
                 responses[other['id']] = tuple(previous[i]+delta[i] for i in range(2))
         contact['responses'] = sorted(responses.items())
-        self._local_ram_cooldowns = contact['cooldowns']
         self._local_ram_contacts = contact['contacts']
         by_id = dict((other['id'], other) for other in others)
         for other_id, delta in contact.get('responses', ()):
@@ -24313,10 +23110,10 @@ class BattleRuntime(object):
                   applied_forward * math.sin(yaw))
         push_z = (self._local_push_z + delta_z -
                   applied_forward * math.cos(yaw))
-        if self._local_physics is not None and not getattr(self, '_local_wreck_active', False):
+        if self._local_physics is not None and not self._local_wreck_active:
             push_x, push_z = vehicle_physics.contact_push_step(
                 self._local_physics, push_x, push_z, yaw, dt,
-                rolling=bool(self._local_speed or getattr(self._sender, 'forward', 0)),
+                rolling=bool(self._local_speed or (0 if self._sender is None else self._sender.forward)),
                 normal_y=math.cos(self._local_pitch)*math.cos(self._local_roll))
         correction_x, correction_z = contact['correction']
         move_x = correction_x + push_x * dt
@@ -24422,12 +23219,6 @@ class BattleRuntime(object):
                 position = candidate
         return position
 
-    def local_ram_contact(self):
-        """Return the latest pre-separation contact proof for server relay."""
-        if not isinstance(self._local_ram_receipt, dict):
-            return None
-        return dict(self._local_ram_receipt)
-
     def local_ram_contacts(self):
         """Return every proof not yet admitted by the server."""
         return [
@@ -24469,9 +23260,6 @@ class BattleRuntime(object):
             if seq <= resolved:
                 self._local_ram_receipts.pop(seq, None)
                 changed = True
-        self._local_ram_receipt = (
-            dict(next(reversed(self._local_ram_receipts.values())))
-            if self._local_ram_receipts else None)
         return changed
 
     @staticmethod
@@ -24501,8 +23289,7 @@ class BattleRuntime(object):
             self, detail, position, yaw, speed, dt,
             end_position=None, end_yaw=None):
         """Retain one read-only hull contact until worker resolution."""
-        if (not isinstance(detail, dict) or
-                not bool(detail.get('requires_commit', False))):
+        if not bool(detail.get('requires_commit', False)):
             return False
         token = self._destructible_contact_token(detail.get('token'))
         if token is None:
@@ -24668,20 +23455,20 @@ class BattleRuntime(object):
 
     def _clear_local_destructible_prediction(self, token):
         """Release a visible-only collision bypass after a terminal verdict."""
-        clearer = getattr(
-            self._destructibles, 'clear_local_prediction', None)
-        if callable(clearer):
+        clearer = (None if self._destructibles is None else
+            self._destructibles.clear_local_prediction)
+        if clearer is not None:
             return bool(clearer(token))
         return False
 
     def _bot_support_column(self, x, z, hint_y, maximum_y):
-        context = getattr(self, '_stack_context', None)
+        context = self._stack_context
         batch = context.get('queries') if context else None
-        revision = getattr(self._destructibles, '_spatial_revision_1513', None)
+        revision = (None if self._destructibles is None else self._destructibles._spatial_revision_1513)
         # Roof probes also publish carrier/contact side effects and depend on
         # moving actors. Keep their original solve; only static-only columns
         # admit this additional complete-column reuse.
-        if batch is not None and not context.get('candidates') and callable(revision):
+        if batch is not None and not context.get('candidates') and revision is not None:
             key = (x, z, hint_y, maximum_y, revision())
             result = batch.get('support_column', key,
                 self._bot_support_column_impl, x, z, hint_y, maximum_y)
@@ -24878,7 +23665,7 @@ class BattleRuntime(object):
                 self._local_suspension_support_vertical_speed = 0.0
                 self._local_suspension_support_gradient = None
                 self._report_local_suspension_trial(
-                    'inactive: %s' % (error,))
+                    'inactive: %s' % (_error_text(error),))
                 self._warn_optional_failure(
                     'ten-spring suspension trial', error)
                 return None
@@ -24929,7 +23716,7 @@ class BattleRuntime(object):
         self._local_pseudo_ground_memory = None
         self._local_suspension_support_vertical_speed = 0.0
         self._local_suspension_support_gradient = None
-        self._report_local_suspension_trial('retired: %s' % (error,))
+        self._report_local_suspension_trial('retired: %s' % (_error_text(error),))
         self._warn_optional_failure('ten-spring suspension trial', error)
 
     def _local_suspension_ground_samples(
@@ -25209,12 +23996,12 @@ class BattleRuntime(object):
 
     def _apply_fall_damage(self, entity, impact_speed):
         """Queue a physical impact observation without mutating canonical HP."""
-        if getattr(self, '_local_wreck_active', False):
+        if self._local_wreck_active:
             return False
-        witnesses = getattr(self, '_landing_contact_witnesses', ())
-        normal = getattr(self, '_landing_contact_normal', (0., 1., 0.))
+        witnesses = self._landing_contact_witnesses
+        normal = self._landing_contact_normal
         self._landing_contact_witnesses = ()
-        landing_pose = getattr(self, '_landing_contact_pose', None)
+        landing_pose = self._landing_contact_pose
         self._landing_contact_pose = None
         maximum = max(1, int(getattr(
             entity.typeDescriptor, 'maxHealth', getattr(entity, 'health', 1))))
@@ -25246,7 +24033,7 @@ class BattleRuntime(object):
                     target._chassis_matrix.translation = target._chassis_matrix.translation + delta
                 target.position = self._vector(landing_pose)
             contacts = environment_modules.collect_contacts(target, witnesses, normal, impact_speed, self._runtime.math)
-        context = getattr(self,'_stack_context',None)
+        context = self._stack_context
         carrier = (context.get('impact_carrier', context.get('contact_carrier',
             context['actor'].get('_stack_carrier'))) if context else None)
         observation = dict(impact_speed=impact_speed, module_contacts=contacts,
@@ -25256,8 +24043,8 @@ class BattleRuntime(object):
         self._pending_landing_impacts.append(observation if contacts or carrier else impact_speed)
         from .native_input_diagnostics import write_json_record
         clock = self._clock()
-        previous_impact = getattr(self, '_landing_diagnostic_previous', None)
-        sequence = getattr(self, '_landing_diagnostic_sequence', 0) + 1
+        previous_impact = self._landing_diagnostic_previous
+        sequence = self._landing_diagnostic_sequence + 1
         self._landing_diagnostic_sequence = sequence
         current_impact = dict(sequence=sequence, at=clock, pose=landing_pose,
             speed=impact_speed, damage=damage, carrier=carrier)
@@ -25293,7 +24080,7 @@ class BattleRuntime(object):
             velocity, trace.get('normal'))
         now = self._clock()
         if (impact > vehicle_physics.FALL_SAFE_SPEED and
-                now - getattr(self, '_last_world_impact_time', -1.0e30) >= 0.25):
+                now - self._last_world_impact_time >= 0.25):
             self._landing_contact_witnesses = (tuple(trace['hit']),)
             self._landing_contact_normal = trace.get('normal')
             if self._apply_fall_damage(entity, impact):
@@ -25310,7 +24097,7 @@ class BattleRuntime(object):
         observation = self._pending_landing_impacts[0]
         impact_speed = observation.get('impact_speed') if isinstance(observation, dict) else observation
         contacts = observation.get('module_contacts', []) if isinstance(observation, dict) else []
-        sender = getattr(self._sender, 'send_current', None)
+        sender = self._sender.send_current
         publish = getattr(self.client, 'send_landing_observation', None)
         carrier = observation.get('vehicle_contact') if isinstance(observation,dict) else None
         normal = observation.get('contact_normal') if isinstance(observation, dict) else None
@@ -25320,7 +24107,7 @@ class BattleRuntime(object):
         if normal is not None:
             kwargs['contact_normal'] = normal
         sent = ((publish(impact_speed, contacts, **kwargs) if contacts or kwargs else
-                 publish(impact_speed)) if callable(publish) and callable(sender) and sender() else False)
+                 publish(impact_speed)) if callable(publish) and sender() else False)
         if not sent:
             return False
         del self._pending_landing_impacts[0]
@@ -25340,7 +24127,7 @@ class BattleRuntime(object):
             impact_speed = math.sqrt(
                 impact_speed * impact_speed + lateral_speed * lateral_speed)
         if (impact_speed > vehicle_physics.FALL_SAFE_SPEED and not normal_impact and
-                self.client is not None and getattr(self, '_landing_contact_pose', None) is not None):
+                self.client is not None and self._landing_contact_pose is not None):
             self._landing_contact_witnesses = self._impact_ground_witnesses(
                 self._landing_contact_pose, self._local_yaw, entity.typeDescriptor)
             self._landing_contact_normal = (0.,1.,0.)
@@ -25390,8 +24177,7 @@ class BattleRuntime(object):
                         else lower_highest)
                     if (lower_ground is None or
                             float(lower_ground) > maximum_support_y):
-                        tick_pose = getattr(
-                            self, '_local_support_tick_pose', None)
+                        tick_pose = self._local_support_tick_pose
                         if tick_pose is not None:
                             position = tuple(tick_pose)
                         self._local_vertical_speed = 0.0
@@ -25502,14 +24288,14 @@ class BattleRuntime(object):
             else:
                 accepted_carrier = (actor.get('_stack_carrier') if hits and
                     abs(result[1]-hits[-1][2][1]) <= reach+0.15 else None)
-            previous_carrier=getattr(self,'_local_stack_carrier',None)
+            previous_carrier=self._local_stack_carrier
             self._local_stack_carrier = (accepted_carrier if not
-                getattr(self,'_local_support_rise_blocked',False) else None)
+                self._local_support_rise_blocked else None)
             if previous_carrier is not None and previous_carrier != self._local_stack_carrier:
                 native_input_diagnostics.write_json_record('VEHICLE STACK',dict(
                     phase='carrier_release',previous=previous_carrier,
                     selected=self._local_stack_carrier,position=result,
-                    reason=('support_guard_rejected' if getattr(self,'_local_support_rise_blocked',False)
+                    reason=('support_guard_rejected' if self._local_support_rise_blocked
                         else 'solver_no_roof_contact' if 'contact_carrier' in self._stack_context
                         else 'native_roof_miss' if not hits else 'legacy_height_mismatch'),
                     matching=self._stack_context.get('carrier_receipt'),
@@ -25554,7 +24340,7 @@ class BattleRuntime(object):
             self._disable_local_suspension_trial(error)
             self._local_suspension_failed_this_tick = True
             self._local_support_rise_blocked = True
-            tick_pose = getattr(self, '_local_support_tick_pose', None)
+            tick_pose = self._local_support_tick_pose
             if tick_pose is not None:
                 position = tuple(tick_pose)
             return position
@@ -25576,8 +24362,8 @@ class BattleRuntime(object):
             raise ValueError('suspension support adjustment is not finite')
         self._local_support_rise_blocked = False
         armed_before = bool(self._local_fall_armed)
-        tick_pose = getattr(self, '_local_support_tick_pose', None)
-        motion_pose = getattr(self, '_local_support_motion_pose', None)
+        tick_pose = self._local_support_tick_pose
+        motion_pose = self._local_support_motion_pose
         if motion_pose is None:
             motion_pose = tick_pose
         previous_plane = self._local_ground_plane
@@ -25698,26 +24484,39 @@ class BattleRuntime(object):
         if timings is not None:
             timings['local_solver'] = timings.get('local_solver', 0.0) + max(
                 0.0, _PROFILE_CLOCK() - solver_started)
+        if solved is None:
+            # The native solver rejected this sample. Hold the tick pose with
+            # zero vertical and angular speed; the next tick solves again.
+            # Contacts and the support gradient were sampled at the final X/Z
+            # pose this hold abandons.
+            if tick_pose is not None:
+                position = tuple(tick_pose)
+            self._local_spring_ground_memory = None
+            self._local_pseudo_ground_memory = None
+            self._local_vertical_speed = 0.0
+            self._local_suspension_pitch_velocity = 0.0
+            self._local_suspension_roll_velocity = 0.0
+            self._local_suspension_support_vertical_speed = 0.0
+            self._local_suspension_support_gradient = None
+            self._local_support_rise_blocked = True
+            return position
         now = self._clock()
         abnormal = vehicle_physics.suspension_abnormal_step(physics_state, solved)
         if ((any(value is None or getattr(value, 'offset', None) is not None
                  for value in ground) and
-                 now >= getattr(self, '_next_local_edge_support_log', 0.0)) or
-                (abnormal and now >= getattr(self, '_next_local_abnormal_support_log', 0.0))):
+                 now >= self._next_local_edge_support_log) or
+                (abnormal and now >= self._next_local_abnormal_support_log)):
             self._next_local_edge_support_log = now + 2.0
             self._next_local_abnormal_support_log = now + .25
             from .native_input_diagnostics import write_json_record
             write_json_record('LOCAL EDGE SUPPORT', dict(position=position,
                 before=physics_state, solved=solved,
-                replay=vehicle_physics.suspension_replay_receipt(
-                    params, physics_state, ground, dt, pseudo_ground,
-                    support_vertical_speed, solved),
                 motion_pose=motion_pose, tick_pose=tick_pose,
                 yaw=yaw, previous_plane=previous_plane,
                 abnormal=abnormal,
                 spring_columns='x,z,minimum,maximum,direct,support,flat_maximum,layers,patch_local_offset',
                 spring_probes=self._local_suspension_probe_trace,
-                pseudo_probes=getattr(self, '_local_suspension_pseudo_probe_trace', ()),
+                pseudo_probes=self._local_suspension_pseudo_probe_trace,
                 current_plane=current_plane,
                 applied_springs=[(p['x'],p.get('y',0.),p['z']) for p in params['springs']]))
         values = (
@@ -25747,7 +24546,7 @@ class BattleRuntime(object):
                 position, solved['height'], motion_pose,
                 previous_plane, current_plane))
         if invalid_pose or raised_support or contact_recovery:
-            if now >= getattr(self, '_local_support_decision_log_at', -1.e30):
+            if now >= self._local_support_decision_log_at:
                 native_input_diagnostics.write_json_record('LOCAL SUPPORT DECISION', dict(
                     position=position, before=physics_state, solved=solved,
                     invalid_pose=invalid_pose, raised_support=raised_support,
@@ -25756,7 +24555,7 @@ class BattleRuntime(object):
                     terminal=('restore_tick_pose_zero_velocity' if invalid_pose or raised_support
                               else 'accept_solver_pose'),
                     spring_probes=self._local_suspension_probe_trace,
-                    pseudo_probes=getattr(self, '_local_suspension_pseudo_probe_trace', ()),
+                    pseudo_probes=self._local_suspension_pseudo_probe_trace,
                     contacts=vehicle_physics.suspension_contact_receipt(
                         params, physics_state, ground, pseudo_ground, position, yaw,
                         previous_plane)))
@@ -25799,12 +24598,12 @@ class BattleRuntime(object):
         self._local_right_flying = bool(solved['right_flying'])
         if solved['contact_count']:
             self._local_fall_armed = True
-        context = getattr(self,'_stack_context',None)
+        context = self._stack_context
         if context is not None:
             context['contact_carrier'] = vehicle_stack.settled_carrier(
                 params,ground,pseudo_ground,solved,position,yaw,
                 previous_pitch,previous_roll,context['hits'])
-            if context['hits'] or getattr(self,'_local_stack_carrier',None) is not None:
+            if context['hits'] or self._local_stack_carrier is not None:
                 context['solver_contact'] = dict(
                     before_pose=(physics_state['height'],previous_pitch,previous_roll),
                     after_pose=(solved['height'],solved['pitch'],solved['roll']),
@@ -25815,8 +24614,8 @@ class BattleRuntime(object):
                     after_velocity=solved.get('vertical_velocity'),
                     impact_speed=solved.get('impact_speed'),
                     before_airborne=before_airborne,after_airborne=solved.get('airborne'))
-            carrier_changed=(context['contact_carrier'] != getattr(self,'_local_stack_carrier',None))
-            carrier_due=(now >= getattr(self,'_carrier_commit_log_at',-1.e30))
+            carrier_changed=(context['contact_carrier'] != self._local_stack_carrier)
+            carrier_due=(now >= self._carrier_commit_log_at)
             carrier_receipt=None
             if carrier_changed or (context['hits'] and carrier_due):
                 # Enrich a pure receipt only when it will be logged. Steady
@@ -25958,7 +24757,7 @@ class BattleRuntime(object):
         """Consume an actual lateral airborne blocker without ground drag."""
         if self._local_motion_soft_block:
             return lateral_x, lateral_z
-        trace = dict(getattr(self, '_local_world_collision_trace', None) or {})
+        trace = dict(self._local_world_collision_trace or {})
         speed = math.hypot(lateral_x, lateral_z)
         if speed > 0.0:
             self._apply_world_contact_impact(
@@ -26188,22 +24987,21 @@ class BattleRuntime(object):
                 minimum > maximum):
             raise RuntimeError(
                 '#1513 installed gun traverse limits are invalid')
-        aim_point = getattr(self._sender, 'aim_point', None)
-        get_shot_angles = getattr(self._runtime, 'get_shot_angles', None)
+        aim_point = (None if self._sender is None else self._sender.aim_point)
         rotator = getattr(self._avatar, 'gunRotator', None)
         body = self._local_stabilised_pose()
-        if (aim_point is not None and callable(get_shot_angles) and
-                rotator is not None and body is not None):
+        if (aim_point is not None and rotator is not None and
+                body is not None):
             # Gun limits are local to the current pitched/rolled body, not
             # world azimuth. On rocks, subtracting hull yaw can claim the
             # target is within the arc although the actual gun is at a stop.
-            relative_yaw, unused_pitch = get_shot_angles(
+            relative_yaw, unused_pitch = self._runtime.get_shot_angles(
                 descriptor, self._runtime.math.Matrix(body),
                 (float(rotator.turretYaw), float(rotator.gunPitch)),
                 self._vector(aim_point))
             relative_yaw = float(relative_yaw)
         else:
-            aim_yaw = float(getattr(self._sender, 'aim_yaw', self._local_yaw))
+            aim_yaw = float((self._local_yaw if self._sender is None else self._sender.aim_yaw))
             relative_yaw = aim_yaw - float(self._local_yaw)
         relative_yaw = ((relative_yaw + math.pi) %
                         (2.0 * math.pi) - math.pi)
@@ -26295,7 +25093,7 @@ class BattleRuntime(object):
                 yaw, self._local_pitch, self._local_roll)
         if direction < 0.0:
             now = self._clock()
-            if now >= getattr(self, '_local_attitude_chart_log_at', -1.e30):
+            if now >= self._local_attitude_chart_log_at:
                 native_input_diagnostics.write_json_record('LOCAL ATTITUDE CHART', dict(
                     before=previous, after=(yaw,self._local_pitch,self._local_roll),
                     position=self._local_position, at=now,
@@ -26338,12 +25136,12 @@ class BattleRuntime(object):
         self._local_position, self._local_yaw = settled,yaw
         self._update_local_presentation(entity,dt)
         now = self._clock()
-        if now >= getattr(self,'_local_wreck_log_at',-1.e30):
+        if now >= self._local_wreck_log_at:
             self._local_wreck_log_at = now+1.0
             native_input_diagnostics.write_json_record('WRECK POSE',dict(
                 phase='local_passive_step',player=getattr(self.client,'player_id',None),
                 before=position,after=settled,vertical_speed=self._local_vertical_speed,
-                airborne=self._local_airborne,carrier=getattr(self,'_local_stack_carrier',None)))
+                airborne=self._local_airborne,carrier=self._local_stack_carrier))
 
     def _drive_local_step(self, dt):
         if self._sender is None or self._server is None:
@@ -26413,13 +25211,13 @@ class BattleRuntime(object):
             }
         turret_tick_pose = None
         turret_suspension_snapshot = None
-        if getattr(self, '_detached_turret_obstacles', None) is not None:
+        if self._detached_turret_obstacles is not None:
             turret_tick_pose = self._local_turret_pose(
                 position, yaw, self._local_pitch, self._local_roll)
             turret_suspension_snapshot = self._local_suspension_state_snapshot()
         contact_path = None
-        reader = getattr(self._destructibles, 'take_ground_skip_count', None)
-        if callable(reader):
+        reader = (None if self._destructibles is None else self._destructibles.take_ground_skip_count)
+        if reader is not None:
             reader()
         slope_pitch = (0.0 if self._local_airborne else
                        self._smoothed_drive_pitch(position, yaw))
@@ -26511,8 +25309,7 @@ class BattleRuntime(object):
             elif not self._local_airborne:
                 # Keep the first blocking witness: a later clear deflection
                 # probe must not erase the reason this drive slice slowed.
-                primary_contact = dict(getattr(
-                    self, '_local_world_collision_trace', None) or {})
+                primary_contact = dict(self._local_world_collision_trace or {})
                 if self._local_motion_cap_crushed:
                     # The speed cap only proves that this vehicle may crush the
                     # exact item.  It is never copied vehicle momentum.  Keep
@@ -26567,8 +25364,7 @@ class BattleRuntime(object):
             else:
                 # The old airborne branch withheld X/Z travel but retained
                 # full speed forever, pinning the falling hull to a cliff.
-                primary_contact = dict(getattr(
-                    self, '_local_world_collision_trace', None) or {})
+                primary_contact = dict(self._local_world_collision_trace or {})
                 if not self._local_motion_soft_block:
                     self._apply_world_contact_impact(
                         entity, primary_contact, self._local_speed, yaw)
@@ -26660,8 +25456,7 @@ class BattleRuntime(object):
                 # A catalog hard body or an unresolved kinetic contact owns
                 # the same angular stop as the arena edge.  Translation already
                 # passed the unchanged native world probe above.
-                primary_turn_trace = dict(getattr(
-                    self, '_local_world_collision_trace', None) or {})
+                primary_turn_trace = dict(self._local_world_collision_trace or {})
                 recovery = self._recover_local_world_turn(
                     entity, position, yaw, turn, dt, primary_turn_trace)
                 if recovery is not None:
@@ -26705,8 +25500,7 @@ class BattleRuntime(object):
         # together with yaw by pi. Transport its reference axis too before
         # rebasing inertial world velocity at the end of this slice.
         motion_yaw += _angle_delta(uncanonical_yaw, yaw)
-        slide_motion_applied = bool(getattr(
-            self, '_local_suspension_slide_motion_this_tick', False))
+        slide_motion_applied = bool(self._local_suspension_slide_motion_this_tick)
         suspension_active = bool(
             self._local_suspension_params is not None and
             not self._local_suspension_disabled)
@@ -26796,9 +25590,6 @@ class BattleRuntime(object):
                 vehicle_physics.rebase_airborne_velocity(
                     self._local_speed, self._local_air_lateral,
                     motion_yaw, yaw))
-        self._report_local_contact_tick(
-            contact_path, previous_speed, slope_pitch,
-            position[1] - tick_pose[1])
         self._local_position, self._local_yaw = position, yaw
         self._report_local_hydraulic_motion(
             entity, tick_pose, tick_attitude, dt, previous_speed,
@@ -26907,11 +25698,7 @@ class BattleRuntime(object):
         """Present copied 0.8.2 bot poses through the remote filter."""
         applied = False
         now = self._clock()
-        try:
-            control_pose_epoch = int(getattr(
-                self._bots, '_sample_time_us'))
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            control_pose_epoch = None
+        control_pose_epoch = self._bots._sample_time_us
         for state in states:
             if not isinstance(state, dict) or state.get('id') is None:
                 continue
@@ -26967,9 +25754,9 @@ class BattleRuntime(object):
                 bool(state.get('airborne', False)))
             pose_signature = (
                 lifecycle, x, y, z, rotation,
-                # NativeRemoteVehicle derives its motion overlay from pose
-                # deltas. An exact speed edge with an unchanged final pose
-                # must still settle or resume that overlay once. While any
+                # The worker's RemoteVehicle derives its filter velocity from
+                # pose deltas. An exact speed edge with an unchanged final pose
+                # must still settle or resume that velocity once. While any
                 # canonical motion remains active, replay one identical pose
                 # per control epoch so a physically blocked Bot publishes
                 # zero native velocity instead of retaining its prior delta.
@@ -26996,22 +25783,19 @@ class BattleRuntime(object):
                     self._warn_optional_failure(
                         'bot pose %s' % bot_id,
                         RuntimeError('entity=%s position=%r rotation=%r: %s' % (
-                            engine_id, tuple(position), rotation, error)),
+                            engine_id, tuple(position), rotation, _error_text(error))),
                         disable=False)
                 else:
                     record['_authority_pose_signature'] = pose_signature
                     self._authority_pose_writes += 1
-            # Hydraulic body matrices are live providers. Replaying an
-            # identical setHullAimingAnglesDelta input every render callback
-            # does not advance them; current hull pitch and Siege state below
-            # fence every input that can change that value.
             # World barrel yaw includes hull pitch/roll. The matrix setter
             # consumes hull-relative traverse, just like projectile geometry.
+            # A Siege edge can replace the gun's static component angles.
             presentation_aim = (yaw + turret_yaw
                 if 'turret_yaw' in state else aim_yaw)
             aim_signature = (
                 lifecycle, yaw, presentation_aim, gun_pitch,
-                rotation[1], int(state.get('siege_state', 0) or 0))
+                int(state.get('siege_state', 0) or 0))
             if record.get('_authority_aim_signature') == aim_signature:
                 self._authority_aim_skips += 1
             else:
@@ -27023,7 +25807,7 @@ class BattleRuntime(object):
                     self._warn_optional_failure(
                         'bot aim %s' % bot_id,
                         RuntimeError('entity=%s aim=(%r, %r, %r): %s' % (
-                            engine_id, yaw, aim_yaw, gun_pitch, error)),
+                            engine_id, yaw, aim_yaw, gun_pitch, _error_text(error))),
                         disable=False)
                 else:
                     record['_authority_aim_signature'] = aim_signature
@@ -27111,9 +25895,7 @@ class BattleRuntime(object):
         vehicle = self._remote_factory.get(record['engine_id'])
         if vehicle is None:
             return False
-        if (record.get('native_remote') and
-                not bool(getattr(
-                    vehicle, '_offlineNativeDrawVisible', True)) and
+        if (not bool(getattr(vehicle, '_offlineNativeDrawVisible', True)) and
                 not record.get('_remote_track_pending')):
             # A successful hide-edge zero feed is already terminal.  Keep
             # accepting hidden state changes for dedupe bookkeeping without
@@ -27188,10 +25970,9 @@ class BattleRuntime(object):
             else (None, 'unavailable', None, None))
         sys.stdout.write(
             '[Offline LAN 0.9.22] bot tracks id=%s mode=%r fed=(%.3f, %.3f) '
-            'wrote=%r outcome=%s hidden=%s engine=%s scroll=%r error=%r\n' % (
+            'wrote=%r outcome=%s hidden=%s engine=%s scroll=%r\n' % (
                 vehicle.bw_entity_id, mode, left, right, written, outcome,
-                hidden, engine_owned, vehicle.track_scroll_readback(),
-                self._remote_factory.track_animation_error))
+                hidden, engine_owned, vehicle.track_scroll_readback()))
         return True
 
     def _sight_collision_filter(self):
@@ -27213,11 +25994,7 @@ class BattleRuntime(object):
                 SIGHT_COLLISION_FILTER_SECONDS and
                 now >= self._sight_filter_built_at):
             return self._sight_filter
-        probe = getattr(self._destructibles, 'sight_collision_filter', None)
-        if not callable(probe):
-            self._sight_filter = None
-            self._sight_filter_built_at = now
-            return None
+        probe = self._destructibles.sight_collision_filter
         try:
             prepared = probe()
         except Exception:
@@ -27225,41 +26002,6 @@ class BattleRuntime(object):
         self._sight_filter = prepared if callable(prepared) else None
         self._sight_filter_built_at = now
         return self._sight_filter
-
-    def _spot_segment_clear(self, observer_position, target_position):
-        """Static-world line of sight for one spotting pair.
-
-        The hidden worker owns spotting and the visible client samples the
-        same pair for its own presentation, so both cast this one ray. A more
-        permissive client ray would draw an enemy the authority never spotted.
-        """
-        start = self._vector((
-            observer_position[0],
-            observer_position[1] + spotting.OBSERVER_EYE_HEIGHT,
-            observer_position[2]))
-        end = self._vector((
-            target_position[0],
-            target_position[1] + spotting.TARGET_CHECK_HEIGHT,
-            target_position[2]))
-        broken_filter = self._sight_collision_filter()
-        collide_sight = getattr(self._destructibles, 'collide_sight_segment', None)
-        if callable(collide_sight):
-            hit = collide_sight(self._avatar.spaceID, start, end,
-                broken_filter, self._runtime.bigworld.wg_collideSegment)
-        elif broken_filter is None:
-            hit = self._runtime.bigworld.wg_collideSegment(
-                self._avatar.spaceID, start, end, 128)
-        else:
-            hit = self._runtime.bigworld.wg_collideSegment(
-                self._avatar.spaceID, start, end, 128, broken_filter)
-        clear = bool(
-            hit is None or
-            (hit[0] - start).length + spotting.SIGHT_END_TOLERANCE >=
-            (end - start).length)
-        report = getattr(self._destructibles, 'report_sight_contact', None)
-        if not clear and callable(report):
-            report(self._avatar.spaceID, start, end, hit)
-        return clear
 
     @staticmethod
     def _spot_entity_pose(position, entity=None, state=None):
@@ -27287,14 +26029,14 @@ class BattleRuntime(object):
             phase=int(max(0, self._turret_server_time_ms()) / 2000))
         ends = spotting.vehicle_check_points(target_descriptor, target)
         broken_filter = self._sight_collision_filter()
-        collide_sight = getattr(self._destructibles, 'collide_sight_segment', None)
-        report = getattr(self._destructibles, 'report_sight_contact', None)
+        collide_sight = (None if self._destructibles is None else self._destructibles.collide_sight_segment)
+        report = (None if self._destructibles is None else self._destructibles.report_sight_contact)
         best_cover = None
         for start_point in starts:
             start = self._vector(start_point)
             for end_point in ends:
                 end = self._vector(end_point)
-                if callable(collide_sight):
+                if collide_sight is not None:
                     hit = collide_sight(self._avatar.spaceID, start, end,
                         broken_filter, self._runtime.bigworld.wg_collideSegment)
                 else:
@@ -27305,7 +26047,7 @@ class BattleRuntime(object):
                 if (hit is not None and
                         (hit[0] - start).length + spotting.SIGHT_END_TOLERANCE <
                         (end - start).length):
-                    if callable(report):
+                    if report is not None:
                         report(self._avatar.spaceID, start, end, hit)
                     continue
                 cover = self._foliage_camouflage_bonus(
@@ -27316,73 +26058,6 @@ class BattleRuntime(object):
                     return {'line_of_sight': True, 'foliage_bonus': 0.0}
         return {'line_of_sight': best_cover is not None,
                 'foliage_bonus': best_cover or 0.0}
-
-    def _bot_visibility(self, source, target, fired_recently=False):
-        descriptors = []
-        for state in (source, target):
-            kind = 'player' if state.get('kind') == 'human' else 'bot'
-            actor = state.get('network_id', state.get('id', 0))
-            record = self._records.get('%s:%s' % (kind, actor))
-            entity = self._server_entity(record['engine_id']) if record else None
-            descriptors.append(getattr(entity, 'typeDescriptor', None))
-        return self._spot_geometry(source, target, descriptors[0], descriptors[1],
-                                   fired_recently)
-
-    def _bot_visibility_async(self, source, target, fired_recently, now,
-                              fire_sequence, detection):
-        from gui.mods.offline_lan_0922.native_visibility import NativeVisibility
-        enabled = bool(self._foliage is not None and
-                       self._optional_feature_enabled('foliage camouflage'))
-        owner = (self._generation, self._bots.round_id, self._avatar.spaceID)
-        service = getattr(self, '_native_visibility', None)
-        if service is not None and (service.foliage is not self._foliage or
-                service.enabled != enabled or
-                getattr(self, '_native_visibility_owner', None) != owner):
-            service.close()
-            self._native_visibility = None
-            service = None
-        if service is None:
-            service = NativeVisibility.create(self._foliage, enabled)
-            self._native_visibility = service
-            self._native_visibility_owner = owner
-        if service is None:
-            return self._bot_visibility(source, target, fired_recently)
-        descriptors = []
-        identity = [self._avatar]
-        actors = []
-        for state in (source, target):
-            kind = 'player' if state.get('kind') == 'human' else 'bot'
-            actor = state.get('network_id', state.get('id', 0))
-            record = self._records.get('%s:%s' % (kind, actor))
-            entity = self._server_entity(record['engine_id']) if record else None
-            descriptor = getattr(entity, 'typeDescriptor', None)
-            descriptors.append(descriptor)
-            identity.extend((record, entity, descriptor))
-            actors.extend((kind, int(actor)))
-        broken_filter = self._sight_collision_filter()
-        collide_sight = getattr(self._destructibles, 'collide_sight_segment', None)
-        report = getattr(self._destructibles, 'report_sight_contact', None)
-
-        def query_ray(start_point, end_point):
-            start, end = self._vector(start_point), self._vector(end_point)
-            if callable(collide_sight):
-                hit = collide_sight(self._avatar.spaceID, start, end,
-                    broken_filter, self._runtime.bigworld.wg_collideSegment)
-            else:
-                args = (self._avatar.spaceID, start, end, 128)
-                if broken_filter is not None:
-                    args += (broken_filter,)
-                hit = self._runtime.bigworld.wg_collideSegment(*args)
-            clear = bool(hit is None or
-                (hit[0] - start).length + spotting.SIGHT_END_TOLERANCE >=
-                (end - start).length)
-            if not clear and callable(report):
-                report(self._avatar.spaceID, start, end, hit)
-            return clear
-
-        return service.request(tuple(actors), tuple(identity), source, target,
-            descriptors, int(max(0, self._turret_server_time_ms()) / 2000),
-            detection, now, fire_sequence, query_ray)
 
     def _bot_aim_context(self, source, target):
         """Keep candidate ownership on the current source/target records."""
@@ -27530,7 +26205,7 @@ class BattleRuntime(object):
         profile = profile if isinstance(profile, dict) else {}
         if str(profile.get('class_tag') or '') == 'SPG':
             receipt['reason'] = 'artillery_owner'
-            if self._artillery is None or self._bots is None:
+            if self._artillery is None:
                 return False
             descriptor = self._bots._descriptors.get(int(source.get('id')))
             shell_index = max(0, int(source.get('shell_index', 0) or 0))
@@ -27582,11 +26257,7 @@ class BattleRuntime(object):
             # rotating cursor offered, which is uncorrelated with armour -
             # not knowing where to aim is that, and not the inverted armour
             # solve it would take to deliberately pick the worst plate.
-            # No reachable Bot runtime means no rating to read, so the part
-            # ranking stays on. A Bot must never lose a competence because
-            # the plumbing that scores it went missing.
-            ranks = (self._bots is None or
-                     self._bots.bot_aim_selection_allowed(source, target))
+            ranks = self._bots.bot_aim_selection_allowed(source, target)
             # Neither end of this lane is its own blocker. Both are alive,
             # so neither is in the wreck view either; keep the exclusion
             # structural so a later predicate cannot strand every gunner.
@@ -27597,7 +26268,7 @@ class BattleRuntime(object):
             exposed = None
             mechanical = receipt['checks']
             mechanical_fallback = None
-            reach_probe = getattr(self._bots, 'bot_aim_point_reachable', None)
+            reach_probe = self._bots.bot_aim_point_reachable
             for sample in attempts:
                 point = shot_geometry.vehicle_aim_point(sample, target)
                 check = dict(sample=sample, point=point, reachable=None, reason='world_blocked')
@@ -27611,13 +26282,11 @@ class BattleRuntime(object):
                         wreck_rows, (origin, point), lane_ends):
                     check['reason'] = 'wreck_blocked'
                     continue
-                reachable = (reach_probe(
+                reachable = reach_probe(
                     source, target, descriptor, origin, point)
-                    if callable(reach_probe) else None)
                 check.update(reachable=reachable, reason=(
                     'mechanically_unreachable' if reachable is False else 'exposed'))
-                if callable(reach_probe):
-                    check['mechanical'] = source.get('_aim_reachability_receipt')
+                check['mechanical'] = source.get('_aim_reachability_receipt')
                 if reachable is False:
                     # Keep an exposed fallback for bounded gun-angle recovery,
                     # but it cannot displace a reachable existing candidate.
@@ -27783,14 +26452,6 @@ class BattleRuntime(object):
                             vehicle, self._local_body_pose(), start, end,
                             self._runtime.math,
                             chassis_matrix=self._local_matrix)
-                    elif record.get('native_remote'):
-                        body_matrix, chassis_matrix = \
-                            self._projectile_vehicle_matrices(
-                                record, vehicle)
-                        collisions = collide_vehicle_at_matrix(
-                            vehicle, body_matrix, start, end,
-                            self._runtime.math,
-                            chassis_matrix=chassis_matrix)
                     else:
                         collide = getattr(
                             vehicle, 'collideSegmentExt', None)
@@ -27851,10 +26512,10 @@ class BattleRuntime(object):
         try:
             shape = tank_collision.chassis_shape(
                 vehicle.typeDescriptor)
-            blocker_radius = math.hypot(shape[0], shape[1])
         except Exception:
-            fallback = tank_collision.DEFAULT_SHAPE
-            blocker_radius = math.hypot(fallback[0], fallback[1])
+            # Without the blocker's body the lane proves nothing about it.
+            return {'clear': False}
+        blocker_radius = math.hypot(shape[0], shape[1])
         return {
             'clear': False,
             'blocker_kind': record.get('kind'),
@@ -28044,7 +26705,7 @@ class BattleRuntime(object):
                     source.get('_artillery_planned_target'), now)
                 return dict(failure, launch_failed=True,
                             fire_seq=int(fire_seq), shell_index=int(shell_index))
-        return receipt if ready and isinstance(receipt, dict) else None
+        return receipt if ready else None
 
     def _bot_artillery_friendly_lane(
             self, source, unused_target, descriptor, shell_index, receipt):
@@ -28175,8 +26836,7 @@ class BattleRuntime(object):
                 message.get('type') != 'bot_manifest' or
                 self._bots is None):
             return False
-        provider = getattr(self._bots, 'pending_manifest', None)
-        pending = provider() if callable(provider) else None
+        pending = self._bots.pending_manifest()
         if pending is None or pending != message:
             return False
         if now is None:
@@ -28185,7 +26845,7 @@ class BattleRuntime(object):
         retry_identity = (
             self._generation,
             (self._start_message or {}).get('round_id'),
-            getattr(self._bots, 'authority_id', None),
+            self._bots.authority_id,
             getattr(self.client, 'authority_epoch', None))
         if (self._bot_manifest_retry_identity == retry_identity and
                 self._bot_manifest_retry_deadline > 0.0 and
@@ -28206,8 +26866,7 @@ class BattleRuntime(object):
                         'startupTimeoutSeconds', 30.0)))
             self._bot_manifest_retry_identity = retry_identity
             return False
-        marker = getattr(self._bots, 'mark_manifest_enqueued', None)
-        if not callable(marker) or not marker(message):
+        if not self._bots.mark_manifest_enqueued(message):
             raise RuntimeError(
                 'enqueued bot manifest does not match the pending payload')
         self._next_bot_manifest_retry = 0.0
@@ -28221,19 +26880,16 @@ class BattleRuntime(object):
                 self._bots is None):
             return False
         if (self._battle_result is not None or
-                getattr(self._bots, 'finished', False)):
+                self._bots.finished):
             self._discard_pending_bot_manifest()
             return False
         start_round = (self._start_message or {}).get('round_id')
         current_identity = (
             self._generation, start_round,
-            getattr(self._bots, 'authority_id', None),
+            self._bots.authority_id,
             getattr(self.client, 'authority_epoch', None))
         if (self._bot_manifest_retry_identity is not None and
                 self._bot_manifest_retry_identity != current_identity):
-            self._discard_pending_bot_manifest()
-            return False
-        if getattr(self._bots, 'round_id', None) != start_round:
             self._discard_pending_bot_manifest()
             return False
         client_round = getattr(self.client, 'round_id', start_round)
@@ -28244,8 +26900,7 @@ class BattleRuntime(object):
         if callable(authority_check) and not authority_check():
             self._discard_pending_bot_manifest()
             return False
-        provider = getattr(self._bots, 'pending_manifest', None)
-        pending = provider() if callable(provider) else None
+        pending = self._bots.pending_manifest()
         if pending is None:
             self._next_bot_manifest_retry = 0.0
             self._bot_manifest_retry_deadline = 0.0
@@ -28262,9 +26917,7 @@ class BattleRuntime(object):
         return self._enqueue_bot_manifest(pending, now=now)
 
     def _discard_pending_bot_manifest(self):
-        discard = getattr(self._bots, 'discard_pending_manifest', None)
-        if callable(discard):
-            discard()
+        self._bots.discard_pending_manifest()
         self._next_bot_manifest_retry = 0.0
         self._bot_manifest_retry_deadline = 0.0
         self._bot_manifest_retry_identity = None
@@ -28329,11 +26982,7 @@ class BattleRuntime(object):
                 bot_id, shot_seq, max(0.0, _PROFILE_CLOCK() - timeline['wall']) * 1000.0))
         pending = self._bot_fire_confirmations.setdefault(bot_id, set())
         pending.add(shot_seq)
-        acknowledge = getattr(
-            self._bots, 'ack_projectile_launch', None)
-        if not callable(acknowledge):
-            raise RuntimeError(
-                'bot projectile outbox acknowledgement is unavailable')
+        acknowledge = self._bots.ack_projectile_launch
         while confirmed + 1 in pending:
             next_seq = confirmed + 1
             if not acknowledge(bot_id, next_seq):
@@ -28497,7 +27146,7 @@ class BattleRuntime(object):
         if accepted == shot_seq:
             self._remember_fire_timeline(('bot_publish', bot_id, shot_seq), {'wall': publish_wall})
             sys.stdout.write('[Offline LAN 0.9.22] BOT SHOT TIMING stage=publish bot=%d seq=%d simulation_age_ms=%.3f send_ms=%.3f\n' % (
-                bot_id, shot_seq, max(0.0, float(getattr(self._bots, '_sample_time_us', launch_time_us)) - launch_time_us) / 1000.0,
+                bot_id, shot_seq, max(0.0, float(self._bots._sample_time_us) - launch_time_us) / 1000.0,
                 max(0.0, _PROFILE_CLOCK() - publish_wall) * 1000.0))
         return accepted == shot_seq
 
@@ -28600,11 +27249,8 @@ class BattleRuntime(object):
                 self._last_bot_create_team = int(team)
         if created and not self._pending_bot_create_order and not (
                 self._bots_ready_reported):
-            # battle_start runs before the first bot is queued, so the native
-            # counters only mean something once the whole roster exists.
             self._bots_ready_reported = True
             self._bot_create_finished = now
-            self._report_memory('bots_ready')
         return created
 
     def _create_remote(self, event):
@@ -28621,7 +27267,7 @@ class BattleRuntime(object):
         if event.get('kind') == 'player' and (
                 self._worker_mode or state.get('vehicle_compact_descr')):
             descriptor = self._resolve_player_descriptor(state)
-        elif event.get('kind') == 'bot' and state.get('fitting'):
+        elif event.get('kind') == 'bot':
             fitting = state['fitting']
             descriptor = self._resolve_bot_fitted_descriptor(
                 state['vehicle'], fitting['tier'], fitting['crew_level'], fitting)
@@ -28654,28 +27300,15 @@ class BattleRuntime(object):
             _engine_rotation(yaw))
         if engine_id is None:
             raise RuntimeError('remote presentation returned no vehicle id')
-        interpolation_setter = getattr(
-            self._remote_factory, 'set_entity_interpolate_motion', None)
-        if callable(interpolation_setter):
-            interpolate_motion = (
-                event.get('kind') == 'bot' and
-                self._bot_authority_is_local(
-                    (self._start_message or {}).get(
-                        'bot_authority_id')))
-            interpolation_setter(engine_id, interpolate_motion)
         self._records[key] = {
             'engine_id': engine_id, 'state': state,
             'kind': event.get('kind'), 'network_id': event.get('id'),
             'local': False, 'presentation': True, 'ready': False,
-            'arena_added': bool(getattr(
-                self._remote_factory, 'native_entities', False)),
-            'native_remote': bool(getattr(
-                self._remote_factory, 'native_entities', False)),
             'properties': properties,
-            'spot_visible': bot_planner.bot_initially_visible(
+            'spot_visible': bot_lineup.bot_initially_visible(
                 int(state.get('team', 1)),
                 int(getattr(self.client, 'team', 1)), True),
-            'spot_marker_visible': bot_planner.bot_initially_visible(
+            'spot_marker_visible': bot_lineup.bot_initially_visible(
                 int(state.get('team', 1)),
                 int(getattr(self.client, 'team', 1)), True),
             'spot_until': 0.0, 'radio_spot_until': 0.0,
@@ -28753,8 +27386,8 @@ class BattleRuntime(object):
             record['ready'] = True
         else:
             status = ('completed', None)
-            status_getter = getattr(self._server, 'vehicleEnterStatus', None)
-            if callable(status_getter):
+            status_getter = (None if self._server is None else self._server.vehicleEnterStatus)
+            if status_getter is not None:
                 status = status_getter(record['engine_id'])
             if status[0] == 'failed':
                 raise RuntimeError('Vehicle %s enter failed: %s' % (
@@ -28766,9 +27399,10 @@ class BattleRuntime(object):
             record['ready'] = True
         if record.get('presentation'):
             # ArenaVehiclesPlugin decides whether a roster entry is already
-            # in AOI by reading BigWorld.entities during VEHICLE_ADDED. Set
-            # the spotting gate before that event, otherwise every enemy is
-            # permanently introduced on the minimap at battle load.
+            # in AOI by reading BigWorld.entities during VEHICLE_ADDED.
+            # NativeRemoteVehicleFactory.create publishes that event before
+            # the Vehicle enters the world; the spotting gate is applied at
+            # this asynchronous ready boundary.
             vehicle = self._remote_factory.get(record['engine_id'])
             if vehicle is None or vehicle.model is None:
                 raise RuntimeError('remote vehicle has no ready presentation')
@@ -28781,7 +27415,7 @@ class BattleRuntime(object):
                     # target caps, battle UI or shot/sound presentation in the
                     # hidden worker.
                     record['simulation_entity'] = True
-                elif record.get('native_remote'):
+                else:
                     vehicle._offlineNativeDrawVisible = initially_visible
                     set_draw_visibility(vehicle, initially_visible)
                     vehicle.targetCaps = []
@@ -28797,31 +27431,7 @@ class BattleRuntime(object):
                         record['visual_started'])
                     vehicle._offlineNativeMarkerVisible = bool(
                         record['world_marker_started'])
-                else:
-                    vehicle.appearance.changeVisibility(initially_visible)
                 record['presentation_initialized'] = True
-        if (not self._worker_mode and record.get('presentation') and
-                not record.get('arena_added')):
-            self._binding.arena_vehicle_added(record['engine_id'], {
-                'properties': record['properties'],
-                'team_killer': bool(
-                    (record.get('state') or {}).get('team_killer', False))})
-            record['arena_added'] = True
-            # ClientArena receives VEHICLE_ADDED before Chat2 asks its
-            # ArenaDP reader whether a teammate exists. Frame retries cover
-            # any native event propagation deferred past this callback.
-            self._start_team_chat_when_roster_ready()
-        if (not self._worker_mode and record.get('presentation') and
-                not record.get('native_remote') and
-                record.get('arena_added') and
-                record.get('spot_visible', True) and
-                not record.get('visual_started')):
-            self._binding.start_vehicle_visual(record['engine_id'], True)
-            record['visual_started'] = True
-            record['world_marker_started'] = True
-            record['minimap_started'] = True
-            if not self._record_alive(record, vehicle):
-                self._present_vehicle_dead(record, True)
         if record.get('presentation') and not self._worker_mode:
             self._set_record_spot_visibility(
                 record, record.get('spot_visible', True),
@@ -28984,7 +27594,7 @@ class BattleRuntime(object):
     def _report_local_siege_edge(self, stage, state, time_left_ms=None,
                                  input_seq=None):
         """Distinguish a mode lock from contact or missing drive input."""
-        count = getattr(self, '_local_siege_edge_reports', 0)
+        count = self._local_siege_edge_reports
         if count >= 128:
             return False
         self._local_siege_edge_reports = count + 1
@@ -29071,12 +27681,6 @@ class BattleRuntime(object):
             record['engine_id'], siege_state,
             float(time_left_ms) / 1000.0)
         record['presented_siege_state'] = siege_state
-        if (self._worker_mode and record.get('native_remote') and
-                self._remote_factory is not None):
-            updater = getattr(
-                self._remote_factory, 'update_entity_siege_pose', None)
-            if callable(updater):
-                updater(record['engine_id'])
         if record.get('local') and self._local_matrix is not None:
             self._select_local_siege_pose(
                 entity, siege_state in (
@@ -29098,7 +27702,7 @@ class BattleRuntime(object):
         if record.get('local') and self._local_physics is not None:
             self._local_physics = vehicle_physics.derive_params(
                 entity.typeDescriptor,
-                self._local_factors(entity.typeDescriptor))
+                self._required_local_effective_params()['factors'])
             self._local_suspension_params = None
             self._local_suspension_probe_trace = ()
             self._local_suspension_disabled = False
@@ -29121,7 +27725,7 @@ class BattleRuntime(object):
         """Compare nearby replicas' confirmed cursor and final model provider."""
         round_id = (self._start_message or {}).get('round_id')
         epoch = (self._generation, round_id)
-        if epoch != getattr(self, '_motion_probe_epoch', None):
+        if epoch != self._motion_probe_epoch:
             self._motion_probe_epoch = epoch
             self._motion_probe_next = 0.0
             self._motion_probe_count = 0
@@ -29213,7 +27817,7 @@ class BattleRuntime(object):
                     abs(_number(state.get('speed'))) > BOT_MOVING_SPEED or
                     abs(_number(state.get('movement_dir'))) > 0.5 or
                     abs(_number(state.get('rotation_dir'))) > 0.5)
-                if (record.get('native_remote') and not motion_intended and
+                if (not self._worker_mode and not motion_intended and
                         record.get('_remote_motion_settled_signature') !=
                         signature):
                     vehicle = self._remote_factory.get(record['engine_id'])
@@ -29224,17 +27828,17 @@ class BattleRuntime(object):
                         if settled:
                             record['_remote_motion_settled_signature'] = \
                                 signature
-            if record.get('native_remote') and not alive:
+            if not self._worker_mode and not alive:
                 vehicle = self._remote_factory.get(record['engine_id'])
                 reconcile = getattr(vehicle, 'reconcile_wreck_pose', None)
                 if callable(reconcile):
                     self._run_optional_feature('dead remote pose readback',
                         reconcile, (now, pose_changed), disable=False)
-            # XYZ/roll do not change the aim input. Pitch remains an input
-            # for a worker's hydraulic geometry, and an applied Siege edge
-            # can replace the installed gun's static component angles.
+            # XYZ, pitch and roll do not change the aim input. An applied
+            # Siege edge can replace the installed gun's static component
+            # angles.
             aim_signature = (
-                lifecycle, yaw, pitch, presentation_aim, gun_pitch,
+                lifecycle, yaw, presentation_aim, gun_pitch,
                 record.get('presented_siege_state'))
             aim_changed = aim_signature != record.get('_remote_aim_signature')
             if aim_changed:
@@ -29283,8 +27887,6 @@ class BattleRuntime(object):
             if self._remote_factory is not None:
                 if self._outlined_engine_id == record.get('engine_id'):
                     self._clear_target_outline()
-                if not record.get('native_remote'):
-                    self._stop_remote_visual(record)
                 self._remote_factory.destroy(record['engine_id'])
             record['visible_destroy_requested'] = True
             return
@@ -29363,31 +27965,27 @@ class BattleRuntime(object):
             self._freeze_hidden_killer_camera(record, vehicle)
         signature = (visible, marker_visible, draw_vehicle, alive)
         if signature != record.get('_spot_presentation_signature'):
-            if record.get('native_remote'):
-                vehicle._offlineNativeDrawVisible = draw_vehicle
-                set_draw_visibility(vehicle, draw_vehicle)
-                vehicle.targetCaps = []
-                # Closing the draw pass is itself the track-presentation
-                # edge. Waiting for another pose update is insufficient:
-                # unchanged speed/yaw is deduplicated and could leave the
-                # last native belt/dust feed running for the whole dark
-                # interval. Settle it now, then force the first reveal-side
-                # pose to replay the authoritative speed and engine mode.
-                if not draw_vehicle:
-                    stop_tracks = getattr(vehicle, 'update_tracks', None)
-                    tracks_stopped = False
-                    if callable(stop_tracks):
-                        tracks_stopped = self._run_optional_feature(
-                            'remote track animation', stop_tracks,
-                            (0.0, 0.0, getattr(
-                                vehicle, 'engineMode',
-                                (ENGINE_MODE_IDLE, 0))))
-                    record['_remote_track_pending'] = not tracks_stopped
-                else:
-                    record['_remote_track_pending'] = True
-                    record.pop('_remote_track_state_signature', None)
+            vehicle._offlineNativeDrawVisible = draw_vehicle
+            set_draw_visibility(vehicle, draw_vehicle)
+            vehicle.targetCaps = []
+            # Closing the draw pass is itself the track-presentation edge.
+            # Waiting for another pose update is insufficient: unchanged
+            # speed/yaw is deduplicated and could leave the last native
+            # belt/dust feed running for the whole dark interval. Settle it
+            # now, then force the first reveal-side pose to replay the
+            # authoritative speed and engine mode.
+            if not draw_vehicle:
+                stop_tracks = getattr(vehicle, 'update_tracks', None)
+                tracks_stopped = False
+                if callable(stop_tracks):
+                    tracks_stopped = self._run_optional_feature(
+                        'remote track animation', stop_tracks,
+                        (0.0, 0.0, getattr(
+                            vehicle, 'engineMode', (ENGINE_MODE_IDLE, 0))))
+                record['_remote_track_pending'] = not tracks_stopped
             else:
-                vehicle.appearance.changeVisibility(draw_vehicle)
+                record['_remote_track_pending'] = True
+                record.pop('_remote_track_state_signature', None)
             # A fire transition received while this enemy was hidden had no
             # drawable compound. Reconcile it on the presentation edge, not
             # on every unrelated state or pose update.  The hide edge is the
@@ -29490,8 +28088,7 @@ class BattleRuntime(object):
             self._store_remote_visual_components(
                 record, world_started, minimap_started)
             record['spot_world_marker_visible'] = bool(world_started)
-            if record.get('native_remote'):
-                vehicle._offlineNativeMarkerVisible = bool(world_started)
+            vehicle._offlineNativeMarkerVisible = bool(world_started)
         return bool(world_started or minimap_started)
 
     def _spg_aiming_view_active(self):
@@ -29590,9 +28187,8 @@ class BattleRuntime(object):
         """
         if record.get('spot_feedback_sent'):
             return False
-        feedback_common = getattr(
-            self._runtime, 'battle_feedback_common', None)
-        event_types = getattr(feedback_common, 'BATTLE_EVENT_TYPE', None)
+        event_types = getattr(
+            self._runtime.battle_feedback_common, 'BATTLE_EVENT_TYPE', None)
         if event_types is None:
             raise RuntimeError(
                 '#1513 spotting feedback constants are unavailable')
@@ -29631,59 +28227,23 @@ class BattleRuntime(object):
     def _spotting_profile(self, descriptor, local=False):
         """Return the device and crew spotting inputs for one descriptor.
 
-        Both sides read the same ``factors`` dictionary the garage panel
-        reads; only the crew behind it differs, because a bot has the default
-        crew instead of the player's own.
+        The player's own tank uses its accepted row. Every other vehicle
+        reads the factors of its descriptor with the default crew.
         """
-        if local and getattr(self, '_replay_mode', False):
-            snapshot = self._accepted_local_effective_params()
-            if snapshot is not None:
-                return snapshot['spotting']
         if local:
-            if self._local_spotting_cache is None:
-                snapshot = self._garage_loadout_snapshot()
-                crew = snapshot['crew'] or None
-                self._local_spotting_cache = loadout_law.spotting_profile(
-                    descriptor, crew,
-                    level_increase=loadout_law.crew_level_increase(
-                        descriptor, snapshot['equipments'],
-                        loadout_law.crew_skill_names(crew) if crew else None),
-                    factors=self._local_factors(descriptor))
-            return self._local_spotting_cache
+            return self._required_local_effective_params()['spotting']
         # Every non-local vehicle carries the default crew, so its profile
         # depends only on the vehicle type and what is mounted on it.
         key = (_field(descriptor, 'name', ''),
                loadout_law.device_names(descriptor))
         profile = self._remote_spotting_cache.get(key)
         if profile is None:
-            profile = loadout_law.spotting_profile(
-                descriptor, None,
-                level_increase=loadout_law.crew_level_increase(descriptor),
-                factors=loadout_law.attribute_factors(descriptor))
+            factors = loadout_law.attribute_factors(descriptor)
+            if factors is None:
+                loadout_law.note_bare_factors(descriptor)
+            profile = loadout_law.spotting_profile(descriptor, factors=factors)
             self._remote_spotting_cache[key] = profile
         return profile
-
-    def _local_factors(self, descriptor):
-        """Cache the player's own #1513 attribute factors for this round."""
-        if self._local_factors_cache is None:
-            snapshot = self._garage_loadout_snapshot()
-            # updateAttrFactorsWithSplit treats every supplied equipment as
-            # active.  That is correct for passive fuel and food, but would
-            # leave the trigger-only Removed RPM Limiter permanently on.
-            # Until its activation and engine-damage lifecycle is modelled,
-            # omit that one item rather than granting a silent 10% power buff.
-            factor_equipments = (
-                tuple(snapshot['equipments']) +
-                tuple(snapshot.get('battle_boosters', ())))
-            equipments = tuple(
-                equipment for equipment in factor_equipments
-                if not any(
-                    'removedrpmlimiter' in name for name in
-                    loadout_law.equipment_names((equipment,))))
-            self._local_factors_cache = loadout_law.attribute_factors(
-                descriptor, snapshot['crew'] or None,
-                equipments) or False
-        return self._local_factors_cache or None
 
     @staticmethod
     def _player_ram_profile(snapshot, critical=None):
@@ -29738,23 +28298,9 @@ class BattleRuntime(object):
     @staticmethod
     def _base_invisibility(descriptor, profile, camouflage_id=None):
         """#1513 ``computeBaseInvisibility``, returned as ``(moving, still)``."""
-        crew_factor = profile['camouflage_factor']
-        calculator = getattr(descriptor, 'computeBaseInvisibility', None)
-        if callable(calculator):
-            try:
-                values = calculator(crew_factor, camouflage_id)
-                if isinstance(values, (list, tuple)) and len(values) >= 2:
-                    return (_number(values[0]), _number(values[1]))
-            except Exception:
-                pass
-        vehicle_type = _field(descriptor, 'type', {})
-        values = _field(vehicle_type, 'invisibility', (0.0, 0.0))
-        if not isinstance(values, (list, tuple)) or len(values) < 2:
-            values = (0.0, 0.0)
-        misc = _field(descriptor, 'miscAttrs', {})
-        return spotting.base_camouflage(
-            values[0], values[1], crew_factor=crew_factor,
-            invisibility_factor=_field(misc, 'invisibilityFactor', 1.0))
+        values = descriptor.computeBaseInvisibility(
+            profile['camouflage_factor'], camouflage_id)
+        return (_number(values[0]), _number(values[1]))
 
     @staticmethod
     def _invisibility_aspect(profile, moving, still_device_ready):
@@ -29790,9 +28336,7 @@ class BattleRuntime(object):
         if (self._foliage is None or not self._optional_feature_enabled(
                 'foliage camouflage')):
             return False
-        activate = getattr(self._foliage, 'activate_fallen_tree', None)
-        if not callable(activate):
-            return False
+        activate = self._foliage.activate_fallen_tree
         try:
             changed = bool(activate(chunk_id, item_index))
             if changed:
@@ -29807,10 +28351,8 @@ class BattleRuntime(object):
             return False
 
     def _fallen_tree_body_identities(self):
-        area_destructibles = getattr(
-            self._runtime, 'area_destructibles', None)
         animator = getattr(
-            area_destructibles, 'g_destructiblesAnimator', None)
+            self._runtime.area_destructibles, 'g_destructiblesAnimator', None)
         bodies = getattr(
             animator, '_DestructiblesAnimator__bodies', None)
         if not isinstance(bodies, (list, tuple)):
@@ -29829,9 +28371,9 @@ class BattleRuntime(object):
         return identities
 
     def _native_fallen_tree_pose(self, chunk_id, item_index):
-        profile_reader = getattr(
-            self._foliage, 'fallen_tree_profile', None)
-        if not callable(profile_reader):
+        profile_reader = (None if self._foliage is None else
+            self._foliage.fallen_tree_profile)
+        if profile_reader is None:
             return None
         profile = profile_reader(chunk_id, item_index)
         if profile is None:
@@ -29866,14 +28408,9 @@ class BattleRuntime(object):
     def _refresh_fallen_tree_foliage(self, now, force=False):
         if self._foliage is None:
             return False
-        pending_reader = getattr(
-            self._foliage, 'refreshing_fallen_tree_wires', None)
-        update = getattr(self._foliage, 'update_fallen_tree_pose', None)
-        settle = getattr(self._foliage, 'settle_fallen_tree', None)
-        if not (callable(pending_reader) and callable(update) and
-                callable(settle)):
-            return False
-        pending = tuple(pending_reader())
+        update = self._foliage.update_fallen_tree_pose
+        settle = self._foliage.settle_fallen_tree
+        pending = tuple(self._foliage.refreshing_fallen_tree_wires())
         if not pending:
             return False
         now = float(now)
@@ -29884,8 +28421,7 @@ class BattleRuntime(object):
             now + FALLEN_TREE_FOLIAGE_REFRESH_SECONDS)
         body_identities = self._fallen_tree_body_identities()
         manager = getattr(
-            getattr(self._runtime, 'area_destructibles', None),
-            'g_destructiblesManager', None)
+            self._runtime.area_destructibles, 'g_destructiblesManager', None)
         force_no_animation = bool(getattr(
             manager, 'forceNoAnimation', False))
         waiting = getattr(
@@ -30172,7 +28708,7 @@ class BattleRuntime(object):
                         'spot_marker_visible',
                         record.get('spot_visible', True))))
                 ally_key = (record.get('kind'), int(record.get('network_id', 0)))
-                remembered = ally_key in getattr(self, '_radio_ally_contacts', set())
+                remembered = ally_key in self._radio_ally_contacts
                 if not observers or observers[0] is None:
                     remembered = True  # Postmortem follows the team's live view.
                 elif not remembered:
@@ -30312,10 +28848,9 @@ class BattleRuntime(object):
         else:
             self._binding.stop_vehicle_minimap(entity_id)
         self._store_remote_visual_components(record, False, False)
-        if record.get('native_remote'):
-            vehicle = self._remote_factory.get(entity_id)
-            if vehicle is not None:
-                vehicle._offlineNativeMarkerVisible = False
+        vehicle = self._remote_factory.get(entity_id)
+        if vehicle is not None:
+            vehicle._offlineNativeMarkerVisible = False
         return True
 
     def _finalize_dead_remote_wreck(self, record, entity):
@@ -30336,9 +28871,8 @@ class BattleRuntime(object):
         vehicle = getter(record['engine_id']) or entity
         if vehicle is None:
             return False
-        if record.get('native_remote'):
-            vehicle._offlineNativeDrawVisible = True
-            vehicle.targetCaps = []
+        vehicle._offlineNativeDrawVisible = True
+        vehicle.targetCaps = []
         if getattr(vehicle, 'model', None) is None:
             record.pop('_spot_presentation_signature', None)
             return False
@@ -30511,7 +29045,7 @@ class BattleRuntime(object):
         pose = self._turret_detachment_pose(record, state, entity)
         if pose is None:
             return False
-        seed = bot_planner.stable_seed(
+        seed = bot_lineup.stable_seed(
             'turret-obstacle-v1',
             (self._start_message or {}).get('round_id'), key)
         plan = self._run_optional_feature(
@@ -30590,8 +29124,7 @@ class BattleRuntime(object):
         vehicles = []
         players = self._authority_players()
         states = dict(('player:%d' % raw['id'], raw) for raw in players)
-        if self._bots is not None:
-            states.update(('bot:%d' % key, state) for key, state in self._bots.states.items())
+        states.update(('bot:%d' % key, state) for key, state in self._bots.states.items())
         for key, state in states.items():
             record = self._records.get(key)
             entity = self._server_entity(record['engine_id']) if record else None
@@ -30685,10 +29218,6 @@ class BattleRuntime(object):
                         else:
                             vehicle['state'].pop(name, None)
                     vehicle['boxes'], vehicle['velocity'] = saved_boxes, saved_velocity
-                    motion = self._bots._native_motion_for(vehicle['state']['id'])
-                    if motion is not None:
-                        motion.patch_external(vehicle['state']['id'],
-                                              ('pose', 'velocity', 'terminal'))
                 self._warn_optional_failure('detached turret rigid body', error)
                 continue
             self._turret_sim_times[key] = motion_ms
@@ -30708,9 +29237,6 @@ class BattleRuntime(object):
             'delta_velocity': (hit['delta'][0], hit['delta'][2]),
             'correction': (hit['vehicle_correction'][0], hit['vehicle_correction'][2]),
         }, step, advance_push=False)
-        motion = self._bots._native_motion_for(state['id'])
-        if motion is not None:
-            motion.patch_external(state['id'], ('pose', 'velocity', 'terminal'))
         moved = (state['x']-before[0], 0.0, state['z']-before[2])
         vehicle['boxes'] = tuple((rigid_turret.add(center, moved), axes)
                                  for center, axes in vehicle['boxes'])
@@ -31130,18 +29656,10 @@ class BattleRuntime(object):
                 callable(health_changed)):
             health_changed(
                 native_health, int(attacker_id), int(attack_reason_id))
-        elif not record.get('native_remote'):
-            # Synthetic remotes need their local alive bit refreshed.  A
-            # stock Vehicle property callback is deliberately skipped here:
-            # it owns the same death/effect presentation we are suppressing.
-            notifier = getattr(entity, 'set_health', None)
-            if callable(notifier):
-                notifier(previous)
         previous_crew_active = getattr(entity, 'isCrewActive', crew_active)
         entity.isCrewActive = crew_active
         if (previous_crew_active != crew_active and
-                (not suppress_combat_presentation or
-                 not record.get('native_remote'))):
+                not suppress_combat_presentation):
             crew_notifier = getattr(entity, 'set_isCrewActive', None)
             if callable(crew_notifier):
                 crew_notifier(previous_crew_active)
@@ -31175,11 +29693,6 @@ class BattleRuntime(object):
                 self._clear_target_outline()
             if not suppress_combat_presentation:
                 self._release_target_lock(engine_id)
-                if not record.get('native_remote'):
-                    # A stock Vehicle already ran __onVehicleDeath from its
-                    # health/crew callback.  Synthetic remotes need the same
-                    # feedback signal explicitly.
-                    self._present_vehicle_dead(record, False)
         if record.get('local'):
             if dead:
                 self._local_speed = 0.0
@@ -31192,8 +29705,8 @@ class BattleRuntime(object):
                 crew_active, False)
         if not previous_dead and dead:
             if not suppress_combat_presentation:
-                killed = getattr(self._binding, 'arena_vehicle_killed', None)
-                if callable(killed):
+                killed = (None if self._binding is None else self._binding.arena_vehicle_killed)
+                if killed is not None:
                     killed(engine_id, int(attacker_id), int(reason_id))
                     self._report_local_kill_contract(
                         record, int(attacker_id), int(reason_id))
@@ -31264,18 +29777,16 @@ class BattleRuntime(object):
                 self._clear_target_outline()
             self._records.pop(event.get('entity'), None)
             self._records_revision += 1
-            if record.get('arena_added'):
+            if not self._worker_mode:
                 self._binding.arena_vehicle_removed(record['engine_id'])
             if self._remote_factory is not None:
-                if not record.get('native_remote'):
-                    self._stop_remote_visual(record)
                 self._remote_factory.destroy(record['engine_id'])
             return
         if record.get('ready'):
             self._records.pop(event.get('entity'), None)
             self._records_revision += 1
-            forget = getattr(self._server, 'forgetVehicleEnter', None)
-            if callable(forget):
+            forget = (None if self._server is None else self._server.forgetVehicleEnter)
+            if forget is not None:
                 forget(record['engine_id'])
             try:
                 visible = self._server_entity(
@@ -31445,10 +29956,7 @@ class BattleRuntime(object):
         shot_direction.normalise()
         if shot_direction.length <= 0.0:
             return self._reject_local_fire('shot_ray_unavailable')
-        state.scatter(
-            shot_direction,
-            bool(self._config and self._config.get('perfect_accuracy', False)),
-            dispersion_angle=dispersion_angle)
+        state.scatter(shot_direction, dispersion_angle=dispersion_angle)
         origin = tuple(_xyz(shot_origin))
         velocity = tuple(value * speed for value in _xyz(shot_direction))
         penetration_factor = combat_rules.sample_penetration_factor()
@@ -31584,9 +30092,6 @@ class BattleRuntime(object):
                 self._runtime.bigworld, self._avatar.spaceID,
                 cursor, end, direction, shot,
                 diagnostic=self._combat_diagnostics)
-            if not isinstance(result, dict):
-                raise RuntimeError(
-                    '#1513 destructible shot result must be a dictionary')
             scene_meta = ((projectile_state.get('payload') or {})
                           if isinstance(projectile_state, dict) else {})
             traced_prop = any(row.get('stage') in (
@@ -31598,7 +30103,7 @@ class BattleRuntime(object):
             if result.get('stop_distance') is not None or traced_prop or native_hit:
                 phase = ('world_stop' if result.get('stop_distance') is not None
                          else 'world_contact' if native_hit else 'world_traverse')
-                interface_meta = getattr(self, '_projectile_meta', {}).get(
+                interface_meta = self._projectile_meta.get(
                     self._projectile_destructible_context)
                 if interface_meta is None:
                     interface_meta = dict(scene_meta,
@@ -31758,7 +30263,7 @@ class BattleRuntime(object):
             # Python failures remain visible in the client log.
             sys.stdout.write(
                 '[Offline LAN 0.9.22] leave presentation cleanup failed: '
-                '%s\n' % error)
+                '%s\n' % _error_text(error))
 
         def leave_after_mailbox_returns():
             if (generation == self._generation and
@@ -31815,9 +30320,8 @@ class BattleRuntime(object):
         for value in (
                 self._avatar, self._binding, self._server,
                 self._remote_factory, self._local_model, self._local_matrix,
-                self._outlined_entity, self._outlined_vehicle,
-                self._outlined_model, self._projectiles, self._sixth_sense,
-                self._destructibles):
+                self._outlined_vehicle, self._outlined_model,
+                self._projectiles, self._sixth_sense, self._destructibles):
             if value is not None:
                 owners.append(value)
         if self._records:
@@ -31863,20 +30367,20 @@ class BattleRuntime(object):
                 # call g_appLoader separately or duplicate it.
                 self._runtime.compatibility.restore_lobby_account()
             except Exception as error:
-                restore_error = 'lobby restore failed: %s' % error
+                restore_error = 'lobby restore failed: %s' % _error_text(error)
                 if self.error:
                     self.error = '%s; %s' % (self.error, restore_error)
                 else:
                     self.error = restore_error
                 sys.stdout.write(
                     '[Offline LAN 0.9.22] deferred lobby restore failed: '
-                    '%s\n' % error)
+                    '%s\n' % _error_text(error))
                 try:
                     self._runtime.compatibility.disconnect()
                 except Exception as disconnect_error:
                     sys.stdout.write(
                         '[Offline LAN 0.9.22] offline disconnect after lobby '
-                        'restore failure failed: %s\n' % disconnect_error)
+                        'restore failure failed: %s\n' % _error_text(disconnect_error))
             else:
                 lobby_restored = True
                 sys.stdout.write(
@@ -31895,7 +30399,7 @@ class BattleRuntime(object):
                     # must never escape into BigWorld's callback dispatcher.
                     sys.stdout.write(
                         '[Offline LAN 0.9.22] deferred lobby completion '
-                        'failed: %s\n' % error)
+                        'failed: %s\n' % _error_text(error))
 
         try:
             callback_id = self._runtime.bigworld.callback(
@@ -31998,7 +30502,6 @@ class BattleRuntime(object):
                         cleanup_error = error
             else:
                 self._outlined_engine_id = None
-                self._outlined_entity = None
                 self._outlined_vehicle = None
                 self._outlined_model = None
             if engine_active:
@@ -32024,22 +30527,31 @@ class BattleRuntime(object):
         self._stack_pressure_sample_times = {}
         self._impact_descents = {}
         self._impact_descent_round = None
+        # Every later step still runs when an earlier one fails; the first
+        # recorded failure is raised once the round is fully torn down.
+        cleanup_error = None
         # Cancel native CPU work while its Python round owner still exists.
-        native_visibility = getattr(self, '_native_visibility', None)
+        native_visibility = self._native_visibility
         if native_visibility is not None:
-            native_visibility.close()
+            try:
+                native_visibility.close()
+            except Exception as error:
+                cleanup_error = error
             self._native_visibility = None
-        close_bots = getattr(self._bots, 'close', None)
-        if callable(close_bots):
-            close_bots()
-        audio = getattr(self, '_live_reload_sound', None)
+        if self._bots is not None:
+            try:
+                self._bots.close()
+            except Exception as error:
+                if cleanup_error is None:
+                    cleanup_error = error
+        audio = self._live_reload_sound
         if audio is not None:
             try:
                 audio.close()
             except Exception as error:
                 self._warn_optional_failure('live reload sound cleanup', error, disable=False)
             self._live_reload_sound = None
-        audio = getattr(self, '_replay_reload_sound', None)
+        audio = self._replay_reload_sound
         if audio is not None:
             try:
                 audio.close()
@@ -32048,40 +30560,40 @@ class BattleRuntime(object):
             self._replay_reload_sound = None
         combat_diagnostic = self._combat_diagnostics
         if combat_diagnostic is not None:
-            combat_diagnostic.close()
-            if self._frame_diagnostics is not None:
-                self._frame_diagnostics.note_combat_captures(
-                    combat_diagnostic.drain_completed())
-                self._frame_diagnostics.flush()
+            try:
+                combat_diagnostic.close()
+            except Exception as error:
+                if cleanup_error is None:
+                    cleanup_error = error
+            self._frame_diagnostics.note_combat_captures(
+                combat_diagnostic.drain_completed())
+            self._frame_diagnostics.flush()
         self._combat_diagnostics = None
-        cleanup_error = None
         try:
             self._restore_native_ram_contact_hook()
         except Exception as error:
-            cleanup_error = error
+            if cleanup_error is None:
+                cleanup_error = error
         self._native_ram_contact_proofs.clear()
         self._native_ram_contact_failures.clear()
         try:
-            self._stop_authority_worker_probe('battle_cleanup')
-        except Exception as error:
-            cleanup_error = error
-        try:
             self._remove_decal_probe()
         except Exception as error:
-            cleanup_error = error
+            if cleanup_error is None:
+                cleanup_error = error
         if self._projectiles is not None:
             try:
                 self._projectiles.reset(max(
                     self._projectiles.now, self._clock()))
             except Exception as error:
-                cleanup_error = error
+                if cleanup_error is None:
+                    cleanup_error = error
         self._projectiles = None
         self._projectile_meta = {}
         self._projectile_visual_meta = {}
         self._projectile_visual_terminals = _RecentIdSet()
         self._projectile_resolution_acks = _RecentIdSet()
         self._projectile_terminal_data = {}
-        self._projectile_scene_stop_reasons = {}
         self._projectile_target_positions = {}
         self._projectile_position_history = []
         self._projectile_historic_pose_cache = None
@@ -32100,13 +30612,15 @@ class BattleRuntime(object):
         try:
             self._runtime.compatibility.set_control_mode_listener(None)
         except Exception as error:
-            cleanup_error = error
+            if cleanup_error is None:
+                cleanup_error = error
         if self._sixth_sense is not None:
             sixth_sense = self._sixth_sense
             try:
                 sixth_sense.reset()
             except Exception as error:
-                cleanup_error = error
+                if cleanup_error is None:
+                    cleanup_error = error
             self._report_sixth_sense_summary(sixth_sense)
             self._sixth_sense = None
         try:
@@ -32135,7 +30649,8 @@ class BattleRuntime(object):
             try:
                 self._runtime.compatibility.retire_current_player()
             except Exception as error:
-                cleanup_error = error
+                if cleanup_error is None:
+                    cleanup_error = error
             # Native retirement and stock map ownership are independent
             # cleanup boundaries.  A partial onBecomeNonPlayer failure must
             # not prevent OfflineMapCreator from releasing its entity, space,
@@ -32166,8 +30681,10 @@ class BattleRuntime(object):
             # later failure in the engine-wide clear must not leave the old
             # Account alive: restore_lobby_account() would treat it as valid
             # and skip rebuilding the now-destroyed HangarSpace.
-            cleanup_error = self._force_clear_engine_player(
+            clear_error = self._force_clear_engine_player(
                 'lobby teardown retained the Account')
+            if clear_error is not None and cleanup_error is None:
+                cleanup_error = clear_error
         try:
             self._runtime.compatibility.deactivate_map()
         except Exception as error:
@@ -32191,7 +30708,6 @@ class BattleRuntime(object):
         self._mouse_target_matrix = None
         self._outline_report = None
         self._outline_logged_report = None
-        self._outlined_entity = None
         self._outlined_vehicle = None
         self._outlined_model = None
         self._outline_blocked = False
@@ -32225,8 +30741,6 @@ class BattleRuntime(object):
         self._next_bot_manifest_retry = 0.0
         self._bot_manifest_retry_deadline = 0.0
         self._bot_manifest_retry_identity = None
-        self._worker_probe = None
-        self._worker_probe_attempted = False
         self._worker_frame_callbacks = 0
         self._worker_probe_authority_callbacks = 0
         self._worker_probe_bot_generated = 0
@@ -32235,19 +30749,16 @@ class BattleRuntime(object):
         self._worker_probe_bot_count = 0
         self._worker_probe_simulation_caps = 0
         self._worker_probe_control_steps = 0
-        self._worker_probe_catchup_callbacks = 0
         self._worker_probe_control_debt_callbacks = 0
         self._worker_probe_max_control_step = 0.0
         self._worker_probe_control_debt = 0.0
-        self._worker_probe_max_control_debt = 0.0
         self._worker_probe_astar_budget_exhausted = 0
         self._worker_probe_astar_max_pending = 0
         self._authority_pose_writes = 0
         self._authority_pose_skips = 0
         self._authority_aim_writes = 0
         self._authority_aim_skips = 0
-        if self._frame_diagnostics is not None:
-            self._frame_diagnostics.reset()
+        self._frame_diagnostics.reset()
         self._has_sixth_sense = False
         self._has_expert = False
         self._has_deadeye = False
@@ -32375,8 +30886,6 @@ class BattleRuntime(object):
         self._projectile_interface_budget = None
         self._projectile_interface_capped_round = None
         self._spotted_signature = None
-        self._local_spotting_cache = None
-        self._local_factors_cache = None
         self._remote_spotting_cache = {}
         self._local_still_since = None
         self._published_vision_radius = None
@@ -32524,7 +31033,8 @@ class BattleRuntime(object):
         active_traceback = None
         if sys.exc_info()[0] is not None:
             active_traceback = traceback.format_exc()
-        self.error = str(error)
+        self.error = _error_text(error)
+        self.failure_record = self._classify_failure(error)
         self._generation += 1
         self._cancel_callbacks()
         self._retain_native_teardown_owners()
@@ -32534,9 +31044,9 @@ class BattleRuntime(object):
         except Exception as cleanup_failure:
             cleanup_error = cleanup_failure
             self.error = '%s; cleanup failed: %s' % (
-                self.error, cleanup_failure)
+                self.error, _error_text(cleanup_failure))
         self.state = 'failed'
-        if getattr(self, '_replay_mode', False):
+        if self._replay_mode:
             # This disposable process must not construct a fresh Account,
             # even after a native playback failure. Its session defers quit.
             self._report_failure(False, active_traceback)
@@ -32553,7 +31063,7 @@ class BattleRuntime(object):
                 return
             except Exception as schedule_failure:
                 self.error = '%s; lobby restore scheduling failed: %s' % (
-                    self.error, schedule_failure)
+                    self.error, _error_text(schedule_failure))
         self._retired_native_owners = []
         # A failed cleanup/schedule cannot remain LOGGED_ON without a valid
         # Account or Avatar.  LANSession owns only its socket/picker and must
@@ -32562,17 +31072,38 @@ class BattleRuntime(object):
             self._runtime.compatibility.disconnect()
         except Exception as disconnect_failure:
             self.error = '%s; offline disconnect failed: %s' % (
-                self.error, disconnect_failure)
+                self.error, _error_text(disconnect_failure))
         self._report_failure(False, active_traceback)
+
+    def _classify_failure(self, error):
+        """Decide once what this round's failure tells the room.
+
+        battle_failed carries the code and player; the hidden worker reads
+        this same record for the failure in its leave frame.
+        """
+        if isinstance(error, BotRosterUnavailable):
+            code, player_id = 'bot_roster_failed', error.player_id
+            detail = error.text or self.error
+        else:
+            code, player_id, detail = 'worker_failed', None, self.error
+        return {
+            'round_id': (self._start_message or {}).get('round_id'),
+            'code': code,
+            'player_id': player_id,
+            'detail': detail,
+        }
 
     def _report_failure(self, lobby_restored, active_traceback):
         callback = getattr(self.client, 'on_event', None)
         if callable(callback):
+            failure = self.failure_record or {}
             try:
                 callback('battle_failed', {
                     'message': self.error,
                     'round_id': (self._start_message or {}).get('round_id'),
                     'lobby_restored': lobby_restored,
+                    'code': failure.get('code', 'worker_failed'),
+                    'player_id': failure.get('player_id'),
                 })
             except Exception:
                 # A recovery notification is not allowed to replace the first

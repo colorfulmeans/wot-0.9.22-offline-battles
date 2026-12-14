@@ -4,6 +4,10 @@ import itertools
 import unittest
 
 import test_port_0922_battle_runtime as runtime_tests
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class DeferredAmmoSettingTests(unittest.TestCase):

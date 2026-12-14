@@ -28,8 +28,10 @@ class ModeTests(unittest.TestCase):
         self.regular=dict(id=99,team=1,alive=True,profile={'class_tag':'heavyTank'})
         self.states.append(self.regular)
         self.settings=dict(routes=[dict(id='spg',team=1,purpose='spg_attack',points=[[0,0,0],[0,100,0],[0,300,0]])])
+        from gui.mods.offline_lan_0922.ai.adapter import BotAdapter
         self.runtime=SimpleNamespace(round_id=1,_ordered_states=lambda:self.states,_bot_tactics={'maps':{'08_ruinberg':self.settings}},
-            _navigation_map_name='08_ruinberg',baked_graph=dict(objective_bases=[[0,0],[0,300]],objective_base_radii=[30,30]))
+            _navigation_map_name='08_ruinberg',baked_graph=dict(objective_bases=[[0,0],[0,300]],objective_base_radii=[30,30]),
+            adapter=BotAdapter('08_ruinberg',1),_cancel_artillery_intent=mock.Mock())
         self.addCleanup(mock.patch.stopall)
         mock.patch.object(recovery.bot_tactics_runtime,'graph_view',return_value=object()).start()
         mock.patch.object(recovery.bot_tactics_runtime,'validate_route',return_value=None).start()
@@ -40,7 +42,7 @@ class ModeTests(unittest.TestCase):
         spg_modes.update(self.runtime,0)
         self.assertEqual(3,sum(bool(s.get('_spg_initial')) for s in self.states))
         self.assertEqual(3,len(self.runtime._spg_mode_slots))
-        self.assertEqual('automatic',self.states[3]['_spg_deployment'])
+        self.assertEqual('waiting',self.states[3]['_spg_deployment'])
 
     def test_pre_battle_none_round_initializes_without_requiring_any_bots(self):
         self.runtime.round_id=None;self.states[:]=[]
@@ -67,7 +69,7 @@ class ModeTests(unittest.TestCase):
         slot=self.runtime._spg_mode_slots[(1,'1')];replacement=next(s for s in self.states if s['id']==slot['owner'])
         spg_modes.release_parking(self.runtime,replacement,failed=True);spg_modes.update(self.runtime,2)
         self.assertTrue(slot['disabled']);self.assertIsNone(slot['owner'])
-        self.assertEqual('automatic',replacement['_spg_deployment'])
+        self.assertEqual('waiting',replacement['_spg_deployment'])
         self.assertFalse(self.runtime._spg_mode_slots[(1,'2')]['disabled'])
         self.runtime.round_id=2;spg_modes.update(self.runtime,3)
         self.assertFalse(any(s['disabled'] for s in self.runtime._spg_mode_slots.values()))
@@ -83,7 +85,8 @@ class ModeTests(unittest.TestCase):
         self.assertEqual({4,5,6},{s['id'] for s in self.states if s.get('_spg_mode')=='sortie'})
         selected[0]['alive']=False;spg_modes.update(self.runtime,9)
         self.assertEqual(3,sum(s.get('_spg_mode')=='sortie' and s['alive'] for s in self.states))
-        self.assertTrue(all(s.get('_spg_deployment')=='waiting' for s in self.states[:3] if s['_spg_mode']=='deployment'))
+        # Position holders that stay behind keep deploying to their positions.
+        self.assertTrue(all(s.get('_spg_deployment')=='parking' for s in self.states[:3] if s['_spg_mode']=='deployment'))
 
     def test_empty_sortie_frees_normal_slot_and_keeps_unlimited_empty_travel(self):
         self.regular['alive']=False;spg_modes.update(self.runtime,0)
@@ -107,7 +110,26 @@ class ModeTests(unittest.TestCase):
         state['z']=0.;result=travel.apply(self.runtime,state,order,2)
         self.assertEqual('attack',result['authored_spg_connection']);self.assertEqual('sortie',state['_spg_mode'])
 
-    def test_missing_artillery_route_uses_an_ordinary_reserve_before_automatic(self):
+    def test_sortie_without_a_valid_attack_route_holds_and_fires_in_place(self):
+        self.regular['alive']=False;state=self.states[3]
+        quiet=dict(combat_mode='artillery_deploy',target_id=None,fire_allowed=False,move_position=(0,0,300))
+        firing=dict(quiet,target_id=44,fire_allowed=True,aim_position=(50,0,100))
+        with mock.patch.object(recovery,'select_route',return_value=None) as select:
+            for now,order in ((0,quiet),(1,firing),(2,quiet)):
+                result=travel.apply(self.runtime,state,order,now)
+                self.assertEqual('sortie',result['spg_mode'])
+                self.assertEqual('artillery_hold',result['combat_mode'])
+                self.assertEqual(0.,result['throttle_override'])
+                self.assertEqual((0.,0.,100.),result['move_position'])
+                self.assertFalse(result['route_join'])
+                self.assertNotIn('authored_spg_connection',result)
+                self.assertEqual(order['target_id'],result['target_id'])
+                self.assertEqual(order['fire_allowed'],result['fire_allowed'])
+        # One failed search is kept for the round; it is not repeated each update.
+        select.assert_called_once()
+        self.assertIs(False,state['_authored_spg_attack'])
+
+    def test_missing_artillery_route_uses_an_ordinary_reserve_road(self):
         self.regular['alive']=False;self.settings['routes']=[]
         row=dict(id='reserve',waypoints=[[50,0,0],[50,100,0],[0,300,0]],_route_tier='reserve')
         with mock.patch.object(recovery,'_catalog',return_value=[row]):
@@ -157,11 +179,11 @@ class ModeTests(unittest.TestCase):
         spg_modes.update(self.runtime,0)
         state=self.states[0]
         state['_authored_spg_travel']=dict(kind='attack',index=4)
-        state['_spg_automatic_attack']=True
+        state['_authored_spg_attack']=False
         self.runtime._decision_cache={state['id']:dict(combat_mode='old')}
         self.runtime.round_id=2;spg_modes.update(self.runtime,1)
         self.assertNotIn('_authored_spg_travel',state)
-        self.assertNotIn('_spg_automatic_attack',state)
+        self.assertNotIn('_authored_spg_attack',state)
         self.assertNotIn(state['id'],self.runtime._decision_cache)
 
 

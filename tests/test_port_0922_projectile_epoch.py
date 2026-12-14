@@ -1,6 +1,10 @@
 import unittest
 from unittest import mock
 from test_port_0922_battle_projectiles import _worker_battle, _bot_event
+import native_host
+
+def setUpModule():
+    native_host.install_module()
 
 
 class ProjectileEpochTests(unittest.TestCase):

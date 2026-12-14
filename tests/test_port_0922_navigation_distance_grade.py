@@ -6,6 +6,11 @@ import math
 import unittest
 from test_port_0922_navigation import TerrainGrid, StaticHullNavigationTests
 import test_port_0922_bot_runtime as bots
+import native_host
+
+
+def setUpModule():
+    native_host.install_module()
 
 class NavigationObservationTests(unittest.TestCase):
     def grid(self):
@@ -18,19 +23,18 @@ class NavigationObservationTests(unittest.TestCase):
         return grid
 
     def test_receipt_replays_legacy_distance_turn_and_avoidance_order(self):
-        for avoid in (None, [(20.,0.,23.)]):
-            grid = self.grid(); receipt = {}
-            result = grid.safe_local_target((20.,2.,20.), (10.,0.,80.), 1.,
-                avoid_points=avoid, diagnostic=receipt)
-            rows = [r for r in receipt['candidates'] if r['rejected'] is None]
-            expected = min(rows, key=lambda r:(r['D']+r['C'], abs(r['theta'])))
-            self.assertEqual(expected['point'], result)
-            for row in rows:
-                penalty = grid._penalty(grid.cell_for(row['point']), avoid, False)
-                self.assertAlmostEqual(abs(row['theta'])*3.5+penalty*2.,row['C'])
-            self.assertEqual(result, grid.safe_local_target(
-                (20.,2.,20.), (10.,0.,80.), 1., avoid_points=avoid))
-            self.assertNotIn('distance_then_grade', receipt)
+        grid = self.grid(); receipt = {}
+        result = grid.safe_local_target((20.,2.,20.), (10.,0.,80.), 1.,
+            diagnostic=receipt)
+        rows = [r for r in receipt['candidates'] if r['rejected'] is None]
+        expected = min(rows, key=lambda r:(r['D']+r['C'], abs(r['theta'])))
+        self.assertEqual(expected['point'], result)
+        for row in rows:
+            penalty = grid._penalty(grid.cell_for(row['point']), False)
+            self.assertAlmostEqual(abs(row['theta'])*3.5+penalty*2.,row['C'])
+        self.assertEqual(result, grid.safe_local_target(
+            (20.,2.,20.), (10.,0.,80.), 1.))
+        self.assertNotIn('distance_then_grade', receipt)
 
     def test_recorded_airfield_choice_retains_turn_cost(self):
         grid=self.grid(); grid._ground=lambda *args:0.; grid._penalty=lambda *args:0.
@@ -87,15 +91,6 @@ class SurfaceObservationTests(unittest.TestCase):
             runtime._drain_navigation_surface_trace(0.)
         self.assertIn('ValueError',output.getvalue())
         self.assertEqual(before,state)
-
-    def test_new_round_discards_queued_old_positions(self):
-        runtime=self._runtime(); state=self._wreck(runtime)
-        runtime._navigation_surface_probe=lambda *args:dict(status='missing')
-        runtime._queue_navigation_surface_trace(state,{},1.)
-        self.assertTrue(runtime._navigation_surface_queue)
-        message=dict(self.start);message['round_id']=runtime.round_id+1
-        runtime.battle_start(message)
-        self.assertEqual([],runtime._navigation_surface_queue)
 
 class RawSurfaceContractTests(unittest.TestCase):
     def test_signed_normal_is_directional_and_missing_stays_unknown(self):

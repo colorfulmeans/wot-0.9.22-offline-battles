@@ -1,7 +1,5 @@
 """Directed route admission, reviewed road gates and navigation ownership."""
 import copy
-import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -15,16 +13,8 @@ from gui.mods.offline_lan_0922 import bot_tactics_runtime as planning
 from gui.mods.offline_lan_0922 import spg_positions
 import bake_navigation_0922 as bake
 import test_port_0922_battle_runtime as native
-
-
-def legacy_baker():
-    # Git can check out CRLF on Windows; verify the unchanged vendored source.
-    raw = Path(bake.NAVIGATION_BAKER).read_bytes().replace(b'\r\n', b'\n')
-    assert hashlib.sha256(raw).hexdigest() == bake.NAVIGATION_BAKER_SHA256
-    spec = importlib.util.spec_from_file_location('airfield_review_baker', bake.NAVIGATION_BAKER)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from runtime_bundle_fixture import with_runtime
+import native_host
 
 
 def tiny_graph(width=8, height=8):
@@ -49,6 +39,7 @@ class RouteAdmissionTests(unittest.TestCase):
             g['links'][i] &= 0b10101010
         grid=spg_positions._Graph(g,g['bounds'])
         saved=copy.deepcopy(g)
+        native_host.install(self,module=spg_positions.native_math)
         for start in range(grid.size):
             position=(start%grid.width*grid.cell,0,start//grid.width*grid.cell)
             distances=grid.distances(position)
@@ -83,23 +74,7 @@ class AirfieldDefaultRoadTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.graph=json.loads((ROOT/'navgraphs/31_airfield.json').read_text())
-        cls.legacy=legacy_baker()
-
-    def test_original_routes_restored_exactly_for_both_teams(self):
-        original=json.loads((ROOT/'tests/fixtures/airfield-original-routes.json').read_text())
-        self.assertEqual(original,self.graph['routes'])
-        self.assertNotIn('bake_airfield_road_routes', (ROOT/'tools/bake_navigation_0922.py').read_text())
-
-    def test_all_six_routes_are_connected_and_fit_the_existing_wire(self):
-        grid=planning.graph_view('31_airfield',self.graph)
-        with mock.patch.object(grid,'distances',side_effect=AssertionError('full flood')):
-            for team,routes in self.graph['routes'].items():
-                for route in routes:
-                    self.assertLessEqual(len(route['waypoints']),16)
-                    self.assertIsNone(planning.validate_route(grid,dict(points=route['waypoints'])))
-                    self.assertIsNone(self.legacy._route_geometry_issue(route['waypoints']))
-        for one,two in zip(self.graph['routes']['1'],self.graph['routes']['2']):
-            self.assertEqual(list(reversed(one['waypoints'])),two['waypoints'])
+        cls.navgrid=bake.navgrid
 
     def test_corner_links_leave_the_three_closed_side_cells_unchanged(self):
         self.assertEqual(4,self.graph['bake']['local_adapter_directed_links_added'])
@@ -112,13 +87,13 @@ class AirfieldDefaultRoadTests(unittest.TestCase):
             cells=[bake._graph_state(self.graph,p)[0] for p in (a,b)]
             indices=[bake._graph_state(self.graph,p)[1] for p in (a,b)]
             delta=(cells[1][0]-cells[0][0],cells[1][1]-cells[0][1])
-            self.assertTrue(self.graph['links'][indices[0]] & (1<<self.legacy.DIRECTIONS.index(delta)))
-            self.assertTrue(self.graph['links'][indices[1]] & (1<<self.legacy.DIRECTIONS.index((-delta[0],-delta[1]))))
+            self.assertTrue(self.graph['links'][indices[0]] & (1<<self.navgrid.DIRECTIONS.index(delta)))
+            self.assertTrue(self.graph['links'][indices[1]] & (1<<self.navgrid.DIRECTIONS.index((-delta[0],-delta[1]))))
 
 
 class NavigationOwnershipTests(unittest.TestCase):
     def test_navigation_uses_bounded_destroyed_skin_adapter_and_retains_its_wall_hit(self):
-        battle=native.BattleRuntime(native._runtime())
+        battle=with_runtime(native.BattleRuntime(), native._runtime())
         battle._avatar=types.SimpleNamespace(spaceID=7)
         collision_filter=lambda unused,material: material!=73
         wall=((0,0,5),(0,0,-1),2)

@@ -724,8 +724,6 @@ class LanClientQueueTests(unittest.TestCase):
         client = self.activate()
         client.connected = False
         client.round_id = 7
-        client.server_capabilities = (
-            lan_client_module.LEAN_SNAPSHOT_MANIFEST_CAPABILITY,)
         client.last_snapshot = self.order_snapshot(29, bot_manifest=[])
         seen = []
         client.on_event = lambda kind, message: seen.append((kind, message))
@@ -1018,11 +1016,9 @@ class LanClientQueueTests(unittest.TestCase):
         notifications = []
         client.on_event = lambda kind, message: notifications.append(
             (kind, message))
-        stats = dict((name, 0) for name in (
-            'shots', 'direct_hits', 'piercings', 'damage',
-            'damage_received', 'damage_blocked', 'assist_track',
-            'assist_radio', 'assist_stun', 'kills', 'spotted',
-            'capture_points', 'dropped_capture_points'))
+        stats = dict(
+            (name, 0) for name in lan_client_module.RECEIPT_STAT_NAMES
+            if name not in lan_client_module.OPTIONAL_RECEIPT_STATS)
         receipt = {
             'type': 'battle_receipt', 'protocol': 'obsolete',
             'receipt_id': 'server:7:1',
@@ -1041,7 +1037,7 @@ class LanClientQueueTests(unittest.TestCase):
                 'name': 'P', 'vehicle': 'ussr:R11_MS-1',
                 'health': 1, 'death_reason': -1, 'xp': 0,
                 'is_team_killer': False, 'killer_kind': '', 'killer_id': 0,
-                'stats': stats,
+                'stats': stats, 'achievements': [],
             }],
             'interactions': [],
         }
