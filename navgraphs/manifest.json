@@ -5,207 +5,207 @@
     {
       "file": "01_karelia.json",
       "map": "01_karelia",
-      "sha256": "4a590cc2b04a8433f0c98a97a403218419b3ead271941dd27bc4cfb6e7875f00"
+      "sha256": "b56811335e1e6bf39d0fa26ca497c2d9419cbbed46b86dcbc0cf49a54c297381"
     },
     {
       "file": "02_malinovka.json",
       "map": "02_malinovka",
-      "sha256": "badd2eabfec8cb10b62a670cc8d8d7a6abab6a7f1cc307c7c3fdd7454d6a8c09"
+      "sha256": "e94479135817bc3fdcf98cd10d85236806dda2133bbb17bceb785d0a85fc96a1"
     },
     {
       "file": "04_himmelsdorf.json",
       "map": "04_himmelsdorf",
-      "sha256": "33a12270f1c5573c139cd0a963bec34990aa07b8468b35d2123a3d0b4f6e6eb3"
+      "sha256": "f6cc9588dd682673e59cd282e4b189b31cb4f739100a42c24254072636d91e9a"
     },
     {
       "file": "05_prohorovka.json",
       "map": "05_prohorovka",
-      "sha256": "f5423871607d9f898651d72d44367e7191fe25ef95614f448456024ddd8ac0ae"
+      "sha256": "7931a7871ba9401029f9b15910ca4b44cd52861a554ffa84afe8e78bc8bb7cf6"
     },
     {
       "file": "06_ensk.json",
       "map": "06_ensk",
-      "sha256": "30d220a59f89a358f47f517aeda7dc40e9541ad85950c8f3fe09872c6a8a1da2"
+      "sha256": "c1ff190707f7a453b97bf0def75985db2c0c775e028dd8aced8752d71a99cabc"
     },
     {
       "file": "07_lakeville.json",
       "map": "07_lakeville",
-      "sha256": "fce387107d7bf10df87214d7292358f01ff10a3b5d6a7d49710bbd5267c70785"
+      "sha256": "04ef3472bc119d0f9150e22bccbb5a9308ba40c715337af1496ecf1fa46a5f67"
     },
     {
       "file": "08_ruinberg.json",
       "map": "08_ruinberg",
-      "sha256": "88b48222d26d5bf3b7a1af8bcf2971ef4b1eb78d86e983bd13230e2dd77c51a3"
+      "sha256": "c4cf5666eaf1afa103c1133f9b56bcc61e29ad3493ba4e812718a26efe0dc9df"
     },
     {
       "file": "10_hills.json",
       "map": "10_hills",
-      "sha256": "523caca6e66b3dcfbde89c00929aa30208e7c3b638e5525e344cd9eca6f5976e"
+      "sha256": "82c8e643ebbff03664942312bb819e6c851476a623c89649f94b478ba9b23671"
     },
     {
       "file": "11_murovanka.json",
       "map": "11_murovanka",
-      "sha256": "b19b4581eb6da39fbf265091154bf558e2e1f62d5cc04c6cadf2a7b8740479ca"
+      "sha256": "5161c933ce86db515127f6f578aaba150822160496afd425ddeca0e13f140e53"
     },
     {
       "file": "13_erlenberg.json",
       "map": "13_erlenberg",
-      "sha256": "4b2f269cb9d8714eceb54edc3cd41d16f6d4ba23502c0835b570ce180e26b5f3"
+      "sha256": "8f2ccaad2da1f00b59d67b49db1e09b13d560ad2a9d0909884e686682e5eec97"
     },
     {
       "file": "14_siegfried_line.json",
       "map": "14_siegfried_line",
-      "sha256": "62fc9588d78396705f47d7d7e912970d64ffb06abc003c6333b138e1b2d14e85"
+      "sha256": "f70b2d9f768aee86a988838d761a2f6fda3968614f0248494615385696f9c44e"
     },
     {
       "file": "17_munchen.json",
       "map": "17_munchen",
-      "sha256": "3019898ac048b7e001f980cb5cb9169335ce0bab04a952e5eb33df24463879cd"
+      "sha256": "1098581d3083628fae043f2ac91f11e60a73fd81145386e5f34a0891dfa66e0f"
     },
     {
       "file": "18_cliff.json",
       "map": "18_cliff",
-      "sha256": "b8747f91dccefb9189fdda2669faec3f302a2343e42a2d304c49aacde15021f6"
+      "sha256": "0f6214d1595aa8e5ef1aecc44bddf389d5cdb571b386ae4a1572c5467484e46d"
     },
     {
       "file": "19_monastery.json",
       "map": "19_monastery",
-      "sha256": "ad99fc050d4289929d2c599b18d9a54454153119343ba7932726054b165587c4"
+      "sha256": "1c2cb4154a010137c5801d8d915219b551ace15946ac3915646951bed5c35a52"
     },
     {
       "file": "22_slough.json",
       "map": "22_slough",
-      "sha256": "0e465a8887bcb5e318bc0258830922ce7e8df924e2080ebb9a6765dbba97e958"
+      "sha256": "4cd4ee9f73b4c9f8bbd46291766e9e06ddc3f2a0ce2775e4cc481de847b34213"
     },
     {
       "file": "23_westfeld.json",
       "map": "23_westfeld",
-      "sha256": "110fcdb7310325fafdf78951fb4adb9620abd290264a2ceef0733075e5a51800"
+      "sha256": "0d49c04ef3c468103e0cd6c64326197e9ca2f5024fc18fb4fb2dbc0c532aa9d4"
     },
     {
       "file": "28_desert.json",
       "map": "28_desert",
-      "sha256": "15160e73eba263addb433f9d775012169fa6be8260505bcb3c33bcbb87be0b1b"
+      "sha256": "3d93e9cd1e675d89f93f8b37473b0c061d07f0667dc6a87198bab6ea8307f5b0"
     },
     {
       "file": "29_el_hallouf.json",
       "map": "29_el_hallouf",
-      "sha256": "1c9711d57eb5354e7e8048823d13de97888100439a8134e5e8c6d56b5a673d0a"
+      "sha256": "4e6a050a5a0f58926cf394a32ca2be61914dc8a50098bf77a6a6fea55bf21e1e"
     },
     {
       "file": "31_airfield.json",
       "map": "31_airfield",
-      "sha256": "44bd6feaf81909df405ac6202a7f73eae3650a0d0bf8423e256caec57980dfea"
+      "sha256": "f97f04824e9c0a6606472827de8ab48011616f3bb4abd63eb546bb63478f47a5"
     },
     {
       "file": "33_fjord.json",
       "map": "33_fjord",
-      "sha256": "d10ed10598eb0e6c1694ac7d7381c426266cce8150efc88ebfd5506dba784496"
+      "sha256": "cba3ee65279bb5b0f933d51dc3e221746202210c85a7d2134f995d3cd3fedf0c"
     },
     {
       "file": "34_redshire.json",
       "map": "34_redshire",
-      "sha256": "5a341fa1ac6961d1084ca8268c9c203560cadcc04298ac787628270c44ef48a3"
+      "sha256": "cd7cb90be7b8872c8450c32f7d111dd1a3ecd7cc022bd1e7d5f8ea6887c1942f"
     },
     {
       "file": "35_steppes.json",
       "map": "35_steppes",
-      "sha256": "0a6241e5e62cddcd47427384c759b3cb1a195c53d64392286d309dca61a65651"
+      "sha256": "94d32695cdf4317683f41f3cc6fad75e448a7b1aea795f0575598c4668077c9b"
     },
     {
       "file": "36_fishing_bay.json",
       "map": "36_fishing_bay",
-      "sha256": "43cca705b1b5adb808ec598d14d8eaad98bb0739af51b86fbfd3d569bd552657"
+      "sha256": "4d435ad4bb17553f6a47c92d296016cb7b21231098f2da323403908e60047f67"
     },
     {
       "file": "37_caucasus.json",
       "map": "37_caucasus",
-      "sha256": "3b9811a7f94783643f26a9bb16fe885af157d7b32b0f163632d748a925e38d98"
+      "sha256": "f1381effaf436b4cfde659b60896e95a0421dcec03aafc9f18fb4c85974b6c71"
     },
     {
       "file": "38_mannerheim_line.json",
       "map": "38_mannerheim_line",
-      "sha256": "c9c909d9841d69f5d7a1184cab1ed579408b3edc1775911d7ad8d46ef5b10db1"
+      "sha256": "703bccf2fe40093d96e65842996f64c44594d342d89c776cb3b90658e9eff62a"
     },
     {
       "file": "44_north_america.json",
       "map": "44_north_america",
-      "sha256": "f0372183286c0e6d8a44af6d279748e221108caf1c9420f3b07e80a31484476e"
+      "sha256": "d79c41da0726ab834ab02e36328b75af13e651f505e9597be8c32279274d0385"
     },
     {
       "file": "45_north_america.json",
       "map": "45_north_america",
-      "sha256": "17612d36625c9a31640fc284fb038b9ff75855ebe125bf1099c0a656a41300c0"
+      "sha256": "2bdf1dd3858ceeba474fd98bf975be3179bcfd562cbe2d73863d5e0d4cdefd54"
     },
     {
       "file": "47_canada_a.json",
       "map": "47_canada_a",
-      "sha256": "4d582d14904ccac0c6529ff0b8d93b228e241e9ae780f4f182c6a53cb77408df"
+      "sha256": "d6e37e5a2473d843cd0a73c4a7a0f236a8249f9cd74a0d2325f93a55758c0041"
     },
     {
       "file": "59_asia_great_wall.json",
       "map": "59_asia_great_wall",
-      "sha256": "6dcfd24aaa7eff9ee01d71ca0ac608fa87c25adf456cbda0bc0c028096747f19"
+      "sha256": "3ea317ca442f433e4127341e088d780bc6fb55e54c87b6f5dbf33deeb6a37e92"
     },
     {
       "file": "63_tundra.json",
       "map": "63_tundra",
-      "sha256": "4ff15a756515112acb05d82e4230ddb59ecb07c2cf9365eafdf6d55594c97d4a"
+      "sha256": "092dd4a83e7f4a96da54ce4027ddfb95b64a97f39a1fd1b684eaa162322353ee"
     },
     {
       "file": "73_asia_korea.json",
       "map": "73_asia_korea",
-      "sha256": "7036218aa66c1fb3df36ace8792038c9db9a9458722de720ef738433e062fb41"
+      "sha256": "2ecef55559fe6c4b647a6244e005d51691ed1e419867dafdaedc132bf85aa39f"
     },
     {
       "file": "83_kharkiv.json",
       "map": "83_kharkiv",
-      "sha256": "f9d9c496cd1b169eb6413451d01fc8aa2fa628bdac449da358eb061729b39b8b"
+      "sha256": "c1aa239358ae69cdfe9792d880688d19708b9f17577744b1188f77220bce6785"
     },
     {
       "file": "84_winter.json",
       "map": "84_winter",
-      "sha256": "2cf99aa9258d3c906882cb61cd6dc6e430d8611c45d86b13ada72b9be9e8fdf3"
+      "sha256": "808f4185f8247226c4119a3618c2b83146fdeee2acc1f304b5b7c4432e4fe61c"
     },
     {
       "file": "86_himmelsdorf_winter.json",
       "map": "86_himmelsdorf_winter",
-      "sha256": "450ba731c8a2077e634abfee306fb1729ff6089403647f30c199c7e251fd29ff"
+      "sha256": "c77351237144155c386a59a49fda62b132e97701ba4ca5c87f3c0459d6380d13"
     },
     {
       "file": "92_stalingrad.json",
       "map": "92_stalingrad",
-      "sha256": "e156c01d2115a85aac9ef064ae2bc2d1cc85b8e92cce0b2a9a888cb40124f479"
+      "sha256": "47ffe09c13b9848f4149196acee60cea99a907ac4e6fb275c2034b39bddda720"
     },
     {
       "file": "95_lost_city.json",
       "map": "95_lost_city",
-      "sha256": "2eed38af793aa95483e6c91b6e9644d515de997fbd2b897e31f89c276efaa6b0"
+      "sha256": "b0a233eea20f62aa2c34d2786f152640d7c6339c49dffa9b37f630c424920095"
     },
     {
       "file": "100_thepit.json",
       "map": "100_thepit",
-      "sha256": "01c70b0e01f21dfd3e37b80f852a9c0125d9a3a7a03a035883be9988b2836691"
+      "sha256": "b72497fd66a8e10d772438e6f9304833a4cd40c3777cc52fd6863878f6c16611"
     },
     {
       "file": "101_dday.json",
       "map": "101_dday",
-      "sha256": "1aaaf5b93142d5e94129574cc50ef94900fb71a527c8b1f7061338f3d05aa8df"
+      "sha256": "56492b502fe24a06e3b34e63f50149718186ffbc2beefca38f7c0b3c0f04f5be"
     },
     {
       "file": "103_ruinberg_winter.json",
       "map": "103_ruinberg_winter",
-      "sha256": "25c64044689a3c2df9bc47a12b74d071a2956f012cb69d6bc5cc7cae994f3aa5"
+      "sha256": "624563b9cddde4042cb96033022607361c69ab2d2a373a37049ecf74a7d007ef"
     },
     {
       "file": "112_eiffel_tower_ctf.json",
       "map": "112_eiffel_tower_ctf",
-      "sha256": "2f655c678047d7a776eb9b95460a70e53db3393c45a665484333380b319f0605"
+      "sha256": "8b4736f2f9111851b6329ee1e628b5898a59c5bc5b28ffdb4901a09162a751b9"
     },
     {
       "file": "114_czech.json",
       "map": "114_czech",
-      "sha256": "bf574d327f6527abda55054540fdf5ee4e389abfdc0f5e9cff6e974612855213"
+      "sha256": "abf6982e63a707e95cadb935351d9732991763fbdd9e7269f875584f050e183c"
     }
   ],
   "version": 2

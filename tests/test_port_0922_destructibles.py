@@ -4287,7 +4287,8 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
         self.assertEqual({}, getattr(
             destructibles_sensor, 'g_offh_destr_pending', {}))
 
-    def _direction_catalog_fixture(self, kind='fragile', destroyed=False):
+    def _direction_catalog_fixture(self, kind='fragile', destroyed=False,
+                                   impassable_wreck=False):
         filename = 'content/environment/test/normal/lod0/soft-item.model'
         mat_kind = 73 if kind == 'structure' else None
         destructibles_sensor.xrange = range
@@ -4298,6 +4299,11 @@ class DestructiblesCompatibilityTests(unittest.TestCase):
                     -0.5, -0.2, -0.5, 0.5, 1.8, 0.5, mat_kind]],
             },
         }))
+        if impassable_wreck:
+            # The baker proved this placement's wreck can stop a hull; the
+            # loader's validation is covered on real catalogs.
+            destructibles_sensor._destructible_catalog[
+                'impassable_wreck_instances'] = frozenset([(22, 37, mat_kind)])
         record = destructibles_sensor._destructible_catalog[
             'resources'][filename]
         math_module = types.ModuleType('Math')

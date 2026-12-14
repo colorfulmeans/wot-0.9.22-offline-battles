@@ -25,7 +25,7 @@ def geometry(client, name):
     original=baker.refine_terrain_edges
     original_obstacles=baker.compiled_navigation_obstacles
     try:
-        baker.compiled_navigation_obstacles=lambda c,v,l:original_obstacles(c,v,l,precise_regions=EXTRA_REGIONS)
+        baker.compiled_navigation_obstacles=lambda c,v,l,**kw:original_obstacles(c,v,l,precise_regions=EXTRA_REGIONS,**kw)
         baker.refine_terrain_edges=lambda graph,terrain,obstacles,navgrid:(terrain,obstacles,navgrid)
         return baker.bake_map_graph(client,name,existing_graph={'map':name})
     finally:
@@ -135,14 +135,9 @@ def build(name, client, contexts=None):
     return graph
 
 
-if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--client',required=True)
-    args=parser.parse_args()
-    contexts={}
-    graphs=[build(name,args.client,contexts) for name in MAPS]
-    # Seasonal artwork can alter a few wall samples. Publish only edges proved
-    # on BOTH maps, while retaining each map's own measured ground heights.
+def intersect_seasons(graphs):
+    """Seasonal artwork can alter a few wall samples. Publish only edges proved
+    on BOTH maps, while retaining each map's own measured ground heights."""
     for patches in zip(*(g['local_meshes'] for g in graphs)):
         for i in range(patches[0]['width']*patches[0]['height']):
             mask=patches[0]['links'][i]&patches[1]['links'][i]
@@ -150,6 +145,15 @@ if __name__=='__main__':
             for patch in patches:
                 patch['links'][i]=mask if supported else 0
                 if not supported:patch['heights_mm'][i]=None
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--client',required=True)
+    args=parser.parse_args()
+    contexts={}
+    graphs=[build(name,args.client,contexts) for name in MAPS]
+    intersect_seasons(graphs)
     for graph in graphs:
         name=graph['map']
         graph['bake']['local_meshes']['seasonal_topology']='intersection_of_independently_proved_links'

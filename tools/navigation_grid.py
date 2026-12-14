@@ -17,6 +17,7 @@ import zlib
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 'src', 'res', 'scripts', 'client'))
 
+from gui.mods.offline_lan_0922.ai.driver import HULL_PROBE_HEIGHTS  # noqa: E402
 from gui.mods.offline_lan_0922.ai.navigation import NAVIGABLE_WATER_DEPTH  # noqa: E402
 
 
@@ -32,8 +33,9 @@ SHALLOW_WATER_THRESHOLD = NAVIGABLE_WATER_DEPTH
 VEHICLE_HALF_WIDTH = 2.15
 BRIDGE_OBSTACLE_MARGIN = 1.0
 VEHICLE_CLEARANCE_HEIGHT = 2.40
-LOCAL_OBSTACLE_MAX_HEIGHT = 0.65
-VEHICLE_GROUND_CLEARANCE = LOCAL_OBSTACLE_MAX_HEIGHT
+# Collision from a hull's lowest probe ray up to VEHICLE_CLEARANCE_HEIGHT
+# above a cell's ground stops a hull there.
+OBSTACLE_FLOOR_HEIGHT = HULL_PROBE_HEIGHTS[0]
 MAX_GRADE_UP = 0.38
 MAX_GRADE_DOWN = 0.38
 # Normal tank routes must be controllable in both directions.  A drop that can
@@ -690,7 +692,7 @@ def bake_graph(map_name, bounds, bases, terrain, obstacles, cell_size=4.0,
             "vehicle_half_width": VEHICLE_HALF_WIDTH,
             "bridge_obstacle_margin": BRIDGE_OBSTACLE_MARGIN,
             "vehicle_clearance_height": VEHICLE_CLEARANCE_HEIGHT,
-            "vehicle_ground_clearance": VEHICLE_GROUND_CLEARANCE,
+            "obstacle_floor_height": OBSTACLE_FLOOR_HEIGHT,
             "max_grade": MAX_GRADE,
             "max_grade_up": MAX_GRADE_UP,
             "max_grade_down": MAX_GRADE_DOWN,
@@ -704,8 +706,6 @@ def bake_graph(map_name, bounds, bases, terrain, obstacles, cell_size=4.0,
             "bridge_surface_triangles": obstacles.bridge_surface_triangle_count,
             "bridge_surface_cells": len(obstacles.surface_cells),
             "soft_model_instances": obstacles.soft_instance_count,
-            "local_obstacle_instances": obstacles.local_instance_count,
-            "local_obstacle_max_height": LOCAL_OBSTACLE_MAX_HEIGHT,
             "obstacle_raster_cells": len(obstacles.cells),
             "skipped_models": obstacles.skipped,
             "rejected_water_nodes": rejected_water,

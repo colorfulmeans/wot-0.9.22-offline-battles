@@ -1,252 +1,252 @@
 {
   "maps": {
     "01_karelia": {
-      "digest": "c552d2188d873c034c2e7c5bf4928a038ed158be9883d6b42cbf4e0dc5e13e35",
+      "digest": "7ad35477b652acb2658c96611d25c67e0ea5dfedc7744b7eaad594a75970fcf1",
       "parking_groups": 6,
       "points": 384,
       "routes": 30
     },
     "02_malinovka": {
-      "digest": "3e50b6c1fb1aa27750c76e5fec78076a17307359d3abd4dad89385c1643eb5fa",
+      "digest": "ef3818d03cabef51159ef3fa758e2a25e1c4ee6521b0923079b34bbe35c1bedc",
       "parking_groups": 6,
       "points": 160,
       "routes": 14
     },
     "04_himmelsdorf": {
-      "digest": "d23cb88be2bcb18165b673e7640cdcfc9f8ac4e5550969e5908c75ccc679088e",
+      "digest": "b0ef5a6d1d590892e0049bb1e0b4f47e34843e11bcadccf687915a0dd2a09b16",
       "parking_groups": 6,
       "points": 248,
       "routes": 20
     },
     "05_prohorovka": {
-      "digest": "322fcd612ccefd1b3a3d20f5769a8bf1ada8db50cb5da4c225722516d54911df",
+      "digest": "384b936ee4322910d8d4f7f778a94b4907ef138ccde97017f1ee26bfa76dc035",
       "parking_groups": 6,
       "points": 162,
       "routes": 16
     },
     "06_ensk": {
-      "digest": "49327cd0b9161cfc6ec6b69154e58f9ea15af1b9818768bd70d8393fe0bddfe6",
+      "digest": "f6fe64a9db68f2a5b89af18cd97d37a8fb6fec3840abf318d2abeb35c8a066f7",
       "parking_groups": 6,
       "points": 209,
       "routes": 18
     },
     "07_lakeville": {
-      "digest": "f3242cb9a05867bc2e22ab239489532555ef657523d7a3adb064e2ffa6f92274",
+      "digest": "3593179633f7191dea25e671522079966acedd21ee5c5b218a7b90f3bc380ce6",
       "parking_groups": 6,
       "points": 274,
       "routes": 24
     },
     "08_ruinberg": {
-      "digest": "4acd457607c1970986d158e99c4ce996b3902065337b4d825ce11cd79d6d69c3",
+      "digest": "f04003855fc467b9f4d1735600834841f8195441e68cbe8495b0bf8b476955b4",
       "parking_groups": 6,
       "points": 208,
       "routes": 18
     },
     "100_thepit": {
-      "digest": "45d7db0fc513c00a427d3453c20806974581d9ed734b0225683331e62b61f1e9",
+      "digest": "678f6ad1ba302bfc266359fb16ce3f5027762c2c82d24a9a3bfc7a803b404e38",
       "parking_groups": 6,
       "points": 296,
       "routes": 30
     },
     "101_dday": {
-      "digest": "b0d095d04e90a6cf0dfd6091cce185b48c8f81d0e5e31b31469a711743507cfd",
+      "digest": "c3198ad958401791ed50a598a4735b2ea3332b485656968e8236e10c5a5cee1a",
       "parking_groups": 6,
       "points": 237,
       "routes": 20
     },
     "103_ruinberg_winter": {
-      "digest": "c27ac03916b1f01d0be019bf4bf60269837ed1cc9046fbfcafb3acbd63738f45",
+      "digest": "aab816896e199b8b735cb4805d072e21f9fec85e4b32de5cf90fdea2b21740ac",
       "parking_groups": 6,
       "points": 208,
       "routes": 18
     },
     "10_hills": {
-      "digest": "f38e6f6d41906bdf34581a9d8c5a88ba82f24f9385b0439bc73d4bef2ec0b337",
+      "digest": "89f8a5afd5d9b7a9aa518f04bc14b99770f0ee275d2e153021c8ad6a3a6235bb",
       "parking_groups": 6,
       "points": 216,
       "routes": 20
     },
     "112_eiffel_tower_ctf": {
-      "digest": "c2c4b7c31dfb7b742f936c2f68b18e27e13662ebecfef83aee8f92339f065bff",
+      "digest": "72698fa904e9c99f2ba8a80e5402f48ba920c1eda1d67d747d0bc6cd119fb70e",
       "parking_groups": 6,
       "points": 162,
       "routes": 16
     },
     "114_czech": {
-      "digest": "a4129448b2ccad6e55aeb732e5918e0ae850203321c44199e0dbcb1ba7b63d70",
+      "digest": "f29d220800be2edc93f75ea88fae4c6969e634cac752a9fb1d82ce608baa3dc5",
       "parking_groups": 6,
       "points": 232,
       "routes": 22
     },
     "11_murovanka": {
-      "digest": "86af9bf9ba5b97cf371d9ccd0bd18273abb048dd3df47ad50ddc16505cccc793",
+      "digest": "9724243a64e231071e5fb8f918b7073dc0985a7a47a744e40bdd2152a40b3853",
       "parking_groups": 6,
       "points": 168,
       "routes": 20
     },
     "13_erlenberg": {
-      "digest": "d34098898a1a798cb9b97aff6617dea0809b56ff9ccecbd081dde8f09b9dd2d0",
+      "digest": "876f623350326941e9e55f0f0f9ad8aa5fb9f5014357a50238c88405e022bae1",
       "parking_groups": 6,
       "points": 449,
       "routes": 30
     },
     "14_siegfried_line": {
-      "digest": "5fa3830ed9103f32ba8ecdbe07bb68ebcdd247746f26430d1fe2d96a47ffe6de",
+      "digest": "7b8fdf7f74e1684e5038f086b1a2508d794eb904976c912211c5a26cad2f16be",
       "parking_groups": 6,
       "points": 234,
       "routes": 22
     },
     "17_munchen": {
-      "digest": "09f0f01bc850a85f627343d405516d712802a0ac94767f1ab04ac787b4cdc9a4",
+      "digest": "9cc4297e79f394d15d5e343a4be4b09d1e4511dd670075c682033b22cec1ea4b",
       "parking_groups": 6,
       "points": 132,
       "routes": 16
     },
     "18_cliff": {
-      "digest": "c9eac0e115a8a33a5ac31e23e2968c7c50ce922bb117fa910006486eebd927fc",
+      "digest": "d1e2d5a9dba802080889237a8fad57f3f662e4c33eee3731f964200c1592a8c9",
       "parking_groups": 6,
       "points": 240,
       "routes": 22
     },
     "19_monastery": {
-      "digest": "776f7f4b434bffc48f6aa7bc9b8dfecca8fe9105eba87431384111747747e1e5",
+      "digest": "60ede3c5bd7c2e3bb86ac99f3f042d41346c94049f3db7dda5ec59d1340f7d6a",
       "parking_groups": 6,
       "points": 209,
       "routes": 18
     },
     "22_slough": {
-      "digest": "358c88f500c24e71e2d865013b3fbff9ada32ecf39bb006ea0a2a4ef50ac36a4",
+      "digest": "1b28a45080fe51f65a629603db47e7fdf8d737e1933c9151971991800ee89ed5",
       "parking_groups": 6,
       "points": 110,
       "routes": 10
     },
     "23_westfeld": {
-      "digest": "97e8fe43b0b527e0753bb5aedb6c75eeb3878d04d3db023b74e67d64fae89387",
+      "digest": "36913279355f5d1b370ed1d32864bf066028a142ecbd303c93d834cf7679fa9b",
       "parking_groups": 6,
       "points": 242,
       "routes": 22
     },
     "28_desert": {
-      "digest": "185dcef41c42ae1d63c763cd323a0db746155e23028890de634d20f8bdecad19",
+      "digest": "a5d3e3e0ba01f9af556bc102614cfef6799e4747fe2d470b4b3be730a2134952",
       "parking_groups": 6,
       "points": 237,
       "routes": 20
     },
     "29_el_hallouf": {
-      "digest": "0593713644124bfabc5853040e7d01b8a92b607d90e2448c2075aaff36c0e246",
+      "digest": "146d8d2760dbe24d6253b54d74fcf4cbb81867dae2eadcc2c424903aa49eb59f",
       "parking_groups": 6,
       "points": 404,
       "routes": 30
     },
     "31_airfield": {
-      "digest": "b80bd92eaf311daf91c98b1ebb80e882cb8305f549c09813abc2b2bc24a06ca6",
+      "digest": "ac37dbb32b126d1dbb2e940170cde54d780075b0b98ea7fa5cd82657776163e5",
       "parking_groups": 6,
       "points": 226,
       "routes": 16
     },
     "33_fjord": {
-      "digest": "6a43427c4fce40f4c3847072cd2ece76ead701d7a5dbf247a624dc4aef6b55b3",
+      "digest": "4fde191cf5958b403abb1da6aa7f5d453979b5b27e1d8e86ad2c4b69ef331ad2",
       "parking_groups": 6,
       "points": 434,
       "routes": 30
     },
     "34_redshire": {
-      "digest": "f00614ba3a39ad9fd95f18c854bcdd240969a01b182ab04a7ebe8d6047239444",
+      "digest": "f13a49cd01635ae556887ea21c5fc0ecdd1f2b1264108a0ed72ff607ed9c206b",
       "parking_groups": 6,
       "points": 146,
       "routes": 16
     },
     "35_steppes": {
-      "digest": "300cbc3fc2474940096fd6aa64240b811a823c80ec9b973e6f78c66bd876c415",
+      "digest": "fd6c45f484f8b36d01a1c22996ad6ba69ff72a262ddc4cf6917675bd9b4a91d6",
       "parking_groups": 6,
       "points": 189,
       "routes": 18
     },
     "36_fishing_bay": {
-      "digest": "b51dfd7ccbc0e36c505487a3cb43a6d0b912dbddf7964b0e3c6494d14d663cfb",
+      "digest": "6fa7438d528bcbf8bfd895c2cb69fad54fd7c8803534fb2355582170b3e5f7cb",
       "parking_groups": 6,
       "points": 185,
       "routes": 20
     },
     "37_caucasus": {
-      "digest": "a2f5338b3d7d772d77c96e4a52e92834661b1097e3bd34dcb93581576babc695",
+      "digest": "72369e9fcb44f6ae8c8735954a556a0e174a1b9e88acdb7c65247fd5e364b7b3",
       "parking_groups": 6,
       "points": 254,
       "routes": 18
     },
     "38_mannerheim_line": {
-      "digest": "e239541806867bd7d38b8d5a2c674f8e459c2072af43f09ef4aaba82a2693e54",
+      "digest": "23b64efdeff42144ded8631e204466c240dcaa524ccde9c22b868266bdfb8847",
       "parking_groups": 6,
       "points": 250,
       "routes": 22
     },
     "44_north_america": {
-      "digest": "ab897ebb9dff813be249c2725c8114fafe5c5f26c756eae8f196c8fe9bb15bac",
+      "digest": "b6af885382e0cbdc21ab8f2122da905e1ef326bbc3f42d15059bab9be721a154",
       "parking_groups": 6,
       "points": 216,
       "routes": 18
     },
     "45_north_america": {
-      "digest": "c2760522f51bb160c405fefc05940662a378576f2cf4bd5c36854b92bb76b13a",
+      "digest": "1eb5d4c4d2313b71d8bf16990717fdd31b21abf5b45f1f710f6eafa1b3ca4521",
       "parking_groups": 6,
       "points": 192,
       "routes": 18
     },
     "47_canada_a": {
-      "digest": "13f30c78e9e2943490c6bfb45013600249e3ca0ef7ac6b1331e91bbcdf0afd9e",
+      "digest": "f65dde11b31f75b6c0740cd14d3d78f4bf3529a5de243c92836a6be63148be60",
       "parking_groups": 6,
       "points": 387,
       "routes": 30
     },
     "59_asia_great_wall": {
-      "digest": "2b0fb0e4fdff8be0d66145d4a0b05add3963cc7afeceb7a10b14cba50629bcd5",
+      "digest": "9633137c517b5049f8ef335f2f52eac5a4ba8e2f09a72c1efc7d74cb390c0972",
       "parking_groups": 6,
       "points": 306,
       "routes": 22
     },
     "63_tundra": {
-      "digest": "fb05000a0eb7256d97d92d53c2e1816c35c70bd5a7ddbfdc9c39488dc0b17c90",
+      "digest": "0871540335e1b312939b9f8b5431d14e5dc8044df97416664d14e5988e2b6da2",
       "parking_groups": 6,
       "points": 409,
       "routes": 30
     },
     "73_asia_korea": {
-      "digest": "1754b50a891be58b8257cadfc5717e6434498ca670a1e77230e91675aa8d4b0a",
+      "digest": "86a04a63e2a9b7c015162c36dbd1f1f689805b443767c42b5089cea1922f13e9",
       "parking_groups": 6,
       "points": 200,
       "routes": 16
     },
     "83_kharkiv": {
-      "digest": "fc115ff173d917db57441743fd71fbd7e050adf031ce469420cb142422212104",
+      "digest": "ea1c6485151f816095a4338f7666cd764ddec14e2d0fb72b557a94f4ab528361",
       "parking_groups": 6,
       "points": 360,
       "routes": 30
     },
     "84_winter": {
-      "digest": "c53a6cd9f288aec3949d4be66a0d553c42c2584d8098d6a746977c2f9a9126bd",
+      "digest": "ead8ec5501a263d184adc05ad13a1d85ead822c40e8c46a2364ab8faf9a1e245",
       "parking_groups": 6,
       "points": 212,
       "routes": 20
     },
     "86_himmelsdorf_winter": {
-      "digest": "595334f87b6137fd5de438a78bbb41371a359b138d47dd1815f92b1a88864597",
+      "digest": "b69284fd13d40128d9f3d8e5bee091ec979a5bf1df67131ef6dad7b56f3155d2",
       "parking_groups": 6,
       "points": 178,
       "routes": 14
     },
     "92_stalingrad": {
-      "digest": "281df046bd8694e2b4acc3a77eb997e9c6e0186d0ac2135fd1256eb7854fd0df",
+      "digest": "62f4ec39da830107c3552862d0898d894f8a812eaff210e377ab4c46c323f9cf",
       "parking_groups": 6,
       "points": 240,
       "routes": 16
     },
     "95_lost_city": {
-      "digest": "11e15db048b812fd0e08fea66ebe2f9738ae9397315c1a40f89e463537857c77",
+      "digest": "2a2ad90e81770c32f47046b3f4f000d78934d55d77927f6f5705b11916234532",
       "parking_groups": 6,
       "points": 301,
       "routes": 26
     }
   },
-  "profile_digest": "897cce63ef156e2efbf4cb97ef311a01d18ca8fa14334f973335882e3cd4ef0b",
+  "profile_digest": "be19aa1cc6b08deeccdfbf4d91c22d8fb8e6e3ff6cb564e0f976969fb2dc006c",
   "source": "Complete owner profile-1 map promotion with reviewed local Stalingrad navigation, 2026-10-26"
 }

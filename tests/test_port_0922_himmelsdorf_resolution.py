@@ -87,7 +87,7 @@ class ResolutionTests(unittest.TestCase):
         safe=grid._nearest_baked_cell(raw,3)
         self.assertIsNotNone(safe)
         self.assertIsNone(grid._baked_cell_height(raw))
-        self.assertIn(raw[1]*graph['width']+raw[0],graph['bake']['railway_obstacles']['layers'][0]['removed_node_indices'])
+        self.assertIn(raw[1]*graph['width']+raw[0],graph['bake']['obstacle_remeasure']['layers'][0]['removed_node_indices'])
         self.assertNotEqual(raw,safe)
         self.assertIsNotNone(grid._baked_cell_height(safe))
         path=grid.plan((-226.,1.1,-170.),(-218.,1.1,-158.),max_expansions=4096)
@@ -129,11 +129,11 @@ class ResolutionTests(unittest.TestCase):
             for key in ('cell_size','width','height','origin','hazards'):
                 self.assertEqual(baseline[key],graph[key],key)
             expected=copy.deepcopy(baseline['spawn_formations'])
-            for change in graph['validation']['spawn_railway_revalidation']['changes']:
+            for change in graph['validation']['spawn_obstacle_revalidation']['changes']:
                 self.assertEqual(expected[change['team']][change['slot']],change['before'])
                 expected[change['team']][change['slot']]=change['after']
             self.assertEqual(expected,graph['spawn_formations'])
-            removed=set(graph['bake']['railway_obstacles']['layers'][0]['removed_node_indices'])
+            removed=set(graph['bake']['obstacle_remeasure']['layers'][0]['removed_node_indices'])
             for index,(old,new) in enumerate(zip(baseline['heights_mm'],graph['heights_mm'])):
                 self.assertEqual(None if index in removed else old,new)
             self.assertTrue(all((old&new)==new for old,new in zip(baseline['links'],graph['links'])))

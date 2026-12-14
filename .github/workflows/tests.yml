@@ -73,6 +73,18 @@ jobs:
         with:
           name: siegfried-resolution-evidence
           path: build/siegfried-resolution/report.json
+      - name: Verify the chokepoint local passages and every route edge of their maps
+        run: |
+          set -euo pipefail
+          for map in 19_monastery 29_el_hallouf 59_asia_great_wall; do
+            python tools/check_stalingrad_local_meshes.py --map "$map" \
+              --native-executable /tmp/navigation-resolution \
+              --output "build/chokepoint-resolution/$map"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chokepoint-resolution-evidence
+          path: build/chokepoint-resolution/*/report.json
       - name: Verify all 41 water-rebaked graphs with the shipping search
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -182,7 +194,8 @@ jobs:
             'test_port_0922_near_goal_evidence.py'
             'test_port_0922_worker_query_reuse.py'
             'test_port_0922_unknown_water.py'
-            'test_port_0922_railway_obstacles.py'
+            'test_port_0922_impassable_wrecks.py'
+            'test_port_0922_obstacle_law.py'
             'test_port_0922_radio_routes.py'
             'test_port_0922_minute_recovery.py'
             'test_port_0922_shot_geometry.py'
@@ -284,7 +297,7 @@ jobs:
             PYTHONDONTWRITEBYTECODE=1 python tools/check_native_simulation_control.py \
               --extension /tmp/offline_math_batch_native.so \
               --client-scripts /src/src/res/scripts/client
-            PYTHONDONTWRITEBYTECODE=1 python tools/check_native_railway_filter.py \
+            PYTHONDONTWRITEBYTECODE=1 python tools/check_native_impassable_wreck_filter.py \
               /tmp/offline_math_batch_native.so
             PYTHONDONTWRITEBYTECODE=1 python tools/check_native_control_projection.py \
               /tmp/offline_math_batch_native.so

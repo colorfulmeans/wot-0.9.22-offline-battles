@@ -65,6 +65,13 @@ def _transform(x, y, z, y_scale=1.0):
     )
 
 
+class _Ground:
+    """A navigation ground: ``height(x, z)`` metres, or None off the map."""
+
+    def __init__(self, height=lambda x, z: 0.0):
+        self.height = height
+
+
 def _synthetic_scene():
     """One SpeedTree item, one empty item, one fragile, one two-module shed
     and one falling pole across two WGDE chunks."""
@@ -110,8 +117,10 @@ def _synthetic_scene():
              'bsp_material_kind_begin': 3, 'bsp_material_kind_end': 3},
         ],
         'bsp_material_kinds': [
-            {'flags': 0 << 8}, {'flags': 73 << 8},
-            {'flags': 74 << 8}, {'flags': 0 << 8}],
+            {'material_index': 1, 'flags': 0 << 8},
+            {'material_index': 1, 'flags': 73 << 8},
+            {'material_index': 1, 'flags': 74 << 8},
+            {'material_index': 1, 'flags': 0 << 8}],
     }
     transforms = [
         _transform(2.0, 0.0, 4.0),
@@ -134,6 +143,36 @@ def _synthetic_scene():
     return sections, descriptors
 
 
+# A wreck that rises 2 m: its replacement collider selects material 2.
+WRECK_FACES = ((((-1.0, 0.0, -1.0), (1.0, 2.0, -1.0), (1.0, 0.0, 1.0)), 2),)
+
+
+def _collision(baker, faces=WRECK_FACES):
+    """The baker's exact selection over synthetic BSP faces."""
+    class Collision(baker.ClientCollision):
+        reads = []
+
+        def read(self, primitive):
+            self.reads.append(primitive)
+            return (primitive + '_processed', 'digest-of-' + primitive,
+                    tuple(faces))
+    return Collision(None)
+
+
+def _with_wreck(sections, flags, transform=None):
+    """Give the synthetic fragile a destroyed replacement collider."""
+    bsmo = sections['BSMO']._data
+    replacement = copy.deepcopy(bsmo['models_colliders'][0])
+    replacement['bsp_material_kind_begin'] = 4
+    replacement['bsp_material_kind_end'] = 4
+    bsmo['models_colliders'].append(replacement)
+    bsmo['bsp_material_kinds'].append({'material_index': 2, 'flags': flags})
+    bsmo['fragile_model_info_items'][0]['destroyed_model_index'] = 4
+    if transform is not None:
+        sections['BSMI']._data['transforms'][0] = tuple(transform)
+    return sections
+
+
 class DestructiblesBaker0922Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -142,7 +181,7 @@ class DestructiblesBaker0922Tests(unittest.TestCase):
     def test_contract_is_pinned_to_client_1513(self):
         self.assertEqual('offline-lan-0922-destructible-catalog',
                          self.baker.FORMAT_NAME)
-        self.assertEqual(10, self.baker.FORMAT_VERSION)
+        self.assertEqual(11, self.baker.FORMAT_VERSION)
         self.assertEqual(
             'offline-lan-0922-destructible-catalog-manifest',
             self.baker.MANIFEST_FORMAT)
@@ -220,7 +259,8 @@ class DestructiblesBaker0922Tests(unittest.TestCase):
             self.baker._record_locator(
                 located, signature, 1, 'fragile.model')
 
-    def _bake_synthetic(self, sections, descriptors):
+    def _bake_synthetic(self, sections, descriptors, collision=None,
+                        ground=None):
         class _FakeCompiledSpace:
             def __init__(self, stream, version, realm, wanted):
                 self.sections = sections
@@ -228,24 +268,151 @@ class DestructiblesBaker0922Tests(unittest.TestCase):
         with mock.patch.object(self.baker, 'CompiledSpace',
                                _FakeCompiledSpace):
             return self.baker.bake_compiled_map(
-                'synthetic', b'pkg', b'space', b'xml', descriptors)
+                'synthetic', b'pkg', b'space', b'xml', descriptors,
+                collision or _collision(self.baker), ground or _Ground())
 
     def test_destroyed_replacement_materials_preserve_motion_collision(self):
         for flags, retained in ((0x5700, True), (0x57ff, False),
                                 (0x5780, False), (0x5710, False)):
             with self.subTest(flags=flags):
                 sections, descriptors = _synthetic_scene()
-                bsmo = sections['BSMO']._data
-                replacement = copy.deepcopy(bsmo['models_colliders'][0])
-                replacement['bsp_material_kind_begin'] = 4
-                replacement['bsp_material_kind_end'] = 4
-                bsmo['models_colliders'].append(replacement)
-                bsmo['bsp_material_kinds'].append({'flags': flags})
-                bsmo['fragile_model_info_items'][0]['destroyed_model_index'] = 4
-                data = self._bake_synthetic(sections, descriptors)
+                data = self._bake_synthetic(_with_wreck(sections, flags),
+                                            descriptors)
                 record = data['resources'][SYNTH_FRAGILE]
                 self.assertEqual([0] if retained else [],
                                  record.get('retained_collision_boxes', []))
+
+    def test_a_wreck_above_the_lowest_probe_ray_stays_an_obstacle(self):
+        for flags, transform, impassable in (
+                (0x5700, None, True),
+                # Vehicle-skipped and original-skin faces are never met.
+                (0x5710, None, False), (0x5740, None, False),
+                (71 << 8, None, False), (86 << 8, None, False),
+                # Placement scale and tilt decide, not the resource: the 2 m
+                # wreck stands 0.59 m or 0.61 m.
+                (0x5700, _transform(2.0, 0.0, 4.0, y_scale=0.295), False),
+                (0x5700, _transform(2.0, 0.0, 4.0, y_scale=0.305), True)):
+            with self.subTest(flags=flags, transform=transform):
+                sections, descriptors = _synthetic_scene()
+                data = self._bake_synthetic(
+                    _with_wreck(sections, flags, transform), descriptors)
+                wire = next(row[14:16] for row in data['instances']
+                            if row[12] == SYNTH_FRAGILE)
+                self.assertEqual([wire + [None]] if impassable else [],
+                                 data['impassable_wreck_instances'])
+                self.assertEqual(int(impassable), data['census'][
+                    'impassable_wreck_instances'])
+                self.assertEqual(
+                    {'content/Test/Fragile/normal/lod0/Fragile.primitives'
+                     '_processed':
+                     'digest-of-content/Test/Fragile/normal/lod0/'
+                     'Fragile.primitives'},
+                    data['source']['wreck_collision_sha256'])
+
+    def test_each_structure_module_is_judged_alone(self):
+        # Only the shed's second module leaves a wreck, 2 m high.  The catalog
+        # names that module by its material kind, and placement finds its row.
+        sections, descriptors = _synthetic_scene()
+        bsmo = sections['BSMO']._data
+        replacement = copy.deepcopy(bsmo['models_colliders'][2])
+        replacement['bsp_material_kind_begin'] = 4
+        replacement['bsp_material_kind_end'] = 4
+        bsmo['models_colliders'].append(replacement)
+        bsmo['bsp_material_kinds'].append({'material_index': 2,
+                                           'flags': 0x5700})
+        bsmo['fragile_model_info_items'][2]['destroyed_model_index'] = 4
+        data = self._bake_synthetic(sections, descriptors)
+        self.assertEqual([[200, 0, 74]], data['impassable_wreck_instances'])
+        self.assertEqual(1, data['census']['impassable_wreck_instances'])
+
+        class _FakeCompiledSpace:
+            def __init__(self, stream, version, realm, wanted):
+                self.sections = sections
+
+        with mock.patch.object(self.baker, 'CompiledSpace',
+                               _FakeCompiledSpace):
+            placements = self.baker.impassable_wreck_placements(
+                'synthetic', b'space', data, _collision(self.baker),
+                _Ground())
+            self.assertEqual({2: tuple(face for face, unused in WRECK_FACES)},
+                             placements)
+            for row in ([200, 0, 73], [200, 0, None]):
+                stale = dict(data, impassable_wreck_instances=[row])
+                with self.assertRaisesRegex(ValueError, 'not one placed row|'
+                                            'not impassable'):
+                    self.baker.impassable_wreck_placements(
+                        'synthetic', b'space', stale, _collision(self.baker),
+                        _Ground())
+            # The catalog is re-derived over the ground it was baked on.
+            with self.assertRaisesRegex(ValueError, 'not impassable'):
+                self.baker.impassable_wreck_placements(
+                    'synthetic', b'space', data, _collision(self.baker),
+                    _Ground(lambda x, z: 1.5))
+
+    def test_an_item_without_a_wreck_reads_no_collision(self):
+        sections, descriptors = _synthetic_scene()
+        collision = _collision(self.baker)
+        data = self._bake_synthetic(sections, descriptors, collision)
+        self.assertEqual([], data['impassable_wreck_instances'])
+        self.assertEqual({}, data['source']['wreck_collision_sha256'])
+        self.assertEqual([], collision.reads)
+
+    def test_a_wreck_is_measured_above_the_ground_beneath_it(self):
+        rises = self.baker.wreck_ground_rises
+        triangles = WRECK_FACES[0][:1]
+        # Wherever the item stands, its 2 m rise stands over the ground.
+        self.assertAlmostEqual(2.0, max(rises(
+            _transform(5.0, 9.0, 5.0), triangles, _Ground(lambda x, z: 9.0))))
+        # A quarter turn about z lays the 2 m rise along x: only 1 m stands.
+        turned = (0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0,
+                  0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+        self.assertAlmostEqual(1.0, max(rises(turned, triangles, _Ground())))
+        # Sunk 1.5 m into the ground, only its top 0.5 m stands out.
+        sunk = _transform(5.0, -1.5, 5.0)
+        self.assertAlmostEqual(0.5, max(rises(sunk, triangles, _Ground())))
+        self.assertFalse(self.baker.wreck_blocks_hull(
+            sunk, triangles, _Ground()))
+        # Laid along a 0.4 grade, a plank 1.3 m above its origin at the high
+        # end stands only 0.5 m above the slope beneath it anywhere.
+        plank = (((-2.0, -0.3, 0.0), (2.0, 1.3, 0.0), (2.0, 1.3, 1.0)),)
+        slope = _Ground(lambda x, z: 0.4 * x)
+        self.assertAlmostEqual(0.5, max(rises(
+            _transform(0.0, 0.0, 0.0), plank, slope)))
+        self.assertFalse(self.baker.wreck_blocks_hull(
+            _transform(0.0, 0.0, 0.0), plank, slope))
+        # Any part above a hull's lowest probe ray counts, however gentle
+        # its face: this one rises 0.61 m over a metre.
+        ray = self.baker.navgrid.OBSTACLE_FLOOR_HEIGHT
+        for height, blocks in ((ray, False), (ray + 0.01, True)):
+            flat = (((0.0, 0.0, 0.0), (1.0, height, 0.0), (0.0, 0.0, 1.0)),)
+            self.assertEqual(blocks, self.baker.wreck_blocks_hull(
+                _transform(0.0, 0.0, 0.0), flat, _Ground()))
+        self.assertFalse(self.baker.wreck_blocks_hull(
+            _transform(0.0, 0.0, 0.0), (), _Ground()))
+
+    def test_only_a_part_within_a_hull_s_height_blocks(self):
+        blocks = self.baker.wreck_blocks_hull
+        hull = self.baker.navgrid.VEHICLE_CLEARANCE_HEIGHT
+        self.assertEqual(2.4, hull)
+        origin = _transform(0.0, 0.0, 0.0)
+        # A thin wall from the ground up blocks, though its corners stand
+        # only at 0 m and 7 m: every height it reaches is sampled.
+        wall = (((0.0, 0.0, 0.0), (0.0, 7.0, 0.0), (0.0, 0.0, 0.3)),)
+        self.assertTrue(blocks(origin, wall, _Ground()))
+        # A slab above a hull's height is driven under.
+        slab = (((0.0, hull + 0.1, 0.0), (2.0, hull + 0.1, 0.0),
+                 (0.0, hull + 0.1, 2.0)),)
+        self.assertFalse(blocks(origin, slab, _Ground()))
+        self.assertTrue(blocks(origin, slab, _Ground(lambda x, z: 1.0)))
+        # A wreck lying 0.3 m deep on a bridge deck and hanging 10 m over
+        # its edge: a hull on the deck climbs it, one below passes beneath.
+        edge = _Ground(lambda x, z: 0.0 if x < 1.0 else -9.7)
+        lying = (((-2.0, 0.3, 0.0), (3.0, 0.3, 0.0), (-2.0, 0.3, 0.5)),)
+        self.assertFalse(blocks(origin, lying, edge))
+        # A point with no ground beneath it is off the map.
+        self.assertEqual([], list(self.baker.wreck_ground_rises(
+            origin, wall, _Ground(lambda x, z: None))))
+        self.assertFalse(blocks(origin, wall, _Ground(lambda x, z: None)))
 
     def test_synthetic_wgde_wires_reserve_empty_item_slots(self):
         sections, descriptors = _synthetic_scene()

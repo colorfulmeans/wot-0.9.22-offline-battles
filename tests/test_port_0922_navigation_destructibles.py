@@ -11,6 +11,7 @@ import native_fake
 import native_host
 from test_port_0922_navigation import TerrainNavigator
 from gui.mods.offline_lan_0922 import destructibles_sensor as sensor
+from gui.mods.offline_lan_0922.ai.driver import HULL_PROBE_HEIGHTS
 import native_fake
 
 
@@ -163,8 +164,9 @@ class NavigationSoftObstacleTests(unittest.TestCase):
             scene.battle._soft_static_recast_budget = [0]
             before = len(scene.rays)
             self.assertFalse(self.blocked(scene, capability))
-            # Three corridor lanes at two heights need no per-object recasts.
-            self.assertEqual(6, len(scene.rays) - before)
+            # Three corridor lanes at the hull probe heights need no
+            # per-object recasts.
+            self.assertEqual(3 * len(HULL_PROBE_HEIGHTS), len(scene.rays) - before)
             self.assertEqual([0], scene.battle._soft_static_recast_budget)
             scene.battle._soft_static_recast_budget[0] = 24
             self.assertFalse(self.blocked(scene, capability))
@@ -228,7 +230,8 @@ class NavigationSoftObstacleTests(unittest.TestCase):
                     blocked = scene.battle._navigation_obstacle(
                         (-330., -.18, -214.), (-326., -.18, -210.), 2.15, trace=trace)
                 self.assertEqual(hard is not None, blocked)
-                self.assertEqual(1 if hard is not None else 6, query.call_count)
+                self.assertEqual(1 if hard is not None else 3 * len(HULL_PROBE_HEIGHTS),
+                                 query.call_count)
                 self.assertEqual([0], scene.battle._soft_static_recast_budget)
                 self.assertLessEqual(len(trace['native_surface_candidates']), 16)
                 self.assertNotIn('objects', trace)

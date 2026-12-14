@@ -86,30 +86,43 @@ class PostmortemFireTests(unittest.TestCase):
         self.assertIn(dict(kind='fire',state=False,cause='fire'),result['critical']['events'])
 
 
-class RailwayBirthDataTests(unittest.TestCase):
-    def test_all_railway_spawn_changes_are_recorded_without_grid_edits(self):
+class ImpassableWreckBirthDataTests(unittest.TestCase):
+    def test_all_recorded_spawn_changes_compose_without_grid_edits(self):
         root=Path(__file__).resolve().parents[1]
-        checked=changed=0
+        def shipped(commit,name):
+            return json.loads(subprocess.check_output(
+                ['git','show',commit+':navgraphs/'+name],cwd=root))
+        checked=changed=railway_maps=0
         for path in (root/'navgraphs').glob('*.json'):
             graph=json.loads(path.read_bytes())
-            receipt=graph.get('validation',{}).get('spawn_railway_revalidation')
+            receipt=graph.get('validation',{}).get('spawn_obstacle_revalidation')
             if not receipt:continue
-            original=json.loads(subprocess.check_output(
-                ['git','show','e87b0108:navgraphs/'+path.name],cwd=root))
-            # Verify the historical railway-only boundary against its retained
-            # pre-water-rebake output. The separate all-map water suite checks
-            # every current changed node/link and preserved gameplay field.
-            historical=json.loads(subprocess.check_output(
-                ['git','show','100bac61:navgraphs/'+path.name],cwd=root))
-            for key in ('heights_mm','links','hazards','local_meshes'):
-                self.assertEqual(original.get(key),historical.get(key),(path.name,key))
+            # The obstacle re-measure folded in the retired railway birth
+            # audit, whose changes lead its list and start before that audit.
+            railway=shipped('54c995f9',path.name)['validation'].get('spawn_railway_revalidation')
+            prefix=len(railway['changes']) if railway else 0
+            if railway:
+                railway_maps+=1
+                self.assertEqual(railway['changes'],receipt['changes'][:prefix])
+                original=shipped('e87b0108',path.name)
+                # Verify the historical railway-only boundary against its
+                # retained pre-water-rebake output. The separate all-map water
+                # suite checks every current changed node/link and preserved
+                # gameplay field.
+                historical=shipped('100bac61',path.name)
+                for key in ('heights_mm','links','hazards','local_meshes'):
+                    self.assertEqual(original.get(key),historical.get(key),(path.name,key))
+            else:
+                original=shipped('54c995f9',path.name)
             expected=copy.deepcopy(original['spawn_formations'])
-            for row in receipt['changes']:
-                self.assertEqual(row['before'],expected[row['team']][row['slot']])
-                self.assertEqual(row['before'][3],row['after'][3])
-                self.assertLessEqual(math.hypot(row['after'][0]-row['before'][0],
-                    row['after'][2]-row['before'][2]),32.)
-                expected[row['team']][row['slot']]=row['after']
+            def apply(rows):
+                for row in rows:
+                    self.assertEqual(row['before'],expected[row['team']][row['slot']])
+                    self.assertEqual(row['before'][3],row['after'][3])
+                    self.assertLessEqual(math.hypot(row['after'][0]-row['before'][0],
+                        row['after'][2]-row['before'][2]),32.)
+                    expected[row['team']][row['slot']]=row['after']
+            apply(receipt['changes'][:prefix])
             # Later, independently evidenced local ground repairs compose with
             # the railway birth audit; they must not erase its retained receipt.
             level=graph.get('validation',{}).get('spawn_level_ground_revalidation')
@@ -124,13 +137,15 @@ class RailwayBirthDataTests(unittest.TestCase):
                     self.assertTrue(row['ground_after']['clear'])
                     self.assertLessEqual(row['shift'],16.)
                     expected[row['team']][slot]=row['after']
+            apply(receipt['changes'][prefix:])
             self.assertEqual(expected,graph['spawn_formations'])
             checked+=receipt['slots_checked'];changed+=len(receipt['changes'])
             if path.stem=='06_ensk':
                 self.assertNotEqual(original['spawn_formations']['1'][7],
                                     graph['spawn_formations']['1'][7])
-        self.assertEqual(330,checked)
-        self.assertEqual(151,changed)
+        self.assertEqual(11,railway_maps)
+        self.assertEqual(41*30,checked)
+        self.assertEqual(153,changed)
 
 
 class NavigationResolutionEvidenceTests(unittest.TestCase):

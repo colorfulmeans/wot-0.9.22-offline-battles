@@ -25,7 +25,6 @@ import zipfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                               'src', 'res', 'scripts', 'client'))
 
-from gui.mods.offline_lan_0922.scenery_policy import railway_vehicle_resource
 from gui.mods.offline_lan_0922.ai.navigation import NAVIGABLE_WATER_DEPTH
 
 from packed_xml import (TYPE_ELEMENT, TYPE_STRING, TYPE_VECTOR, read_packed_xml)
@@ -360,6 +359,56 @@ def processed_height_chunks(package, map_name):
         finally:
             nested.close()
     return tuple(result)
+
+
+class _TerrainHeightChunk(object):
+    """One decoded ``terrain2/heights`` payload, sampled bilinearly."""
+
+    def __init__(self, payload):
+        if len(payload) < 36 or payload[:4] != b'hmp\0':
+            raise ValueError('invalid #1513 terrain height payload')
+        width, height = struct.unpack_from('<II', payload, 4)
+        png_width, png_height, rows = navgrid.decode_png_rgba(payload[36:])
+        if (width, height) != (png_width, png_height) or width < 5:
+            raise ValueError('invalid #1513 terrain height dimensions')
+        self.width, self.height = width, height
+        self.inner = width - 5  # #1513: 32 samples plus two-pixel borders.
+        if self.inner <= 0:
+            raise ValueError('invalid #1513 terrain height border')
+        self.values = [[struct.unpack('<i', bytes(row[index * 4:index * 4 + 4]))[0] / 1000.0
+                        for index in range(width)] for row in rows]
+
+    def sample(self, local_x, local_z):
+        ix = 2.0 + float(local_x) * self.inner / 100.0
+        iz = 2.0 + float(local_z) * self.inner / 100.0
+        ix = max(0.0, min(self.width - 1.0, ix))
+        iz = max(0.0, min(self.height - 1.0, iz))
+        x0, z0 = int(math.floor(ix)), int(math.floor(iz))
+        x1, z1 = min(self.width - 1, x0 + 1), min(self.height - 1, z0 + 1)
+        fx, fz = ix - x0, iz - z0
+        lower = self.values[z0][x0] * (1.0 - fx) + self.values[z0][x1] * fx
+        upper = self.values[z1][x0] * (1.0 - fx) + self.values[z1][x1] * fx
+        return lower * (1.0 - fz) + upper * fz
+
+
+class TerrainHeights(object):
+    """The terrain of one #1513 map package: height at a world X/Z."""
+
+    def __init__(self, package, map_name):
+        self.chunks = {}
+        for coordinates, name, unused_size in processed_height_chunks(package, map_name):
+            nested = zipfile.ZipFile(io.BytesIO(package.read(name)), 'r')
+            try:
+                self.chunks[coordinates] = _TerrainHeightChunk(nested.read('terrain2/heights'))
+            finally:
+                nested.close()
+
+    def height(self, x, z):
+        cx = int(math.floor(float(x) / 100.0))
+        cz = int(math.floor(float(z) / 100.0))
+        chunk = self.chunks.get((cx, cz))
+        return None if chunk is None else chunk.sample(x - cx * 100.0,
+                                                       z - cz * 100.0)
 
 
 def inspect_client_map(client_root, map_name):
@@ -835,7 +884,10 @@ def _bsp_triangle_record(section, offset):
     return (values[0:3], values[3:6], values[6:9]), material_id
 
 
-NAVIGATION_COLLISION_POLICY = 'compiled-vehicle-surfaces-solid-railway-stock-v3'
+NAVIGATION_COLLISION_POLICY = 'compiled-vehicle-surfaces-impassable-wrecks-v4'
+DESTRUCTIBLE_CATALOG_ROOT = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'destructibles')
 NAVIGATION_VEHICLE_SKIP_FLAGS = 0x10 | 0x40
 NAVIGATION_ORIGINAL_MATERIAL_MIN = 71
 NAVIGATION_ORIGINAL_MATERIAL_END = 86
@@ -911,7 +963,41 @@ def collision_triangle_blocks_disk(triangle,x,z,minimum,maximum,radius):
     return abs(area)>1.e-9 and bool(signs) and all(s==signs[0] for s in signs)
 
 
-def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
+class NavigationGround(object):
+    """The ground a hull stands on in the navigation graph.
+
+    ``navigation_grid._ground_height`` over the terrain and the bridge decks
+    of one compiled space: a bridge deck where the bridge raster has one,
+    otherwise the terrain.
+    """
+
+    def __init__(self, terrain, compiled, vfs):
+        self.terrain = terrain
+        self.decks = compiled_navigation_obstacles(compiled, vfs, navgrid,
+                                                   bridge_decks_only=True)
+
+    def height(self, x, z):
+        return navgrid._ground_height(self.terrain, self.decks, x, z)
+
+
+def impassable_wreck_placements(map_name, space_data, vfs, ground,
+                                catalog_root=DESTRUCTIBLE_CATALOG_ROOT):
+    """Return {BSMI row: local wreck triangles} from the tracked catalog.
+
+    ``ground`` is the map's NavigationGround.
+    """
+    import bake_destructibles_0922 as destructibles
+    with open(os.path.join(catalog_root, map_name + '.json'), 'rb') as stream:
+        catalog = json.loads(stream.read().decode('utf-8'))
+    return destructibles.impassable_wreck_placements(
+        map_name, space_data, catalog, destructibles.ClientCollision(vfs),
+        ground)
+
+
+def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=(),
+                                  impassable_wrecks=None,
+                                  bridge_decks_only=False,
+                                  impassable_wrecks_only=False):
     """Build the static navigation raster directly from placed compiled colliders.
 
     All original destructible surfaces (71..85) are removed BEFORE node,
@@ -919,7 +1005,21 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
     structures, replacement materials and vehicle-only bridge decks remain.
     Render sets, shaders and a model-wide structure label are not collision
     evidence. This function runs only in the offline baker, never in battle.
+
+    ``impassable_wrecks`` maps a BSMI row to the local faces of a wreck that
+    can stop a hull. Such a fragile item or structure module is an obstacle
+    intact and destroyed: its row keeps its original surfaces and adds its
+    wreck. ``impassable_wreck_instance_count`` counts these rows, and
+    ``impassable_wrecks_only`` rasters nothing else: the collision that a graph
+    measured before the wrecks were listed does not have.
+
+    ``bridge_decks_only`` rasters only the bridge models, whose decks are the
+    whole of the field's ``surface_cells``: the navigation ground over the
+    terrain (NavigationGround).
     """
+    impassable_wrecks = impassable_wrecks or {}
+    if bridge_decks_only and (impassable_wrecks or impassable_wrecks_only):
+        raise ValueError('bridge decks are measured without impassable wrecks')
     bsmo = compiled.sections['BSMO']._data
     bsmi = compiled.sections['BSMI']
     strings = compiled.sections['BWST']
@@ -955,8 +1055,9 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
             self.height_intervals = {}
             self.precise_cells = {}
             self.instance_count = self.bridge_instance_count = 0
+            self.impassable_wreck_instance_count = 0
             self.bridge_surface_triangle_count = self.soft_instance_count = 0
-            self.local_instance_count = self.skipped = self.invalid_triangles = 0
+            self.skipped = self.invalid_triangles = 0
             self.model_library = type('LibraryStats', (), {'cache': {}})()
             self.soft_spawn_obbs = []
             self.collision_stats = dict(
@@ -983,7 +1084,7 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
             radius=int(math.ceil(float(margin)/self.raster_size))
             cx=int(math.floor(float(x)/self.raster_size))
             cz=int(math.floor(float(z)/self.raster_size))
-            minimum=float(ground_y)+navgrid.VEHICLE_GROUND_CLEARANCE
+            minimum=float(ground_y)+navgrid.OBSTACLE_FLOOR_HEIGHT
             maximum=float(ground_y)+navgrid.VEHICLE_CLEARANCE_HEIGHT
             precise=any(left<=x<=right and bottom<=z<=top for left,bottom,right,top in precise_regions)
             examined=set()
@@ -1000,12 +1101,17 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
                             if collision_triangle_blocks_disk(triangle,x,z,minimum,maximum,margin):return True
             return False
     obstacles = CompiledObstacles()
-    obstacles.railway_obstacles = CompiledObstacles()
     mesh_cache = {}
     material_cache = {}
     for instance_id, (model_id, transform, mask) in enumerate(zip(model_ids, transforms, masks)):
+        wreck = impassable_wrecks.get(instance_id)
+        if impassable_wrecks_only and wreck is None:
+            continue
         # Match the existing compiled-space adapter's standard battle filter.
         if not int(mask) & 1:
+            if wreck is not None:
+                raise UnsafeBakeInputError('BSMI instance %d: an impassable wreck is not placed' %
+                                           instance_id)
             obstacles.collision_stats['invisible_instances'] += 1
             continue
         if not 0 <= model_id < len(colliders):
@@ -1018,13 +1124,17 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
             if (int(collider['bsp_material_kind_begin']) != 0xffffffff or
                     int(collider['bsp_material_kind_end']) != 0xffffffff):
                 raise UnsafeBakeInputError('BSMO model %d has materials but no BSP resource' % model_id)
+            if wreck is not None:
+                raise UnsafeBakeInputError('BSMI instance %d: an impassable wreck has no intact '
+                                           'collision' % instance_id)
             obstacles.collision_stats['noncolliding_instances'] += 1
             continue
         name = strings.get(name_id)
         if not isinstance(name, str) or not name.lower().endswith('.primitives'):
             raise UnsafeBakeInputError('BSMO model %d has an invalid BSP resource: %r' % (model_id, name))
         name = name[:-len('.primitives')] + '.primitives_processed'
-        railway_vehicle = railway_vehicle_resource(name)
+        if bridge_decks_only and not navgrid._is_bridge_model(name):
+            continue
         if model_id not in material_cache:
             material_cache[model_id] = _compiled_collision_materials(bsmo, collider, model_id)
         materials = material_cache[model_id]
@@ -1043,6 +1153,9 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
             # from render vertices; a nonempty declaration still must fail.
             if materials:
                 raise UnsafeBakeInputError('%s: no valid authored collision: missing bsp2' % name)
+            if wreck is not None:
+                raise UnsafeBakeInputError('BSMI instance %d: an impassable wreck has no intact '
+                                           'collision' % instance_id)
             obstacles.collision_stats['noncolliding_instances'] += 1
             obstacles.collision_stats['empty_collision_resources'] += 1
             continue
@@ -1075,16 +1188,20 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
             if flags & NAVIGATION_VEHICLE_SKIP_FLAGS:
                 obstacles.collision_stats['nonvehicle_surfaces_excluded'] += 1
                 continue
-            if (not railway_vehicle and
+            if (wreck is None and
                     NAVIGATION_ORIGINAL_MATERIAL_MIN <= material_kind <
                     NAVIGATION_ORIGINAL_MATERIAL_END):
                 soft_count += 1
                 obstacles.collision_stats['original_surfaces_excluded'] += 1
                 continue
+            hard.append(triangle)
+        # The wreck stands at the item's own transform once it is destroyed.
+        hard.extend(wreck or ())
+        for index, triangle in enumerate(hard):
             world_triangle = tuple(_transform_0922(transform, point) for point in triangle)
             if not all(math.isfinite(v) for point in world_triangle for v in point):
                 raise UnsafeBakeInputError('BSMI instance %d overflows transformed collision' % instance_id)
-            hard.append(world_triangle)
+            hard[index] = world_triangle
         if soft_count:
             obstacles.soft_instance_count += 1
             # Birth overlap is a separate concern, never a navigation penalty.
@@ -1098,13 +1215,12 @@ def compiled_navigation_obstacles(compiled, vfs, navgrid, precise_regions=()):
         if hard:
             obstacles.instance_count += 1
             obstacles.collision_stats['hard_surfaces_retained'] += len(hard)
-            # The raster itself applies the existing 0.65m ground clearance.
-            # Do not skip a whole short model: an elevated/rotated short shape
-            # can still be a hard obstacle, and mixed models need face granularity.
+            # blocked() applies the obstacle floor to the raster. Do not skip
+            # a whole short model: an elevated/rotated short shape can still
+            # be a hard obstacle, and mixed models need face granularity.
             _raster_compiled_collision_instance(obstacles, name, hard, navgrid)
-            if railway_vehicle:
-                _raster_compiled_collision_instance(
-                    obstacles.railway_obstacles, name, hard, navgrid)
+            if wreck is not None:
+                obstacles.impassable_wreck_instance_count += 1
     obstacles.soft_spawn_obbs = tuple(obstacles.soft_spawn_obbs)
     return obstacles
 
@@ -2022,7 +2138,7 @@ def spawn_obstacle_obb_blocked(obstacles, x, z, ground_y, yaw, half_width,
     maximum_cell_z = int(math.floor(
         (float(z) + extent_z + cell_radius) / obstacles.raster_size))
     vehicle_minimum_y = (float(ground_y) +
-                         float(navgrid.VEHICLE_GROUND_CLEARANCE))
+                         float(navgrid.OBSTACLE_FLOOR_HEIGHT))
     vehicle_maximum_y = (float(ground_y) +
                          float(navgrid.VEHICLE_CLEARANCE_HEIGHT))
     for cell_x in range(minimum_cell_x, maximum_cell_x + 1):
@@ -2098,7 +2214,7 @@ def spawn_soft_destructible_obb_blocked(obstacles, x, z, ground_y, yaw,
     minimum_z = min(point[1] for point in footprint)
     maximum_z = max(point[1] for point in footprint)
     minimum_y = (float(ground_y) +
-                 float(navgrid.VEHICLE_GROUND_CLEARANCE))
+                 float(navgrid.OBSTACLE_FLOOR_HEIGHT))
     maximum_y = (float(ground_y) +
                  float(navgrid.VEHICLE_CLEARANCE_HEIGHT))
     for record in records:
@@ -2361,14 +2477,20 @@ def bake_spawn_formations(graph, anchors, map_name, obstacles,
     }
 
 
+# How far terrain may fall below a node's local tangent plane, within the six
+# metres sampled around it, before the node stands at an edge. This bounds
+# terrain continuity; no probe ray is involved, so it is not an obstacle height.
+EDGE_CONTINUITY_TOLERANCE = 0.65
+
+
 def continuous_terrain_edge_clearance(terrain, obstacles, x, z, ground_y,
                                     navgrid, original):
     """Retain continuous terrain shoulders while rejecting unsupported lips.
 
     This is node eligibility, not permission to climb a slope: links retain
     the original directional grade, collision and water checks. Bridge decks
-    retain the pinned support check. The existing chassis ground clearance
-    bounds downward deviation from the local tangent, sampled every metre.
+    retain the pinned support check. EDGE_CONTINUITY_TOLERANCE bounds downward
+    deviation from the local tangent, sampled every metre.
     """
     if original(terrain, obstacles, x, z, ground_y):
         return True
@@ -2390,7 +2512,7 @@ def continuous_terrain_edge_clearance(terrain, obstacles, x, z, ground_y,
             if terrain.water_depth(sx, sz, height) > navgrid.WATER_DEPTH_LIMIT:
                 return False
             expected = ground_y + radius * (gx * dx + gz * dz)
-            if expected - height > navgrid.VEHICLE_GROUND_CLEARANCE:
+            if expected - height > EDGE_CONTINUITY_TOLERANCE:
                 return False
     return True
 
@@ -2467,7 +2589,7 @@ def refine_terrain_edges(graph, terrain, obstacles, navgrid):
         result['links'][index] = graph['links'][index]
     result['bake']['edge_clearance_policy'] = 'continuous-terrain-tangent-v1'
     result['bake']['edge_continuity_sample_metres'] = 1.0
-    result['bake']['edge_continuity_tolerance_metres'] = navgrid.VEHICLE_GROUND_CLEARANCE
+    result['bake']['edge_continuity_tolerance_metres'] = EDGE_CONTINUITY_TOLERANCE
     result['bake']['continuous_terrain_nodes_added'] = len(connected)
     if result.get('bases'):
         result['bake']['continuous_terrain_validation'] = navgrid.validate_graph(
@@ -2505,13 +2627,7 @@ def bake_map_graph(client_root, map_name, output=None, cell_size=4.0, existing_g
     try:
         with zipfile.ZipFile(map_path, 'r') as package:
             space_data = package.read('spaces/%s/space.bin' % map_name)
-            terrain_payloads = []
-            for coordinates, name, unused_size in processed_height_chunks(package, map_name):
-                nested = zipfile.ZipFile(io.BytesIO(package.read(name)), 'r')
-                try:
-                    terrain_payloads.append((coordinates, nested.read('terrain2/heights')))
-                finally:
-                    nested.close()
+            terrain_heights = TerrainHeights(package, map_name)
         world, compiled = _compiled_models(space_data)
         water_records = compiled.sections['BWWa']._data['1']
         water_cells = compiled.sections['BWWa']._data['2']
@@ -2519,43 +2635,12 @@ def bake_map_graph(client_root, map_name, output=None, cell_size=4.0, existing_g
             raise UnsafeBakeInputError('BWWa water records have no bounded water cells')
         water_regions = bwwa_regions(water_records, water_cells)
 
-        class TargetHeightChunk(object):
-            def __init__(self, payload):
-                if len(payload) < 36 or payload[:4] != b'hmp\0':
-                    raise ValueError('invalid #1513 terrain height payload')
-                width, height = struct.unpack_from('<II', payload, 4)
-                png_width, png_height, rows = navgrid.decode_png_rgba(payload[36:])
-                if (width, height) != (png_width, png_height) or width < 5:
-                    raise ValueError('invalid #1513 terrain height dimensions')
-                self.width, self.height = width, height
-                self.inner = width - 5  # #1513: 32 samples plus two-pixel borders.
-                if self.inner <= 0:
-                    raise ValueError('invalid #1513 terrain height border')
-                self.values = [[struct.unpack('<i', bytes(row[index * 4:index * 4 + 4]))[0] / 1000.0
-                                for index in range(width)] for row in rows]
-            def sample(self, local_x, local_z):
-                ix = 2.0 + float(local_x) * self.inner / 100.0
-                iz = 2.0 + float(local_z) * self.inner / 100.0
-                ix = max(0.0, min(self.width - 1.0, ix))
-                iz = max(0.0, min(self.height - 1.0, iz))
-                x0, z0 = int(math.floor(ix)), int(math.floor(iz))
-                x1, z1 = min(self.width - 1, x0 + 1), min(self.height - 1, z0 + 1)
-                fx, fz = ix - x0, iz - z0
-                lower = self.values[z0][x0] * (1.0 - fx) + self.values[z0][x1] * fx
-                upper = self.values[z1][x0] * (1.0 - fx) + self.values[z1][x1] * fx
-                return lower * (1.0 - fz) + upper * fz
-
         class TargetTerrain(object):
             def __init__(self):
-                self.chunks = dict((coordinates, TargetHeightChunk(payload))
-                                   for coordinates, payload in terrain_payloads)
+                self.chunks = terrain_heights.chunks
                 self.waters = ()
             def height(self, x, z):
-                cx = int(math.floor(float(x) / 100.0))
-                cz = int(math.floor(float(z) / 100.0))
-                chunk = self.chunks.get((cx, cz))
-                return None if chunk is None else chunk.sample(x - cx * 100.0,
-                                                               z - cz * 100.0)
+                return terrain_heights.height(x, z)
             def water_depth(self, x, z, height=None):
                 # ``BWWa/2`` maps each water record to its bounded 100m cells.
                 # It is a coverage index, not a flat deep-water mask: stock
@@ -2574,7 +2659,9 @@ def bake_map_graph(client_root, map_name, output=None, cell_size=4.0, existing_g
                 return max(0.0, depth)
 
         terrain = TargetTerrain()
-        obstacles = compiled_navigation_obstacles(compiled, vfs, navgrid)
+        obstacles = compiled_navigation_obstacles(
+            compiled, vfs, navgrid, impassable_wrecks=impassable_wreck_placements(
+                map_name, space_data, vfs, NavigationGround(terrain, compiled, vfs)))
         if existing_graph is not None:
             if existing_graph.get('map') != map_name:
                 raise ValueError('terrain refinement map mismatch')

@@ -21,7 +21,8 @@ from gui.mods.offline_lan_0922 import water_surfaces
 from gui.mods.offline_lan_0922.ai import maps as tactical_maps
 from gui.mods.offline_lan_0922 import bot_lineup
 from gui.mods.offline_lan_0922.ai import tactical_geometry
-from gui.mods.offline_lan_0922.ai.driver import gun_yaw_limits, NAVIGATION_MAX_GRADE
+from gui.mods.offline_lan_0922.ai.driver import (
+    gun_yaw_limits, HULL_PROBE_HEIGHTS, NAVIGATION_MAX_GRADE)
 from gui.mods.offline_lan_0922.artillery_controller import \
     ArtilleryController
 from gui.mods.offline_lan_0922.battle_feedback import (
@@ -6612,7 +6613,7 @@ class BattleRuntime(object):
             sz = z + lateral_z * offset - cosine * 0.5
             ex = x + lateral_x * offset + sine * proof_distance
             ez = z + lateral_z * offset + cosine * proof_distance
-            for height in (0.6, 1.1, 1.6):
+            for height in HULL_PROBE_HEIGHTS:
                 ray_start = self._vector((sx, y + height, sz))
                 ray_end = self._vector((ex, y + height, ez))
                 try:
@@ -6703,9 +6704,9 @@ class BattleRuntime(object):
                     proof['verdict']='longitudinal_grade';return False
             samples.append((lane_x,height,lane_z,centre))
         # Do not merely ignore the terrain hit. Check the entire supported
-        # lane at both original occupied heights, including any backing wall.
+        # lane at every hull probe height, including any backing wall.
         for first,second in zip(samples,samples[1:]):
-            for height in (.9,1.6):
+            for height in HULL_PROBE_HEIGHTS:
                 ray_start=self._vector((first[0],first[1]+height,first[2]))
                 ray_end=self._vector((second[0],second[1]+height,second[2]))
                 obstruction=self._collide_navigation(ray_start,ray_end,trace)
@@ -6729,7 +6730,7 @@ class BattleRuntime(object):
                          segment=(tuple(start), tuple(end)),
                          half_width=float(half_width))
         for offset in (-float(half_width), 0.0, float(half_width)):
-            for height in (0.9, 1.6):
+            for height in HULL_PROBE_HEIGHTS:
                 ray_start = self._vector((
                     float(start[0]) + lateral_x * offset,
                     float(start[1]) + height,

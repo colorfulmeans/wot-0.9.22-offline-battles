@@ -8,6 +8,12 @@ descriptors to falling-atom and type-2 BSMO colliders in each compiled
 native chunk/item index as authority and transforms these local boxes only as
 a contact sensor.
 
+Each fragile item and each structure module is also judged in its exact
+placement: when some part of the BSP of its compiled replacement collider
+stands higher above the ground beneath it (the navigation ground: terrain or a
+bridge deck) than the step a hull can climb, yet within a hull's height, it
+stays an obstacle whether intact or destroyed.
+
 All joins are strict.  Missing descriptors, kind conflicts, invalid material
 kinds, malformed bounds, or ambiguous instance locators abort the bake.
 """
@@ -26,21 +32,23 @@ import zipfile
 
 TOOL_ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT_ROOT = os.path.dirname(TOOL_ROOT)
+CLIENT_SCRIPTS_ROOT = os.path.join(PORT_ROOT, 'src', 'res', 'scripts', 'client')
 SCHEMA_ROOT = os.path.join(
-    PORT_ROOT, 'src', 'res', 'scripts', 'client', 'gui', 'mods',
-    'offline_lan_0922')
+    CLIENT_SCRIPTS_ROOT, 'gui', 'mods', 'offline_lan_0922')
 VENDOR_ROOT = os.path.join(TOOL_ROOT, 'vendor')
-for path in (TOOL_ROOT, SCHEMA_ROOT, VENDOR_ROOT):
+for path in (TOOL_ROOT, SCHEMA_ROOT, VENDOR_ROOT, CLIENT_SCRIPTS_ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)
 
 from packed_xml import TYPE_ELEMENT, TYPE_STRING, read_packed_xml
 from wot_space_bin_utils import CompiledSpace
 import navigation_graph_schema
+import navigation_grid as navgrid
+from gui.mods.offline_lan_0922.collision_flags import VEHICLE_SKIP_FLAGS
 
 
 FORMAT_NAME = 'offline-lan-0922-destructible-catalog'
-FORMAT_VERSION = 10
+FORMAT_VERSION = 11
 MANIFEST_FORMAT = FORMAT_NAME + '-manifest'
 GAME_VERSION = '0.9.22.0.1-cn-1513'
 DECODER_VERSION = '0.9.22.0.1'
@@ -48,7 +56,14 @@ DECODER_REGION = 'RU'
 SUPPORTED_MAPS = navigation_graph_schema.SUPPORTED_MAPS
 DEFAULT_OUTPUT_ROOT = os.path.join(PORT_ROOT, 'destructibles')
 NORMAL_MATERIAL_KIND_MIN = 73
+# Once #1513 delivers a fragile item's replacement, the client never collides
+# with the original-skin kinds again (``_native_fragile_replacement_surface``).
+ORIGINAL_SKIN_MATERIAL_KIND_MIN = 71
+ORIGINAL_SKIN_MATERIAL_KIND_MAX = 86
 LOCATOR_QUANTIZATION = 1000
+# How finely wreck_ground_rises samples a wreck face against its ground;
+# the #1513 terrain itself is sampled every 3.125 m.
+WRECK_GROUND_SAMPLE_METRES = 0.5
 
 MODEL_TYPE_FALLING = 1
 MODEL_TYPE_DESTRUCTIBLE = 2
@@ -263,6 +278,167 @@ def _item_scale(transform):
     return scale
 
 
+def open_client_packages(client_root):
+    """Open the exact client's packages for BSP reads; the caller closes it."""
+    import bake_navigation_0922 as navigation
+    return navigation.PackageVFS(os.path.join(
+        os.path.abspath(client_root), 'res', 'packages'))
+
+
+def map_terrain(package, map_name):
+    """Decode one map package's terrain with the navigation baker."""
+    import bake_navigation_0922 as navigation
+    return navigation.TerrainHeights(package, map_name)
+
+
+class ClientCollision(object):
+    """Read exact #1513 BSP faces with the navigation baker's decoders."""
+
+    def __init__(self, vfs):
+        import bake_navigation_0922 as navigation
+        self._navigation = navigation
+        self._vfs = vfs
+        self._resources = {}
+
+    def navigation_ground(self, space_data, terrain):
+        """Return the map's NavigationGround: a bridge deck or the terrain."""
+        unused_world, compiled = self._navigation._compiled_models(space_data)
+        return self._navigation.NavigationGround(terrain, compiled, self._vfs)
+
+    def selection(self, bsmo, collider, model_id):
+        """Return this compiled model's own BSP material ID -> flags."""
+        return self._navigation._compiled_collision_materials(
+            bsmo, collider, model_id)
+
+    def read(self, primitive):
+        """Return (resource, sha256, [(triangle, material_id), ...])."""
+        if not str(primitive).lower().endswith('.primitives'):
+            raise ValueError('invalid BSP resource: %r' % (primitive,))
+        name = primitive[:-len('.primitives')] + '.primitives_processed'
+        if name not in self._resources:
+            try:
+                data = self._vfs.read(name)
+            except KeyError:
+                raise ValueError('collision resource is missing: %s' % name)
+            sections = self._navigation.navgrid._primitive_sections(data)
+            if 'bsp2' not in sections:
+                raise ValueError('%s: selected materials without a BSP' % name)
+            self._resources[name] = (name, _sha256_bytes(data),
+                self._navigation._bsp_triangles_0922(
+                    sections['bsp2'], self._navigation.navgrid,
+                    with_materials=True))
+        return self._resources[name]
+
+
+def wreck_module(bsmo, model_id):
+    """Name a type-2 model's piece: a structure module's material kind.
+
+    A fragile item breaks whole and is named None.  Every compiled model of a
+    structure carries exactly one material kind: the module it belongs to.
+    """
+    info = bsmo['fragile_model_info_items'][
+        int(bsmo['model_info_items'][model_id]['info_index'])]
+    if int(info['entry_type']) != ENTRY_TYPE_STRUCTURE:
+        return None
+    kinds = set(_material_kinds(bsmo, bsmo['models_colliders'][model_id],
+                                model_id))
+    if len(kinds) != 1:
+        raise ValueError('structure BSMO model %d has matKinds %r' %
+                         (model_id, sorted(kinds)))
+    return kinds.pop()
+
+
+def wreck_collision(bsmo, strings, model_id, collision):
+    """Return (resource, sha256, triangles) of a fragile item's or structure
+    module's wreck faces.
+
+    Its fragile info names the compiled replacement collider that #1513 places
+    at the piece's own transform once it is destroyed.  Only that collider's
+    own material selection counts, without vehicle-skipped faces and without
+    the original-skin kinds.  The local triangles are every face a hull meets.
+    Return None when the piece leaves no replacement collision.
+    """
+    info = bsmo['fragile_model_info_items'][
+        int(bsmo['model_info_items'][model_id]['info_index'])]
+    replacement = int(info['destroyed_model_index'])
+    if replacement == 0xffffffff:
+        return None
+    if replacement < 0 or replacement >= len(bsmo['models_colliders']):
+        raise ValueError('BSMO model %d has an invalid destroyed model' %
+                         model_id)
+    collider = bsmo['models_colliders'][replacement]
+    selection = collision.selection(bsmo, collider, replacement)
+    if not selection:
+        return None
+    primitive = strings.get(collider['bsp_section_name_fnv'])
+    if not primitive:
+        raise ValueError('BSMO model %d selects wreck materials without a '
+                         'BSP resource' % replacement)
+    resource, digest, faces = collision.read(primitive)
+    triangles = []
+    for triangle, material_id in faces:
+        flags = selection.get(material_id)
+        if flags is None or flags & VEHICLE_SKIP_FLAGS:
+            continue
+        if (ORIGINAL_SKIN_MATERIAL_KIND_MIN <= flags >> 8 <=
+                ORIGINAL_SKIN_MATERIAL_KIND_MAX):
+            continue
+        # A disabled page has no finite geometry to meet.
+        if all(math.isfinite(value) for point in triangle for value in point):
+            triangles.append(tuple(tuple(point) for point in triangle))
+    return resource, digest, tuple(triangles)
+
+
+def wreck_ground_rises(transform, triangles, ground):
+    """Yield how far each sample of a placed wreck stands above its ground.
+
+    ``ground.height(x, z)`` is the map's navigation ground
+    (bake_navigation_0922.NavigationGround): a bridge deck, otherwise the
+    terrain.  Each face is sampled at its corners and at most
+    WRECK_GROUND_SAMPLE_METRES apart along it, so a face over uneven ground,
+    or a wall from the ground up, is measured at every height it reaches.  A
+    point with no ground beneath it is outside the map and is skipped.
+    """
+    m = [float(value) for value in transform]
+    for triangle in triangles:
+        a, b, c = [(m[0] * x + m[4] * y + m[8] * z + m[12],
+                    m[1] * x + m[5] * y + m[9] * z + m[13],
+                    m[2] * x + m[6] * y + m[10] * z + m[14])
+                   for x, y, z in triangle]
+        span = max(math.sqrt((first[0] - second[0]) ** 2 +
+                             (first[1] - second[1]) ** 2 +
+                             (first[2] - second[2]) ** 2)
+                   for first, second in ((a, b), (b, c), (c, a)))
+        steps = max(1, int(math.ceil(span / WRECK_GROUND_SAMPLE_METRES)))
+        for i in range(steps + 1):
+            for j in range(steps + 1 - i):
+                u, v = float(i) / steps, float(j) / steps
+                x = a[0] + (b[0] - a[0]) * u + (c[0] - a[0]) * v
+                z = a[2] + (b[2] - a[2]) * u + (c[2] - a[2]) * v
+                floor = ground.height(x, z)
+                if floor is not None:
+                    yield (a[1] + (b[1] - a[1]) * u + (c[1] - a[1]) * v -
+                           float(floor))
+
+
+def wreck_blocks_hull(transform, triangles, ground):
+    """Whether a hull on the ground beneath this placed wreck can meet a wall.
+
+    Some part of the wreck stands inside the band the navigation raster tests:
+    higher above the ground beneath it than a hull's lowest probe ray
+    (navigation_grid.OBSTACLE_FLOOR_HEIGHT), yet no higher than a hull
+    (navigation_grid.VEHICLE_CLEARANCE_HEIGHT).  A wreck is never destroyed
+    again, so a face the ray meets stays in the way.  Whether the ray then
+    passes depends on the face's slope, the approach and the lane's ground
+    profile, which no placement fixes, so any such part counts, steep or not.
+    A hull passes beneath a part higher than a hull, such as the end of a
+    wreck hanging over a bridge's edge.
+    """
+    return any(navgrid.OBSTACLE_FLOOR_HEIGHT < rise <=
+               navgrid.VEHICLE_CLEARANCE_HEIGHT
+               for rise in wreck_ground_rises(transform, triangles, ground))
+
+
 def native_wires(compiled, bsmi_count):
     """Preserve the #1513 WGDE slot namespace, including empty rows.
 
@@ -347,8 +523,13 @@ def _native_wires(compiled, bsmi_count):
 
 
 def bake_compiled_map(map_name, map_package_data, space_data,
-                      destructibles_data, descriptors=None):
-    """Join one decoded map to descriptors; pure apart from binary decoding."""
+                      destructibles_data, descriptors, collision, ground):
+    """Join one decoded map to descriptors and its fragile wreck faces.
+
+    ``collision`` reads the exact BSP faces of destroyed replacements and
+    ``ground`` is the map's navigation ground (wreck_ground_rises); the rest
+    is pure apart from binary decoding.
+    """
     if descriptors is None:
         descriptors = parse_descriptors(destructibles_data)
     compiled = CompiledSpace(io.BytesIO(space_data), DECODER_VERSION,
@@ -600,6 +781,8 @@ def bake_compiled_map(map_name, map_package_data, space_data,
     emitted_wires = set()
     instance_kind_signatures = dict((kind, 0) for kind in kinds)
     ambiguous_instance_candidates = 0
+    wrecks = {}
+    impassable_wrecks = []
     for signature in sorted(instance_candidates):
         rows_by_candidate = {}
         for filename, box_index, kind, model_id in instance_candidates[
@@ -653,7 +836,35 @@ def bake_compiled_map(map_name, map_package_data, space_data,
             instances.append(list(signature) + [
                 filename, box_index, wire[0], wire[1],
                 next(iter(rows['scales']))])
-            instance_kind_signatures[resources[filename]['kind']] += 1
+            kind = resources[filename]['kind']
+            instance_kind_signatures[kind] += 1
+            if kind == 'fragile' and len(rows['rows']) != 1:
+                raise ValueError(
+                    'fragile instance spans several rows: %s' % filename)
+            modules = {}
+            for row_index in (rows['rows']
+                              if kind in ('fragile', 'structure') else ()):
+                # Judge each wreck in its exact placement: the BSMI row's
+                # transform carries the item's own scale and tilt, over the
+                # ground it stands on.  A fragile item is one row; a
+                # structure module is every row of one material kind.
+                model_id = model_ids[row_index]
+                if model_id not in wrecks:
+                    wrecks[model_id] = wreck_collision(
+                        bsmo, strings, model_id, collision)
+                wreck = wrecks[model_id]
+                modules.setdefault(wreck_module(bsmo, model_id), []).append(
+                    wreck is not None and wreck_blocks_hull(
+                        bsmi._data['transforms'][row_index], wreck[2],
+                        ground))
+            for module, blocks in modules.items():
+                if not any(blocks):
+                    continue
+                if len(blocks) != 1:
+                    # Navigation and runtime name one row per listed piece.
+                    raise ValueError('impassable structure module %r spans '
+                                     'several models: %s' % (module, filename))
+                impassable_wrecks.append([wire[0], wire[1], module])
         else:
             ambiguous_instances.append(
                 list(signature) + [[[filename, box_index]
@@ -670,9 +881,16 @@ def bake_compiled_map(map_name, map_package_data, space_data,
             'map_package_sha256': _sha256_bytes(map_package_data),
             'space_bin_sha256': _sha256_bytes(space_data),
             'destructibles_xml_sha256': _sha256_bytes(destructibles_data),
+            'wreck_collision_sha256': dict(
+                wreck[:2] for wreck in wrecks.values() if wreck is not None),
         },
         'resources': resources,
         'instances': instances,
+        # Fragile items and structure modules whose compiled wreck a hull
+        # cannot climb: obstacles whether intact or destroyed.  A row is
+        # [chunk, item, module]; module is a structure module's material
+        # kind, or None for a fragile item.
+        'impassable_wreck_instances': sorted(impassable_wrecks),
         'tree_instances': tree_instances,
         'excluded_instances': sorted(excluded_instances),
         'ambiguous_instances': ambiguous_instances,
@@ -709,8 +927,56 @@ def bake_compiled_map(map_name, map_package_data, space_data,
                 'structure'],
             'ambiguous_instance_signatures': len(ambiguous_instances),
             'ambiguous_instance_candidates': ambiguous_instance_candidates,
+            'impassable_wreck_instances': len(impassable_wrecks),
         },
     }
+
+
+def impassable_wreck_placements(map_name, space_data, catalog, collision,
+                                ground):
+    """Return {BSMI row: local wreck triangles} for a catalog's impassable wrecks.
+
+    Join the catalog's chunk/item identities to placed rows through the exact
+    WGDE slot table, and a structure module to its own row, then re-derive
+    every wreck from the client over the map's navigation ground ``ground``,
+    so a stale catalog cannot mark a different placement.
+    """
+    if (not isinstance(catalog, dict) or
+            catalog.get('format') != FORMAT_NAME or
+            catalog.get('version') != FORMAT_VERSION or
+            catalog.get('map') != map_name):
+        raise ValueError('%s: destructible catalog is not current' % map_name)
+    if catalog['source']['space_bin_sha256'] != _sha256_bytes(space_data):
+        raise ValueError('%s: destructible catalog was baked from another '
+                         'space' % map_name)
+    compiled = CompiledSpace(io.BytesIO(space_data), DECODER_VERSION,
+                             DECODER_REGION,
+                             ['BWST', 'BSMI', 'BSMO', 'WGDE', 'SpTr'])
+    bsmi = compiled.sections['BSMI']
+    model_ids = list(bsmi.model_ids())
+    unused_row_wires, wire_rows, unused_trees = native_wires(
+        compiled, len(model_ids))
+    bsmo = compiled.sections['BSMO']._data
+    transforms = bsmi._data['transforms']
+    placements = {}
+    for chunk_id, item_index, module in catalog['impassable_wreck_instances']:
+        rows = [row for row in wire_rows.get((chunk_id, item_index), ())
+                if int(bsmo['model_info_items'][model_ids[row]]['type']) ==
+                MODEL_TYPE_DESTRUCTIBLE and
+                wreck_module(bsmo, model_ids[row]) == module]
+        if len(rows) != 1:
+            raise ValueError('%s: impassable wreck %r is not one placed row' %
+                             (map_name, (chunk_id, item_index, module)))
+        row = rows[0]
+        wreck = wreck_collision(bsmo, compiled.sections['BWST'],
+                                model_ids[row], collision)
+        if wreck is None or not wreck_blocks_hull(transforms[row], wreck[2],
+                                                  ground):
+            raise ValueError('%s: catalog wreck %r is not impassable on this '
+                             'client' % (map_name,
+                                         (chunk_id, item_index, module)))
+        placements[row] = wreck[2]
+    return placements
 
 
 def _client_inputs(client_root, map_name):
@@ -733,7 +999,7 @@ def read_destructibles(client_root):
 
 
 def bake_map(client_root, map_name, destructibles_data=None,
-             descriptors=None):
+             descriptors=None, collision=None):
     if map_name not in SUPPORTED_MAPS:
         raise ValueError('unsupported standard map: %s' % map_name)
     unused_scripts, map_path = _client_inputs(client_root, map_name)
@@ -749,8 +1015,19 @@ def bake_map(client_root, map_name, destructibles_data=None,
             space_data = package.read(space_member)
         except KeyError:
             raise ValueError('compiled space missing: %s' % space_member)
-    return bake_compiled_map(map_name, map_package_data, space_data,
-                             destructibles_data, descriptors)
+        terrain = map_terrain(package, map_name)
+    packages = None
+    if collision is None:
+        packages = open_client_packages(client_root)
+        collision = ClientCollision(packages)
+    try:
+        return bake_compiled_map(map_name, map_package_data, space_data,
+                                 destructibles_data, descriptors, collision,
+                                 collision.navigation_ground(space_data,
+                                                             terrain))
+    finally:
+        if packages is not None:
+            packages.close()
 
 
 def write_json(path, data):
@@ -776,7 +1053,7 @@ def _aggregate_census(data_by_map):
             'instance_signatures', 'falling_instance_signatures',
             'fragile_instance_signatures', 'structure_instance_signatures',
             'ambiguous_instance_signatures',
-            'ambiguous_instance_candidates')
+            'ambiguous_instance_candidates', 'impassable_wreck_instances')
     result = dict((key, sum(data['census'][key]
                             for data in data_by_map.values())) for key in keys)
     result['maps'] = len(data_by_map)
@@ -825,21 +1102,28 @@ def bake_all(client_root, output_root=DEFAULT_OUTPUT_ROOT):
         raise ValueError('existing destructible output set is incomplete or extra')
     destructibles_data = read_destructibles(client_root)
     descriptors = parse_descriptors(destructibles_data)
+    packages = open_client_packages(client_root)
+    collision = ClientCollision(packages)
     with tempfile.TemporaryDirectory(
             prefix='offline-lan-0922-destructibles-', dir=parent) as staging:
         data_by_map = {}
         digests = {}
-        for map_name in SUPPORTED_MAPS:
-            data = bake_map(client_root, map_name, destructibles_data,
-                            descriptors)
-            path = os.path.join(staging, map_name + '.json')
-            write_json(path, data)
-            data_by_map[map_name] = data
-            digests[map_name] = _sha256_file(path)
-            print('baked %s: %d resources, %d boxes, %d instances' % (
-                map_name, data['census']['resources'],
-                data['census']['boxes'], data['census']['instances']),
-                flush=True)
+        try:
+            for map_name in SUPPORTED_MAPS:
+                data = bake_map(client_root, map_name, destructibles_data,
+                                descriptors, collision)
+                path = os.path.join(staging, map_name + '.json')
+                write_json(path, data)
+                data_by_map[map_name] = data
+                digests[map_name] = _sha256_file(path)
+                print('baked %s: %d resources, %d boxes, %d instances, '
+                      '%d impassable wrecks' % (
+                    map_name, data['census']['resources'],
+                    data['census']['boxes'], data['census']['instances'],
+                    data['census']['impassable_wreck_instances']),
+                    flush=True)
+        finally:
+            packages.close()
         if set(data_by_map) != set(SUPPORTED_MAPS):
             raise ValueError('destructible batch did not produce every map')
         _write_manifest(staging, data_by_map, digests,

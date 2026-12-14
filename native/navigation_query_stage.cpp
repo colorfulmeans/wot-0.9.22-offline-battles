@@ -31,7 +31,8 @@ bool obstacle(const NavigationQueryEngine &e, const double *start, const double 
     if (length < 0.1) return false;
     const double lx = dz / length, lz = -dx / length;
     for (double offset : {-2.15, 0.0, 2.15}) {
-        for (double height : {0.9, 1.6}) {
+        // The heights at which world_stage.cpp probes a hull's way.
+        for (double height : {0.6, 1.1, 1.6}) {
             const double a[] = {start[0] + lx * offset, start[1] + height, start[2] + lz * offset};
             const double b[] = {end[0] + lx * offset, end[1] + height, end[2] + lz * offset};
             double ignored_height = 0.0, ignored_normal = 0.0;

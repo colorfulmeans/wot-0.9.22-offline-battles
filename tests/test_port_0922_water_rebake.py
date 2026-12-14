@@ -25,7 +25,7 @@ class WaterRebakeTests(unittest.TestCase):
             blocked=lambda *a,**k:False)
         navgrid=types.SimpleNamespace(WATER_DEPTH_LIMIT=1.2,VEHICLE_HALF_WIDTH=2.15,
             SHALLOW_WATER_THRESHOLD=1.2,BRIDGE_OBSTACLE_MARGIN=1.,
-            VEHICLE_GROUND_CLEARANCE=.65,HAZARD_WATER=1,HAZARD_EDGE=2,
+            HAZARD_WATER=1,HAZARD_EDGE=2,
             HAZARD_SHALLOW_WATER=4,DIRECTIONS=((-1,0),(1,0)),
             _ground_height=lambda t,o,x,z:-1.,
             _has_safe_edge_clearance=lambda t,o,x,z,y:t.water_depth(x,z,y)<=navgrid.WATER_DEPTH_LIMIT,

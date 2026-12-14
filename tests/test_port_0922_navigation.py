@@ -222,9 +222,12 @@ class ClimbApproachNavigationTests(unittest.TestCase):
         graph = json.loads((PORT_ROOT / 'navgraphs' / '33_fjord.json').read_text())
         navigator = TerrainNavigator(lambda *unused: None, baked_graph=graph)
         grid = navigator.grid
-        # First leg recorded from the former baked Fjord north_ridge.
+        # First leg recorded from the former baked Fjord north_ridge. Its end
+        # (366, 70) now lies behind the firewood pile at (369, 43), whose
+        # wreck reaches above a hull's lowest native probe ray, so the leg
+        # stops at the last node before it.
         endpoints = []
-        for raw in ((398.0, -42.0), (366.0, 70.0)):
+        for raw in ((398.0, -42.0), (366.0, 38.0)):
             cell = grid.cell_for((raw[0], 0.0, raw[1]))
             endpoints.append(grid.point_for(cell, grid._baked_cell_height(cell)))
         start, goal = endpoints

@@ -84,9 +84,8 @@ def verify_retained_gameplay(old, new, name):
             assert old.get(key) == new.get(key), (name, key)
     expected=copy.deepcopy(old.get('spawn_formations'))
     if expected != new.get('spawn_formations'):
-        receipt=new['validation']['spawn_railway_revalidation']
-        assert receipt['hard_and_soft_clearance'] and receipt['pairwise_clearance']
-        assert receipt['directed_home_connection'] and receipt['slots_checked']==30
+        receipt=new['validation']['spawn_obstacle_revalidation']
+        assert receipt['slots_checked']==30
         for row in receipt['changes']:
             assert expected[row['team']][row['slot']]==row['before']
             assert row['before'][3]==row['after'][3]

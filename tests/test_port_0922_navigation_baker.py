@@ -36,7 +36,7 @@ space = load_module('space_bin_0922')
 baker = load_module('bake_navigation_0922')
 packed = load_module('packed_xml')
 # The reviewed navigation grid source; an edit to it updates this pin.
-NAVIGATION_GRID_SHA256 = '5be2c52e16c061a304cdeda0521e251127d2a63040a0efaa999d8642ec4d76cc'
+NAVIGATION_GRID_SHA256 = '1dcb863e2486fb402173ecae84fd6329c4e5c5bee24f1d93c5570184fd38c59b'
 
 
 def section(name, version, offset, size, rows=0):
@@ -206,9 +206,9 @@ class CompiledSpace0922Test(unittest.TestCase):
 
     def test_spawn_clearance_uses_yaw_oriented_maximum_chassis_obb(self):
         obstacles = types.SimpleNamespace(
-            raster_size=1.0, cells={(0, 4): [0.65, 2.4]})
+            raster_size=1.0, cells={(0, 4): [0.6, 2.4]})
         navgrid = types.SimpleNamespace(
-            VEHICLE_GROUND_CLEARANCE=0.65,
+            OBSTACLE_FLOOR_HEIGHT=0.6,
             VEHICLE_CLEARANCE_HEIGHT=2.4)
 
         self.assertTrue(baker.spawn_obstacle_obb_blocked(
@@ -363,7 +363,6 @@ class CompiledSpace0922Test(unittest.TestCase):
         self.assertEqual('ctf objectives projected onto validated graph',
                          data['spawn_anchor_source'])
         self.assertGreater(data['bake']['soft_model_instances'], 0)
-        self.assertGreater(data['bake']['local_obstacle_instances'], 0)
         self.assertGreater(data['bake']['bridge_model_instances'], 0)
         self.assertGreater(data['bake']['bridge_surface_triangles'], 0)
         # Exact BSP2 v2 decoding exposes the authored Eiffel collision that
@@ -411,7 +410,14 @@ class CompiledSpace0922Test(unittest.TestCase):
                     True, validation['spawn_compiled_bsp_obb_clearance'])
                 self.assertIs(
                     True, validation['spawn_pairwise_obb_clearance'])
-                mounted = validation.get('spawn_railway_revalidation')
+                # Eleven graphs were revalidated with every chassis and
+                # mounted hull; the rest keep the chassis-only envelope.
+                mounted = validation['spawn_vehicle_bounds_source'] == (
+                    '#1513 collision_client chassis and mounted hull boundingBox')
+                if not mounted:
+                    self.assertEqual(
+                        '#1513 collision_client chassis visual boundingBox',
+                        validation['spawn_vehicle_bounds_source'])
                 self.assertAlmostEqual(
                     2.418090105 if mounted else 2.239622,
                     validation['spawn_vehicle_half_width_metres'], places=6)
@@ -420,19 +426,24 @@ class CompiledSpace0922Test(unittest.TestCase):
                     validation['spawn_vehicle_half_length_metres'], places=6)
                 self.assertEqual(1068 if mounted else 534,
                     validation['spawn_vehicle_resources_scanned'])
-                if mounted:
-                    self.assertEqual(30, mounted['slots_checked'])
-                    self.assertEqual([], mounted['vehicle_envelope']['undonated_hull_resources'])
-                    self.assertTrue(mounted['hard_and_soft_clearance'])
-                    self.assertTrue(mounted['directed_home_connection'])
-                    self.assertTrue(mounted['pairwise_clearance'])
-                else:
-                    self.assertEqual(
-                        'vehicles/japan/J24_Mi_To_130_tons/collision_client/'
-                        'Chassis.visual_processed',validation['spawn_vehicle_width_source'])
-                    self.assertEqual(
-                        'vehicles/british/GB63_TOG_II/collision_client/'
-                        'Chassis.visual_processed',validation['spawn_vehicle_length_source'])
+                self.assertEqual(
+                    'vehicles/japan/J24_Mi_To_130_tons/collision_client/' +
+                    ('Hull' if mounted else 'Chassis') + '.visual_processed',
+                    validation['spawn_vehicle_width_source'])
+                self.assertEqual(
+                    ('vehicles/german/G45_G_Tiger/collision_client/Hull'
+                     if mounted else
+                     'vehicles/british/GB63_TOG_II/collision_client/Chassis') +
+                    '.visual_processed', validation['spawn_vehicle_length_source'])
+                # The obstacle re-measure checks every slot with the graph's
+                # own published envelope.
+                remeasure = validation['spawn_obstacle_revalidation']
+                self.assertEqual(30, remeasure['slots_checked'])
+                self.assertEqual(
+                    {'half_width': validation['spawn_vehicle_half_width_metres'],
+                     'half_length': validation['spawn_vehicle_half_length_metres']},
+                    remeasure['vehicle_envelope'])
+                self.assertEqual([], remeasure['preexisting_unreachable_slots'])
                 self.assertNotIn(
                     'fallback', data['spawn_formation_source'].lower())
 
@@ -459,7 +470,7 @@ class CompiledSpace0922Test(unittest.TestCase):
             records.append(baker._soft_destructible_spawn_obb(
                 transform, bounds))
         navgrid = types.SimpleNamespace(
-            VEHICLE_GROUND_CLEARANCE=0.65,
+            OBSTACLE_FLOOR_HEIGHT=0.6,
             VEHICLE_CLEARANCE_HEIGHT=2.4)
         obstacles = types.SimpleNamespace(
             raster_size=1.0, cells={}, soft_spawn_obbs=records)
@@ -522,7 +533,10 @@ class CompiledSpace0922Test(unittest.TestCase):
         paths = sorted(path for path in graph_root.glob('*.json')
                        if path.name != 'manifest.json')
         self.assertEqual(41, len(paths))
-        navgrid = load_module('bake_navigation_0922').navgrid
+        navigation_baker = load_module('bake_navigation_0922')
+        navgrid = navigation_baker.navgrid
+        baker_policy = navigation_baker.NAVIGATION_COLLISION_POLICY
+        chokepoints = load_module('build_chokepoint_local_meshes')
 
         identity_history = ('capture_coordinate_previous_sha256', 'terrain_edge_previous_sha256',
                             'navigation_previous_sha256', 'navigation_previous_sha256s',
@@ -575,6 +589,83 @@ class CompiledSpace0922Test(unittest.TestCase):
                         patch['hazards'][index] = rebaked['hazards'][index]
             return graph
 
+        def with_chokepoint_meshes(graph, current):
+            # tools/build_chokepoint_local_meshes.py later added local meshes
+            # to three re-measured graphs, with one empty re-measure receipt
+            # layer each (test_port_0922_chokepoint_local_meshes checks the
+            # meshes). They have no re-measure removals to replay.
+            if graph['map'] in chokepoints.CHOKEPOINTS:
+                self.assertNotIn('local_meshes', graph)
+                self.assertNotIn('local_meshes', graph['bake'])
+                graph['local_meshes'] = copy.deepcopy(current['local_meshes'])
+                graph['bake']['local_meshes'] = copy.deepcopy(
+                    current['bake']['local_meshes'])
+            return graph
+
+        def with_obstacle_remeasure(graph, current):
+            # tools/remeasure_navigation_obstacles_0922.py removed the nodes
+            # it lists, and links only; it folded in the retired railway
+            # receipts.
+            catalog = (ROOT / 'destructibles' / (graph['map'] + '.json')).read_bytes()
+            listed = json.loads(catalog)['impassable_wreck_instances']
+            receipt = current['bake']['obstacle_remeasure']
+            self.assertEqual(baker_policy, receipt['policy'])
+            self.assertEqual(hashlib.sha256(catalog).hexdigest(),
+                             receipt['destructible_catalog_sha256'])
+            self.assertEqual(len(listed), receipt['impassable_wreck_instances'])
+            # The floor the graph was measured with, under its former names,
+            # and the counts of the local-obstacle pass deleted in e0ff0027.
+            bake = graph['bake']
+            floor = bake.pop('vehicle_ground_clearance')
+            self.assertEqual(floor, bake.pop('local_obstacle_max_height'))
+            self.assertEqual(floor, bake.pop('compiled_local_obstacles')[
+                'maximum_local_height'])
+            del bake['local_obstacle_instances']
+            self.assertEqual(floor, receipt['recorded_obstacle_floor_height'])
+            bake['obstacle_floor_height'] = navgrid.OBSTACLE_FLOOR_HEIGHT
+            layers = [graph] + list(graph.get('local_meshes', ()))
+            current_layers = [current] + list(current.get('local_meshes', ()))
+            self.assertEqual(len(layers), len(current_layers))
+            self.assertEqual(len(layers), len(receipt['layers']))
+            railway = graph['bake'].pop('railway_obstacles', None)
+            railway_layers = list((railway or {}).get('layers', ()))
+            # Stalingrad's local meshes came after the railway pass, which
+            # removed nothing from them.
+            railway_layers += [
+                {'removed_node_indices': [], 'removed_directed_links': 0}
+                for unused in layers[len(railway_layers):]]
+            for layer, now, done, earlier in zip(
+                    layers, current_layers, receipt['layers'], railway_layers):
+                removed = set(done['removed_node_indices'])
+                self.assertLessEqual(set(earlier['removed_node_indices']), removed)
+                for index in removed - set(earlier['removed_node_indices']):
+                    self.assertIsNotNone(layer['heights_mm'][index])
+                    layer['heights_mm'][index] = None
+                self.assertEqual([], [index for index, (old, new) in enumerate(
+                    zip(layer['links'], now['links'])) if new & ~old])
+                self.assertEqual(
+                    done['removed_directed_links'] - earlier['removed_directed_links'],
+                    sum(bin(old).count('1') - bin(new).count('1')
+                        for old, new in zip(layer['links'], now['links'])))
+                layer['links'] = list(now['links'])
+            spawn = current['validation']['spawn_obstacle_revalidation']
+            earlier = graph['validation'].pop('spawn_railway_revalidation', None)
+            earlier = (earlier or {}).get('changes', [])
+            self.assertEqual(earlier, spawn['changes'][:len(earlier)])
+            for change in spawn['changes'][len(earlier):]:
+                slot = graph['spawn_formations'][change['team']]
+                self.assertEqual(change['before'], slot[change['slot']])
+                slot[change['slot']] = change['after']
+            # The graph's own summary describes the re-measured graph.
+            summary = navgrid.validate_graph(current, {'bases': current['bases']})
+            self.assertEqual(summary, dict(
+                (key, current['validation'][key]) for key in summary))
+            graph['validation'].update(summary)
+            graph['validation']['spawn_obstacle_revalidation'] = spawn
+            graph['bake']['obstacle_remeasure'] = receipt
+            graph['bake']['navigation_collision_policy'] = receipt['policy']
+            return graph
+
         for path in paths:
             with self.subTest(map=path.stem):
                 data = json.loads(path.read_text())
@@ -594,8 +685,9 @@ class CompiledSpace0922Test(unittest.TestCase):
                 self.assertEqual([], route_fields(data))
                 shipped=subprocess.check_output(['git','show',
                     '54c995f9:navgraphs/'+path.name],cwd=ROOT)
-                self.assertEqual(with_local_hazard_rebake(
-                    without_routes(json.loads(shipped)), data), data)
+                self.assertEqual(with_obstacle_remeasure(with_chokepoint_meshes(
+                    with_local_hazard_rebake(without_routes(json.loads(shipped)), data),
+                    data), data), data)
 
     def test_reads_0920_bwt2_chunk_vector(self):
         settings = struct.pack('<f4i3I', 100.0, -4, 3, -4, 3, 0, 0, 0)
@@ -632,7 +724,7 @@ class CompiledSpace0922Test(unittest.TestCase):
         inside_clearance = baker._soft_destructible_spawn_obb(
             identity, (2.49, 0.7, -0.25, 3.5, 2.0, 0.25))
         navgrid = types.SimpleNamespace(
-            VEHICLE_GROUND_CLEARANCE=0.65,
+            OBSTACLE_FLOOR_HEIGHT=0.6,
             VEHICLE_CLEARANCE_HEIGHT=2.4)
 
         # At 90 degrees the 2 m half-length lies on X.  Its clearance shell

@@ -16,7 +16,7 @@ class TerrainEdgeTests(unittest.TestCase):
         obstacles = types.SimpleNamespace(surface_height=lambda x, z: 10 if bridge else None)
         navgrid = types.SimpleNamespace(
             _ground_height=lambda t, o, x, z: t.height(x, z),
-            WATER_DEPTH_LIMIT=.9, VEHICLE_GROUND_CLEARANCE=.65)
+            WATER_DEPTH_LIMIT=.9)
         return continuous_terrain_edge_clearance(
             terrain, obstacles, 0, 0, height(0, 0), navgrid,
             lambda *args: False)
@@ -55,7 +55,7 @@ class TerrainEdgeTests(unittest.TestCase):
         terrain = types.SimpleNamespace(height=lambda x,z:50,water_depth=lambda *a:0)
         obstacles = types.SimpleNamespace(surface_height=lambda *a:None,blocked=lambda *a,**k:False)
         navgrid = types.SimpleNamespace(HAZARD_EDGE=2,WATER_DEPTH_LIMIT=.9,
-            VEHICLE_HALF_WIDTH=2.15,VEHICLE_GROUND_CLEARANCE=.65,
+            VEHICLE_HALF_WIDTH=2.15,
             _ground_height=lambda t,o,x,z:50,_has_safe_edge_clearance=lambda *a:True,
             _segment_clear=lambda *a:True)
         result = refine_terrain_edges(graph,terrain,obstacles,navgrid)

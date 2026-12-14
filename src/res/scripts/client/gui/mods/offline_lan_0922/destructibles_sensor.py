@@ -12,7 +12,6 @@ from gui.mods.offline_lan_0922.worker_diagnostics import (
     observed, observed_call, observed_ray,
     current as current_combat, count as combat_count)
 
-from gui.mods.offline_lan_0922.scenery_policy import railway_vehicle_resource
 
 import sys as _sys
 from contextlib import contextmanager
@@ -1608,6 +1607,31 @@ def set_catalog(catalog):
 		if wire in excluded_instances or wire in seen_wires or wire in tree_instances:
 			raise ValueError('excluded instance identity overlaps')
 		excluded_instances.add(wire)
+	# Fragile items and structure modules whose compiled wreck no hull
+	# climbs: obstacles whether intact or destroyed.  The baker judged each
+	# placed piece separately.  A key is (chunk, item, module): a structure
+	# module's material kind, or None for a fragile item.
+	impassable_wrecks = set()
+	raw_impassable = catalog.get('impassable_wreck_instances', [])
+	if (not isinstance(raw_impassable, list) or
+			(catalog_version >= 11 and
+				'impassable_wreck_instances' not in catalog)):
+		raise ValueError('impassable wreck index is invalid')
+	for row in raw_impassable:
+		if (not isinstance(row, (list, tuple)) or len(row) != 3 or
+				any(type(value) not in _INTEGER_TYPES for value in row[:2]) or
+				(row[2] is not None and type(row[2]) not in _INTEGER_TYPES)):
+			raise ValueError('impassable wreck row is invalid')
+		key = (int(row[0]), int(row[1]),
+			None if row[2] is None else int(row[2]))
+		baked = baked_instances.get(key[:2]) or {}
+		if baked.get('kind') == 'structure':
+			valid = key[2] in set(box[2] for box in baked['boxes'])
+		else:
+			valid = baked.get('kind') == 'fragile' and key[2] is None
+		if key in impassable_wrecks or not valid:
+			raise ValueError('impassable wreck identity is invalid')
+		impassable_wrecks.add(key)
 
 	_destructible_catalog = {
 		'map': catalog.get('map'),
@@ -1618,8 +1642,7 @@ def set_catalog(catalog):
 		'has_instance_index': catalog_version >= 4,
 		'fixed_native_slots': catalog_version >= 10,
 		'baked_instances': baked_instances,
-		'railway_instances': frozenset(key for key, value in baked_instances.items()
-			if railway_vehicle_resource(value.get('filename'))),
+		'impassable_wreck_instances': frozenset(impassable_wrecks),
 		'baked_shot_bins': baked_shot_bins,
 		'tree_instances': tree_instances,
 		'tree_resources': tree_resources,
@@ -3017,8 +3040,8 @@ def note_destroyed(kind, chunkID, itemIndex, matKind=None, now=None):
 					chunkID, itemIndex))):
 		# A #1513 structure module can replace the complete native model with a
 		# damaged BSP whose footprint is not bounded by the old material OBB;
-		# selected fragile resources (for example railway vehicles) retain a
-		# solid destroyed replacement too.  An unresolved remote fragile is
+		# selected fragile resources (for example carriages) retain a solid
+		# destroyed replacement too.  An unresolved remote fragile is
 		# deliberately fail-safe because its exact catalog box may stream later.
 		# Once enabled, rotation retains the native-world recast until reset.
 		globals()['g_offh_destr_native_replacement_bsp_active'] = True
@@ -3353,27 +3376,40 @@ def _planning_catalog_candidate_1513(spaceID, hit_point, segment_start,
 		allow_overlaps=allow_overlaps)
 
 
-def _railway_identity_1513(identity):
-	catalog = _destructible_catalog or {}
-	if identity in catalog.get('railway_instances', ()):
-		return True
-	instance = globals().get('g_offh_destr_instances', {}).get(identity) or {}
-	return railway_vehicle_resource(instance.get('filename'))
+def _impassable_wreck_identity_1513(key):
+	"""Whether the baked catalog proves this piece's wreck is a hull obstacle.
+
+	``key`` is (chunk, item, module): a structure module's material kind, or
+	None for a fragile item.
+	"""
+	return key in (_destructible_catalog or {}).get(
+		'impassable_wreck_instances', ())
+
+
+def _impassable_wreck_surface_1513(surface):
+	"""Whether a native original surface belongs to an impassable wreck.
+
+	A fragile item owns every surface of its identity; a structure module owns
+	only the surfaces of its own material kind.
+	"""
+	identity = (surface[3], surface[2])
+	return (_impassable_wreck_identity_1513(identity + (None,)) or
+		_impassable_wreck_identity_1513(identity + (surface[0],)))
 
 
 def prepare_navigation_collision_filter(start, end):
-	"""Skip ordinary original props, retaining exact railway stock identities.
+	"""Skip ordinary original props, retaining impassable-wreck identities.
 
-	Use fixed baked chunk/item identities before streaming, with the existing
-	registered identity when available. No ray-time catalog scan or recast is
-	introduced. Material-only filtering cannot distinguish a train from a fence.
+	Use fixed baked chunk/item/module identities, available before streaming. No
+	ray-time catalog scan or recast is introduced. Material-only filtering
+	cannot tell a prop whose wreck no hull climbs from one a tank flattens.
 	"""
 	def keep_surface(*surface):
 		if (len(surface) != 4 or not _native_geometry.available() or
 				not all(type(value) in _INTEGER_TYPES for value in surface)):
 			return True
 		if _DESTRUCTIBLE_MAT_KIND_MIN_1513 <= surface[0] < _STRUCTURE_MAT_KIND_MAX_1513:
-			return _railway_identity_1513((surface[3], surface[2]))
+			return _impassable_wreck_surface_1513(surface)
 		return True
 	return keep_surface
 
@@ -3415,9 +3451,9 @@ def _soft_static_original_filter_1513(excluded_keys):
 				not all(type(value) in _INTEGER_TYPES for value in surface) or
 				not 71 <= surface[0] <= 86):
 			return True
-		identity = (surface[3], surface[2])
-		if _railway_identity_1513(identity):
+		if _impassable_wreck_surface_1513(surface):
 			return True
+		identity = (surface[3], surface[2])
 		return (identity + (surface[0],) not in excluded_keys and
 			identity + (None,) not in excluded_keys)
 	return keep_original
@@ -3509,8 +3545,8 @@ def _catalog_soft_static_path(spaceID, segment_start, segment_end,
 			trace['objects'].append({
 				'identity': tuple(candidate[:3]), 'model': candidate[3],
 				'kind': candidate[4], 'scale': candidate[5]})
-		if railway_vehicle_resource(candidate[3]):
-			return finish(False, 'hard', 'solid_railway_vehicle', current_hit)
+		if _impassable_wreck_identity_1513(tuple(candidate[:3])):
+			return finish(False, 'hard', 'impassable_wreck', current_hit)
 		# #1513 ``Vehicle._isDestructibleMayBeBroken`` returns True as soon as the
 		# chunk controller reports the item broken, whatever the vehicle speed and
 		# whatever the hide callback still draws.  A broken skin therefore never
@@ -6814,8 +6850,7 @@ def _crush_gate_diagnostic_1513(candidate, speed, cap, td,
 			json.dumps(dict(identity=key, resource=candidate[3],kind=candidate[4],
 				sampled_at=now,descriptor_found=bool(desc),descriptor_type=desc.get('type'),
 				kinetic_correction=correction,
-				gate=('solid_railway_vehicle' if railway_vehicle_resource(candidate[3]) else
-					'physical_speed' if physical else 'directional_cap' if kinetic else 'energy_rejected'),
+				gate=('physical_speed' if physical else 'directional_cap' if kinetic else 'energy_rejected'),
 				health=health, scaled_health=scaled, scale=candidate[5], mass=mass,
 				speed=speed, cap=cap, physical=bool(physical),
 				kinetic=bool(kinetic), hull_contact=bool(contact),
@@ -6831,8 +6866,6 @@ def _stock_crushable_1513(mat_info, vel, td, item_scale=None):
 	if decoded is None or td is None:
 		return False
 	unused_hit, unused_normal, chunkID, itemIndex, matKind, fname = decoded
-	if railway_vehicle_resource(fname) or _railway_identity_1513((chunkID, itemIndex)):
-		return False
 	import AreaDestructibles
 	import DestructiblesCache
 	desc = _runtime_material_descriptor_1513(

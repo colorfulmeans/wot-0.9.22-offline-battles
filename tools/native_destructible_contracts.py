@@ -5183,8 +5183,8 @@ class DestructibleContractCases(ContractCase):
         self.assertEqual(
             first_queries, environment['matrix_calls'].count(wire))
 
-    def test_exact_wagon_placement_stays_hard_for_the_authoritative_worker(self):
-        """An identified wagon is never a crush-through route for the worker."""
+    def test_exact_placement_avoids_pending_names_before_crush(self):
+        """An exact wagon receipt releases its old box; native geometry owns the wreck."""
         environment = self._prohorovka_wagon_environment(
             descriptor_available=True)
         authority = SimpleNamespace(
@@ -5200,12 +5200,12 @@ class DestructibleContractCases(ContractCase):
             if details[-1]['accepted_now']:
                 break
 
-        self.assertEqual('hard', details[0]['status'])
+        self.assertEqual('crushed', details[0]['status'])
         self.assertNotIn('unidentified', details[0]['kinds'])
-        self.assertEqual('hard', details[-1]['status'])
+        self.assertEqual('crushed', details[-1]['status'])
         self.assertNotIn('unidentified', details[-1]['kinds'])
-        self.assertIsNone(details[-1]['token'])
-        authority.destroy_fragile.assert_not_called()
+        self.assertEqual(((32637, 56, None),), details[-1]['token'])
+        authority.destroy_fragile.assert_called_once()
         self.assertIn(
             (32637, 56), destructibles_sensor.g_offh_destr_instances)
 
@@ -5227,7 +5227,7 @@ class DestructibleContractCases(ContractCase):
 
         self.assertEqual('hard', detail['status'])
         self.assertNotIn('unidentified', detail['kinds'])
-        self.assertIsNone(detail['token'])
+        self.assertEqual(((32637, 56, None),), detail['token'])
 
     def test_unstreamed_chunk_never_invents_a_wall(self):
         environment = self._prohorovka_wagon_environment()

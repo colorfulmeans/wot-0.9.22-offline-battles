@@ -7,8 +7,8 @@ navigation_grid.bake_graph, the main baker's cell rules, run on the patch's
 own sample lattice: deep water gains HAZARD_WATER and a cliff edge gains
 HAZARD_EDGE. A sample with no ground, a sample blocked by an obstacle, and a
 sample this geometry supports but the graph does not publish (withheld by the
-Himmelsdorf seasonal intersection, an older source grid or the railway
-repair) keeps no height and no hazard bit, which means impassable. Heights,
+Himmelsdorf seasonal intersection, an older source grid or the obstacle
+re-measure) keeps no height and no hazard bit, which means impassable. Heights,
 links, samples that already carry hazard bits and everything outside
 local_meshes stay unchanged.
 

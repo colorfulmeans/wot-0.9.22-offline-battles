@@ -15,6 +15,11 @@ from gui.mods.offline_lan_0922 import tank_collision, native_math
 WAYPOINT_ARRIVAL_RADIUS = 1.5
 # Route admission is a separate policy from the physical slope-grip curve.
 NAVIGATION_MAX_GRADE = math.tan(math.radians(25.0))
+# native/world_stage.cpp probes a hull's way with horizontal rays this far
+# above its ground contact. Planning reviews a segment with the same rays,
+# and the baked graphs treat any collision the lowest ray can meet, up to a
+# hull's height, as an obstacle.
+HULL_PROBE_HEIGHTS = (0.6, 1.1, 1.6)
 SLOPE_ALIGNMENT_GRADE = math.tan(math.radians(22.5))
 SLOPE_ALIGNMENT_TURN = math.radians(45.0)
 NAVIGATION_WAIT_RECOVERY_SECONDS = 4.0

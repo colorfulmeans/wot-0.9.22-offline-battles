@@ -4,6 +4,7 @@ import unittest
 import test_port_0922_battle_runtime as fixtures
 from test_port_0922_world_collision import _Vector
 from runtime_bundle_fixture import with_runtime
+from gui.mods.offline_lan_0922.ai.driver import HULL_PROBE_HEIGHTS
 
 
 class NavigationSlopeLaneTests(unittest.TestCase):
@@ -59,7 +60,8 @@ class NavigationSlopeLaneTests(unittest.TestCase):
         battle,calls,grade=self.scene()
         battle._collide_navigation=lambda a,b,trace=None:calls.append((a,b))
         self.assertFalse(battle._navigation_obstacle((0.,0.,0.),(0.,0.,4.),2.15))
-        self.assertEqual(6,len(calls))
+        # One ray per corridor lane at each hull probe height.
+        self.assertEqual(sorted(HULL_PROBE_HEIGHTS*3),sorted(a.y for a,b in calls))
 
 
 if __name__=='__main__':unittest.main()
