@@ -1,4 +1,4 @@
-"""Reject stale or extra-entry packages before publishing the 1.1.3 release."""
+"""Reject stale or extra-entry packages before publishing the 1.1.4 release."""
 import importlib.util
 import json
 from pathlib import Path
@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-SPEC = importlib.util.spec_from_file_location('release113', ROOT / 'tools/prepare_release113_assets.py')
+SPEC = importlib.util.spec_from_file_location('release114', ROOT / 'tools/prepare_release114_assets.py')
 ASSETS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ASSETS)
 
@@ -27,7 +27,7 @@ def executable(machine):
     return data
 
 
-def launcher_folder(directory, version='1.1.3', mod_name='mods/current_1.1.3.wotmod'):
+def launcher_folder(directory, version='1.1.4', mod_name='mods/current_1.1.4.wotmod'):
     launcher = Path(directory) / 'app'
     client = launcher / '_internal/client/0.9.22.zip'
     client.parent.mkdir(parents=True)
@@ -43,7 +43,7 @@ def launcher_folder(directory, version='1.1.3', mod_name='mods/current_1.1.3.wot
     return launcher
 
 
-class Release113Tests(unittest.TestCase):
+class Release114Tests(unittest.TestCase):
     def setUp(self):
         # The reviewed native bytes are checked by verify_native_payload in CI;
         # these fakes exercise the release-specific checks around it.
@@ -54,13 +54,13 @@ class Release113Tests(unittest.TestCase):
 
     def test_old_semantic_version_is_not_publishable(self):
         with tempfile.TemporaryDirectory() as directory:
-            launcher = launcher_folder(directory, version='1.1.2')
+            launcher = launcher_folder(directory, version='1.1.3')
             with self.assertRaisesRegex(ValueError, 'version does not match'):
                 ASSETS.prepare(launcher, Path(directory) / 'release')
 
     def test_new_identity_cannot_disguise_old_embedded_mod(self):
         with tempfile.TemporaryDirectory() as directory:
-            launcher = launcher_folder(directory, mod_name='mods/old_1.1.2.wotmod')
+            launcher = launcher_folder(directory, mod_name='mods/old_1.1.3.wotmod')
             with self.assertRaisesRegex(ValueError, 'Incorrect embedded mod'):
                 ASSETS.prepare(launcher, Path(directory) / 'release')
 
@@ -77,7 +77,7 @@ class Release113Tests(unittest.TestCase):
             with mock.patch('builtins.print'):
                 ASSETS.prepare(launcher, Path(directory) / 'release')
             assets = list((Path(directory) / 'release').iterdir())
-            self.assertEqual(['wot-0.9.22-offline-battles-1.1.3-Windows-x64.zip'],
+            self.assertEqual(['wot-0.9.22-offline-battles-1.1.4-Windows-x64.zip'],
                              [path.name for path in assets])
 
     def test_diagnostic_batch_entry_is_not_publishable(self):
@@ -88,19 +88,19 @@ class Release113Tests(unittest.TestCase):
                 ASSETS.prepare(launcher, Path(directory) / 'release')
 
     def test_release_notes_are_english_and_name_only_the_1_1_line(self):
-        notes = (ROOT / 'docs/releases/v1.1.3.md').read_text(encoding='utf-8')
+        notes = (ROOT / 'docs/releases/v1.1.4.md').read_text(encoding='utf-8')
         self.assertFalse([ch for ch in notes if 0x3400 <= ord(ch) <= 0x9FFF])
-        self.assertTrue(notes.startswith('# v1.1.3 '))
-        self.assertIn('Built from `v1.1.2`', notes)
+        self.assertTrue(notes.startswith('# v1.1.4 '))
+        self.assertIn('Built from `v1.1.3`', notes)
         self.assertEqual({'1.1'}, set(re.findall(r'v(\d+\.\d+)\.\d+', notes)))
 
     def test_publish_workflow_binds_main_and_the_release_tag(self):
-        workflow = (ROOT / '.github/workflows/publish-v1.1.3.yml').read_text(encoding='utf-8')
-        notes = (ROOT / 'docs/releases/v1.1.3.md').read_text(encoding='utf-8')
-        self.assertIn('tags: [v1.1.3]', workflow)
-        self.assertIn("github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v1.1.3'", workflow)
+        workflow = (ROOT / '.github/workflows/publish-v1.1.4.yml').read_text(encoding='utf-8')
+        notes = (ROOT / 'docs/releases/v1.1.4.md').read_text(encoding='utf-8')
+        self.assertIn('tags: [v1.1.4]', workflow)
+        self.assertIn("github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v1.1.4'", workflow)
         self.assertIn('git/ref/heads/main', workflow)
-        self.assertIn('tools/prepare_release113_assets.py', workflow)
+        self.assertIn('tools/prepare_release114_assets.py', workflow)
         title = notes.splitlines()[0][2:]
         self.assertIn("--title '%s'" % title, workflow)
 

@@ -42,7 +42,7 @@ class WindowsServerLauncherTests(unittest.TestCase):
             ('0.6.1', 'test-build-a'),
             windows_server._session_identity(environment))
         self.assertEqual(
-            ('1.1.3', 'unknown'),
+            ('1.1.4', 'unknown'),
             windows_server._session_identity({}))
 
     def test_launcher_environment_drives_the_fixed_server_contract(self):

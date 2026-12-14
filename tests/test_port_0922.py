@@ -350,7 +350,7 @@ class PortSourceTests(unittest.TestCase):
         build_script = (PORT_ROOT / 'build_for_client.sh').read_text(
             encoding='utf-8')
 
-        self.assertEqual('1.1.3', packager.MOD_VERSION)
+        self.assertEqual('1.1.4', packager.MOD_VERSION)
         self.assertEqual(packager.MOD_VERSION, package.PORT_VERSION)
         self.assertEqual(packager.MOD_VERSION, meta_version)
         self.assertIn(
@@ -366,10 +366,10 @@ class PortSourceTests(unittest.TestCase):
                           for target in node.targets)]
             self.assertEqual([packager.MOD_VERSION], values, filename)
         source = (PORT_ROOT / 'launcher' / 'version_info.txt').read_text()
-        self.assertIn("StringStruct('FileVersion', '1.1.3')", source)
-        self.assertIn("StringStruct('ProductVersion', '1.1.3')", source)
-        self.assertIn('filevers=(1, 1, 3, 0)', source)
-        self.assertIn('prodvers=(1, 1, 3, 0)', source)
+        self.assertIn("StringStruct('FileVersion', '1.1.4')", source)
+        self.assertIn("StringStruct('ProductVersion', '1.1.4')", source)
+        self.assertIn('filevers=(1, 1, 4, 0)', source)
+        self.assertIn('prodvers=(1, 1, 4, 0)', source)
 
     def test_port_sources_are_python_2_compatible_syntax(self):
         source_root = PORT_ROOT / 'src'
@@ -470,7 +470,7 @@ class PortSourceTests(unittest.TestCase):
                 config_path.parent / packager.BUILD_IDENTITY_FILENAME
             ).read_text(encoding='utf-8'))
             self.assertEqual(1, identity['schema'])
-            self.assertEqual('1.1.3', identity['semanticVersion'])
+            self.assertEqual('1.1.4', identity['semanticVersion'])
             self.assertRegex(
                 identity['buildIdentity'],
                 r'^local-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$')

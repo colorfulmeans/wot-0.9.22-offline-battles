@@ -66,7 +66,7 @@ with zipfile.ZipFile(app / '_internal/client/0.9.22.zip') as client:
     verify_bytes(str(ROOT), client.read('mods/0.9.22.0.1/offline_math_batch_native.pyd'))
     assert client.read('offline_worker_starter.exe') == (ROOT / 'native/offline_worker_starter.exe').read_bytes()
     mod_name = next(n for n in client.namelist() if n.endswith('.wotmod'))
-    assert mod_name.endswith('_1.1.3.wotmod')
+    assert mod_name.endswith('_1.1.4.wotmod')
     with tempfile.TemporaryDirectory(prefix='release0100-') as temp:
         path = Path(temp) / mod_name
         path.parent.mkdir(parents=True)
@@ -76,7 +76,7 @@ with zipfile.ZipFile(app / '_internal/client/0.9.22.zip') as client:
         sys.path.insert(0, str(ROOT / 'src/res/scripts/client'))
         from gui.mods.offline_lan_0922 import replay_process
         command = replay_process.prepare_runtime(temp)
-        # Execute the official runtime that the installed 1.1.3 mod supplied.
+        # Execute the official runtime that the installed 1.1.4 mod supplied.
         result = subprocess.check_output(command[:3] + ['-c', 'import sys;print(sys.version_info[:3])'], creationflags=0x08000000)
         assert b'(3, 11, 9)' in result, result
         with zipfile.ZipFile(path) as mod:

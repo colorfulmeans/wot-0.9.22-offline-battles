@@ -1,4 +1,4 @@
-"""Prepare the verified 1.1.3 Windows launcher release asset."""
+"""Prepare the verified 1.1.4 Windows launcher release asset."""
 import argparse
 import io
 import json
@@ -8,7 +8,7 @@ import zipfile
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.1.3'
+VERSION = '1.1.4'
 
 
 def pe_machine(data):
@@ -33,7 +33,7 @@ def prepare(launcher, output):
         if identity['semanticVersion'] != VERSION:
             raise ValueError('Client version does not match release')
         mods = [name for name in client.namelist() if name.endswith('.wotmod')]
-        if len(mods) != 1 or not mods[0].endswith('_1.1.3.wotmod'):
+        if len(mods) != 1 or not mods[0].endswith('_1.1.4.wotmod'):
             raise ValueError('Incorrect embedded mod')
         with zipfile.ZipFile(io.BytesIO(client.read(mods[0]))) as mod:
             if any(name.rsplit('/', 1)[-1] in ('roof_crush_test.py', 'roof_crush_test.pyc') for name in mod.namelist()):
@@ -46,7 +46,7 @@ def prepare(launcher, output):
         verify_bytes(str(ROOT), native)
     output.mkdir(parents=True, exist_ok=True)
     assets = []
-    package = output / 'wot-0.9.22-offline-battles-1.1.3-Windows-x64.zip'
+    package = output / 'wot-0.9.22-offline-battles-1.1.4-Windows-x64.zip'
     with zipfile.ZipFile(package, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for path in sorted(launcher.rglob('*')):
             if path.is_file():
